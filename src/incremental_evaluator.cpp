@@ -92,21 +92,30 @@ void IncrementalPatternEvaluator::updateLine(const Board& board, int lineId) noe
     subtractCounts(totalBlack_, lineBlack_[idx]);
     subtractCounts(totalWhite_, lineWhite_[idx]);
 
+    std::uint64_t raw = 0ULL;
+    if (lineId < 15) {
+        raw = board.rowBits(lineId);
+    } else if (lineId < 30) {
+        raw = board.colBits(lineId - 15);
+    } else if (lineId < 51) {
+        // lineId 30..50 corresponds to diff = c - r in [-10..+10] -> diag1 id = diff + 14 in [4..24]
+        raw = board.diag1Bits((lineId - 30) + 4);
+    } else {
+        // lineId 51..71 corresponds to sum = r + c in [4..24] -> diag2 id = sum in [4..24]
+        raw = board.diag2Bits((lineId - 51) + 4);
+    }
+    raw >>= (Board::kBitlinePad * 2);
+
     std::array<Stone, Board::kSize> buf{};
     int blackStones = 0;
     int whiteStones = 0;
-    int r = desc.startR;
-    int c = desc.startC;
     for (int i = 0; i < desc.len; ++i) {
-        const Stone s = board.at(r, c);
+        const std::uint64_t code = raw & 0x3ULL;
+        raw >>= 2U;
+        const Stone s = static_cast<Stone>(code);
         buf[static_cast<std::size_t>(i)] = s;
-        if (s == Stone::Black) {
-            ++blackStones;
-        } else if (s == Stone::White) {
-            ++whiteStones;
-        }
-        r += desc.dr;
-        c += desc.dc;
+        blackStones += (code == 1ULL) ? 1 : 0;
+        whiteStones += (code == 2ULL) ? 1 : 0;
     }
 
     PatternCounts newBlack{};

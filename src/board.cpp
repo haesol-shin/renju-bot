@@ -47,11 +47,122 @@ const ZobristTables& zobristTables() noexcept {
     return kTables;
 }
 
+constexpr std::uint64_t makeEmptyPaddedLine(int len) noexcept {
+    // 5 wall cells (0b11) at bits 0..9, `len` empty cells (0b00), 5 wall cells (0b11) after.
+    constexpr std::uint64_t kWall5 = 0x3FFULL;  // 10 bits of 1s (5 cells * 2 bits)
+    const int rightShift = (Board::kBitlinePad + len) * 2;
+    return kWall5 | (kWall5 << rightShift);
+}
+
+constexpr std::uint16_t kFullRowMask = static_cast<std::uint16_t>((1U << Board::kSize) - 1U);
+
 }  // namespace
 
 Board::Board() {
-    grid_.fill(Stone::Empty);
     history_.reserve(static_cast<std::size_t>(kCellCount));
+    clear();
+}
+
+void Board::initBitlines() noexcept {
+    const std::uint64_t fullLine = makeEmptyPaddedLine(kSize);
+    rowBits_.fill(fullLine);
+    colBits_.fill(fullLine);
+
+    for (int id = 0; id < kDiagCount; ++id) {
+        const int diff = id - (kSize - 1);
+        const int len1 = kSize - (diff >= 0 ? diff : -diff);
+        diag1Bits_[static_cast<std::size_t>(id)] = makeEmptyPaddedLine(len1);
+
+        const int len2 = (id < kSize) ? (id + 1) : (2 * kSize - 1 - id);
+        diag2Bits_[static_cast<std::size_t>(id)] = makeEmptyPaddedLine(len2);
+    }
+}
+
+void Board::setBitlineCell(int r, int c, std::uint64_t code) noexcept {
+    const int s0 = (c + kBitlinePad) * 2;
+    rowBits_[static_cast<std::size_t>(r)] =
+        (rowBits_[static_cast<std::size_t>(r)] & ~(3ULL << s0)) | (code << s0);
+
+    const int s1 = (r + kBitlinePad) * 2;
+    colBits_[static_cast<std::size_t>(c)] =
+        (colBits_[static_cast<std::size_t>(c)] & ~(3ULL << s1)) | (code << s1);
+
+    const int id1 = c - r + (kSize - 1);
+    const int s2 = (std::min(r, c) + kBitlinePad) * 2;
+    diag1Bits_[static_cast<std::size_t>(id1)] =
+        (diag1Bits_[static_cast<std::size_t>(id1)] & ~(3ULL << s2)) | (code << s2);
+
+    const int id2 = r + c;
+    const int s3 = (std::min(r, (kSize - 1) - c) + kBitlinePad) * 2;
+    diag2Bits_[static_cast<std::size_t>(id2)] =
+        (diag2Bits_[static_cast<std::size_t>(id2)] & ~(3ULL << s3)) | (code << s3);
+}
+
+void Board::updateProximity(int r, int c, Stone s, int delta) noexcept {
+    const int r2Min = std::max(0, r - 2);
+    const int r2Max = std::min(kSize - 1, r + 2);
+    const int c2Min = std::max(0, c - 2);
+    const int c2Max = std::min(kSize - 1, c + 2);
+
+    if (delta > 0) {
+        for (int nr = r2Min; nr <= r2Max; ++nr) {
+            const int rowBase = nr * kSize;
+            std::uint16_t rowMask = dist2RowMask_[static_cast<std::size_t>(nr)];
+            for (int nc = c2Min; nc <= c2Max; ++nc) {
+                const std::size_t idx = static_cast<std::size_t>(rowBase + nc);
+                if (dist2_[idx]++ == 0U) {
+                    rowMask = static_cast<std::uint16_t>(rowMask | (1U << nc));
+                }
+            }
+            dist2RowMask_[static_cast<std::size_t>(nr)] = rowMask;
+        }
+    } else {
+        for (int nr = r2Min; nr <= r2Max; ++nr) {
+            const int rowBase = nr * kSize;
+            std::uint16_t rowMask = dist2RowMask_[static_cast<std::size_t>(nr)];
+            for (int nc = c2Min; nc <= c2Max; ++nc) {
+                const std::size_t idx = static_cast<std::size_t>(rowBase + nc);
+                if (--dist2_[idx] == 0U) {
+                    rowMask = static_cast<std::uint16_t>(rowMask & ~(1U << nc));
+                }
+            }
+            dist2RowMask_[static_cast<std::size_t>(nr)] = rowMask;
+        }
+    }
+
+    const int r1Min = std::max(0, r - 1);
+    const int r1Max = std::min(kSize - 1, r + 1);
+    const int c1Min = std::max(0, c - 1);
+    const int c1Max = std::min(kSize - 1, c + 1);
+
+    auto& adjArr = (s == Stone::Black) ? adjBlack_ : adjWhite_;
+    auto& adjMasks = (s == Stone::Black) ? adjBlackRowMask_ : adjWhiteRowMask_;
+
+    if (delta > 0) {
+        for (int nr = r1Min; nr <= r1Max; ++nr) {
+            const int rowBase = nr * kSize;
+            std::uint16_t rowMask = adjMasks[static_cast<std::size_t>(nr)];
+            for (int nc = c1Min; nc <= c1Max; ++nc) {
+                const std::size_t idx = static_cast<std::size_t>(rowBase + nc);
+                if (adjArr[idx]++ == 0U) {
+                    rowMask = static_cast<std::uint16_t>(rowMask | (1U << nc));
+                }
+            }
+            adjMasks[static_cast<std::size_t>(nr)] = rowMask;
+        }
+    } else {
+        for (int nr = r1Min; nr <= r1Max; ++nr) {
+            const int rowBase = nr * kSize;
+            std::uint16_t rowMask = adjMasks[static_cast<std::size_t>(nr)];
+            for (int nc = c1Min; nc <= c1Max; ++nc) {
+                const std::size_t idx = static_cast<std::size_t>(rowBase + nc);
+                if (--adjArr[idx] == 0U) {
+                    rowMask = static_cast<std::uint16_t>(rowMask & ~(1U << nc));
+                }
+            }
+            adjMasks[static_cast<std::size_t>(nr)] = rowMask;
+        }
+    }
 }
 
 bool Board::makeMove(Move m, Stone s) {
@@ -64,6 +175,10 @@ bool Board::makeMove(Move m, Stone s) {
     }
     grid_[idx] = s;
     hash_ ^= zobristCellKey(m.r, m.c, s);
+    setBitlineCell(m.r, m.c, static_cast<std::uint64_t>(s));
+    emptyRowMask_[static_cast<std::size_t>(m.r)] = static_cast<std::uint16_t>(
+        emptyRowMask_[static_cast<std::size_t>(m.r)] & ~(1U << m.c));
+    updateProximity(m.r, m.c, s, +1);
     history_.push_back(MoveRecord{m, s});
     return true;
 }
@@ -77,6 +192,10 @@ bool Board::unmakeMove() {
     const std::size_t idx = static_cast<std::size_t>(indexOf(last.move.r, last.move.c));
     grid_[idx] = Stone::Empty;
     hash_ ^= zobristCellKey(last.move.r, last.move.c, last.stone);
+    setBitlineCell(last.move.r, last.move.c, 0ULL);
+    emptyRowMask_[static_cast<std::size_t>(last.move.r)] = static_cast<std::uint16_t>(
+        emptyRowMask_[static_cast<std::size_t>(last.move.r)] | (1U << last.move.c));
+    updateProximity(last.move.r, last.move.c, last.stone, -1);
     return true;
 }
 
@@ -84,17 +203,14 @@ void Board::clear() {
     grid_.fill(Stone::Empty);
     history_.clear();
     hash_ = 0;
-}
-
-Stone Board::at(int r, int c) const noexcept {
-    if (!isInBounds(r, c)) {
-        return Stone::Empty;
-    }
-    return grid_[static_cast<std::size_t>(indexOf(r, c))];
-}
-
-bool Board::isEmpty(int r, int c) const noexcept {
-    return isInBounds(r, c) && grid_[static_cast<std::size_t>(indexOf(r, c))] == Stone::Empty;
+    initBitlines();
+    adjBlack_.fill(0U);
+    adjWhite_.fill(0U);
+    dist2_.fill(0U);
+    emptyRowMask_.fill(kFullRowMask);
+    adjBlackRowMask_.fill(0U);
+    adjWhiteRowMask_.fill(0U);
+    dist2RowMask_.fill(0U);
 }
 
 std::uint64_t Board::hashForSide(Stone sideToMove) const noexcept {
