@@ -374,7 +374,9 @@ int VcfSearchStrategy::negamax(Board& board, Stone sideToMove, int depth, int al
                 const bool canReduce =
                     (legalTried >= 3 && nextDepth >= 2 && ext == 0 && !isOpenThreeTactical &&
                      m != k0 && m != k1);
-                const int reducedDepth = canReduce ? (nextDepth - 1) : nextDepth;
+                const int reduction =
+                    !canReduce ? 0 : ((legalTried >= 8 && nextDepth >= 4 && !isPvNode) ? 2 : 1);
+                const int reducedDepth = nextDepth - reduction;
 
                 score = -negamax(board, opp, reducedDepth, -alpha - 1, -alpha, ply + 1,
                                  extensions + ext);
@@ -871,6 +873,41 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
                     promoted.resize(static_cast<std::size_t>(kMaxRootMoves));
                 }
                 rootOrder = std::move(promoted);
+            }
+        }
+    }
+
+    // 2c. 1-Step Attack VCT (Open-3 -> all legal defenses & counter-fours -> forced VCF).
+    // Strictly inside the remaining VCF budget (<= min(90ms, remaining vcfDeadline)).
+    if (!opponentHadVcf && totalVcfBudgetMs > 0) {
+        const TimePoint vctStart = Clock::now();
+        if (vctStart < vcfDeadline) {
+            VcfLimits vctLimits{};
+            vctLimits.maxPlies = 10;
+            vctLimits.deadline =
+                std::min(vcfDeadline, vctStart + std::chrono::milliseconds(90));
+            vctLimits.maxNodes = 35000ULL;
+
+            const VcfResult attackVct =
+                vcfSearcher_.findWinningVctInPlace(work, sideToMove, rootOrder, vctLimits);
+            nodes_ += attackVct.nodes;
+
+            if (attackVct.found && attackVct.firstMove.isValid() &&
+                isLegalMove(work, attackVct.firstMove, sideToMove)) {
+                const int pvLen = std::max(3, static_cast<int>(attackVct.pv.size()));
+                const int vctScore = kMateScore - (pvLen + 2);
+
+                result.move = attackVct.firstMove;
+                result.stats.vcf = true;
+                result.stats.depth = pvLen;
+                result.stats.nodes = std::max<std::uint64_t>(nodes_, 1ULL);
+                result.stats.score = vctScore;
+                result.stats.pv = attackVct.pv;
+                result.stats.topMoves = {ScoredMove{attackVct.firstMove, vctScore}};
+                result.stats.ttHitRate = tt_.hitRate();
+                result.stats.timeMs = computeElapsedMs(startPoint);
+                result.stats.nps = computeSafeNps(result.stats.nodes, result.stats.timeMs);
+                return result;
             }
         }
     }

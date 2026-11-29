@@ -674,4 +674,231 @@ OpponentVcfAnalysis VcfSearcher::analyzeOpponentVcf(const Board& board, Stone de
     return analysis;
 }
 
+VcfResult VcfSearcher::findWinningVctInPlace(Board& board, Stone attacker,
+                                             const std::vector<Move>& candidates,
+                                             const VcfLimits& limits) {
+    VcfResult res{};
+    if (attacker == Stone::Empty || board.isFull() || board.moveCount() < 5) {
+        return res;
+    }
+    if (limits.deadline != TimePoint{} && Clock::now() >= limits.deadline) {
+        res.timedOut = true;
+        return res;
+    }
+
+    const Stone opp = opposite(attacker);
+    Move oppImmWin = kInvalidMove;
+    if (hasImmediateWin(board, opp, oppImmWin)) {
+        return res;
+    }
+
+    const bool ownForbidOverline = (attacker == renjuChecker_.ruleConfig().forbiddenStone);
+    const bool oppForbidOverline = (opp == renjuChecker_.ruleConfig().forbiddenStone);
+
+    std::uint64_t totalNodes = 0ULL;
+    int checkedOpenThrees = 0;
+    constexpr int kMaxOpenThreeCands = 10;
+
+    for (const Move m : candidates) {
+        if (checkedOpenThrees >= kMaxOpenThreeCands) {
+            break;
+        }
+        if (limits.deadline != TimePoint{} && Clock::now() >= limits.deadline) {
+            res.timedOut = true;
+            break;
+        }
+        if (limits.maxNodes > 0ULL && totalNodes >= limits.maxNodes) {
+            res.nodeLimitHit = true;
+            break;
+        }
+        if (!m.isValid() || !board.isEmpty(m)) {
+            continue;
+        }
+
+        const MoveThreatInfo info = analyzeMoveThreats(board, m, attacker, ownForbidOverline);
+        if (info.openThreeCount <= 0 || info.isImmediateWin || info.threatCount > 0) {
+            continue;
+        }
+        if (renjuChecker_.isForbidden(board, m, attacker)) {
+            continue;
+        }
+
+        ++checkedOpenThrees;
+        if (!board.makeMove(m, attacker)) {
+            continue;
+        }
+
+        // Verify `m` actually creates a real legal open-4 threat on at least one axis,
+        // and collect all empty cells within ±4 on every such threatening axis.
+        std::vector<Move> axisBlocks;
+        axisBlocks.reserve(10);
+        bool hasRealOpenFourThreat = false;
+
+        for (const auto& [dr, dc] : kDirections) {
+            bool axisHasOpenFour = false;
+            for (int off = -3; off <= 3; ++off) {
+                if (off == 0) {
+                    continue;
+                }
+                const int nr = m.r + off * dr;
+                const int nc = m.c + off * dc;
+                if (!Board::isInBounds(nr, nc) || !board.isEmpty(nr, nc)) {
+                    continue;
+                }
+                const Move ext{nr, nc};
+                const MoveThreatInfo extInfo =
+                    analyzeMoveThreats(board, ext, attacker, ownForbidOverline);
+                if (!extInfo.isImmediateWin && extInfo.threatCount >= 2 &&
+                    !renjuChecker_.isForbidden(board, ext, attacker)) {
+                    axisHasOpenFour = true;
+                    break;
+                }
+            }
+            if (axisHasOpenFour) {
+                hasRealOpenFourThreat = true;
+                for (int off = -4; off <= 4; ++off) {
+                    if (off == 0) {
+                        continue;
+                    }
+                    const int nr = m.r + off * dr;
+                    const int nc = m.c + off * dc;
+                    if (Board::isInBounds(nr, nc) && board.isEmpty(nr, nc)) {
+                        appendUniqueLegal(board, renjuChecker_, opp, Move{nr, nc}, axisBlocks);
+                    }
+                }
+            }
+        }
+
+        if (!hasRealOpenFourThreat || axisBlocks.empty()) {
+            board.unmakeMove();
+            continue;
+        }
+
+        // Collect opponent's legal counter-four moves (can preempt with tempo).
+        const std::vector<Move> oppCounterFours = collectFourCreatingMoves(board, opp);
+        if (oppCounterFours.size() > 2U) {
+            // Too many counter-fours: let full Alpha-Beta evaluate instead of VCT proof.
+            board.unmakeMove();
+            continue;
+        }
+
+        bool allDefensesRefuted = true;
+        Move sampleDef = kInvalidMove;
+        std::vector<Move> sampleVcfPv;
+
+        // 1. Check all opponent counter-four refutations first (cheapest to disprove!).
+        for (const Move cf : oppCounterFours) {
+            if (limits.deadline != TimePoint{} && Clock::now() >= limits.deadline) {
+                res.timedOut = true;
+                allDefensesRefuted = false;
+                break;
+            }
+            const MoveThreatInfo cfInfo = analyzeMoveThreats(board, cf, opp, oppForbidOverline);
+            if (cfInfo.isImmediateWin || cfInfo.threatCount >= 2) {
+                allDefensesRefuted = false;
+                break;
+            }
+            if (!board.makeMove(cf, opp)) {
+                allDefensesRefuted = false;
+                break;
+            }
+            const Move forcedReply = cfInfo.threats[0];
+            if (!forcedReply.isValid() || !board.isEmpty(forcedReply) ||
+                renjuChecker_.isForbidden(board, forcedReply, attacker) ||
+                !board.makeMove(forcedReply, attacker)) {
+                board.unmakeMove();
+                allDefensesRefuted = false;
+                break;
+            }
+            // After cf + forcedReply, verify attacker still has a winning VCF (or immediate win).
+            Move attWin = kInvalidMove;
+            bool won = winChecker_.checkWin(board, forcedReply, attacker);
+            if (!won) {
+                Move oppWin2 = kInvalidMove;
+                if (hasImmediateWin(board, opp, oppWin2)) {
+                    won = false;
+                } else if (hasImmediateWin(board, attacker, attWin)) {
+                    won = true;
+                } else {
+                    VcfLimits sub{};
+                    sub.maxPlies = std::min(limits.maxPlies, 10);
+                    sub.deadline = limits.deadline;
+                    sub.maxNodes = 2500ULL;
+                    const VcfResult subRes = findWinningVcfInPlace(board, attacker, sub);
+                    totalNodes += subRes.nodes;
+                    won = subRes.found;
+                }
+            }
+            board.unmakeMove();  // forcedReply
+            board.unmakeMove();  // cf
+            if (!won) {
+                allDefensesRefuted = false;
+                break;
+            }
+        }
+
+        // 2. Check every legal blocking square on the threatening axis(es).
+        if (allDefensesRefuted) {
+            for (const Move def : axisBlocks) {
+                if (limits.deadline != TimePoint{} && Clock::now() >= limits.deadline) {
+                    res.timedOut = true;
+                    allDefensesRefuted = false;
+                    break;
+                }
+                if (limits.maxNodes > 0ULL && totalNodes >= limits.maxNodes) {
+                    res.nodeLimitHit = true;
+                    allDefensesRefuted = false;
+                    break;
+                }
+                if (!board.makeMove(def, opp)) {
+                    allDefensesRefuted = false;
+                    break;
+                }
+                if (winChecker_.checkWin(board, def, opp)) {
+                    board.unmakeMove();
+                    allDefensesRefuted = false;
+                    break;
+                }
+                VcfLimits sub{};
+                sub.maxPlies = std::min(limits.maxPlies, 10);
+                sub.deadline = limits.deadline;
+                sub.maxNodes = 2500ULL;
+                const VcfResult subRes = findWinningVcfInPlace(board, attacker, sub);
+                totalNodes += subRes.nodes;
+                board.unmakeMove();
+
+                if (!subRes.found) {
+                    allDefensesRefuted = false;
+                    break;
+                }
+                if (!sampleDef.isValid()) {
+                    sampleDef = def;
+                    sampleVcfPv = subRes.pv;
+                }
+            }
+        }
+
+        board.unmakeMove();  // undo m
+
+        if (allDefensesRefuted) {
+            res.found = true;
+            res.firstMove = m;
+            res.pv.clear();
+            res.pv.push_back(m);
+            if (sampleDef.isValid()) {
+                res.pv.push_back(sampleDef);
+            }
+            for (const Move pm : sampleVcfPv) {
+                res.pv.push_back(pm);
+            }
+            res.nodes = totalNodes;
+            res.maxDepthReached = static_cast<int>(res.pv.size());
+            return res;
+        }
+    }
+
+    res.nodes = totalNodes;
+    return res;
+}
+
 }  // namespace omok

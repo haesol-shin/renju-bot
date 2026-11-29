@@ -67,6 +67,12 @@ public:
     // exact prior state before returning.
     VcfResult findWinningVcfInPlace(Board& board, Stone attacker, const VcfLimits& limits);
 
+    // 1-step VCT (Open-3 -> all legal defenses & counter-fours -> forced VCF) proof search.
+    // 100% sound: only returns found=true if every legal defense (including opponent counter-fours)
+    // is refuted by a proven winning VCF within `limits`.
+    VcfResult findWinningVctInPlace(Board& board, Stone attacker,
+                                    const std::vector<Move>& candidates, const VcfLimits& limits);
+
     // Checks whether `opposite(defender)` has a winning VCF right now and collects
     // legal defensive candidate moves (VCF line squares, terminating threat cells,
     // and defender's own counter-four moves).
