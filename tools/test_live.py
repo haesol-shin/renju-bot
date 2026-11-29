@@ -95,6 +95,9 @@ class ServerPublishTests(unittest.TestCase):
         text = body.decode("utf-8")
         self.assertIn(f"--server {base} --room AB12", text)
         self.assertIn('--bot "%~1"', text)
+        self.assertIn("py -3", text)
+        self.assertIn("curl.exe -fsS", text)
+        self.assertIn('"%~x1"==".exe"', text)
         self.assertEqual(_req(base + "/launch/ab12;calc.bat")[0], 404)
 
     def test_remote_only_requires_token(self) -> None:
@@ -133,6 +136,10 @@ class BridgeFormTests(unittest.TestCase):
         ok, err = bridge.validate_form({"server": "http://h:8000", "room": "AB12", "bot": exe, "name": "n", "args": ""})
         self.assertEqual(err, "")
         self.assertEqual(ok["room"], "AB12")
+        # Windows Explorer "Copy as path" wraps paths in double quotes
+        ok_q, err_q = bridge.validate_form({"server": "http://h:8000", "room": "AB12", "bot": f'"{exe}"', "name": "n", "args": ""})
+        self.assertEqual(err_q, "")
+        self.assertEqual(ok_q["bot"], exe)
         for bad in (
             {"server": "ftp://h", "room": "AB12", "bot": exe},
             {"server": "http://h", "room": "A", "bot": exe},

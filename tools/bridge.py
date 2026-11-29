@@ -387,6 +387,7 @@ class RemoteBridge:
 
         self.slot: str = ""
         self.token: str = ""
+        self.last_error: str = ""
         self.exit_after_match = exit_after_match
         self._stop_event = threading.Event()
         self._proc: Optional[LocalBotProcess] = None
@@ -437,7 +438,9 @@ class RemoteBridge:
                 self.slot = str(body["slot"])
                 self.token = str(body["token"])
                 self.log(
-                    f"Joined room {self.room_code} as Slot {self.slot} ({self.bot_name}). Waiting for match..."
+                    f"[연결 완료] 방 {self.room_code} - Slot {self.slot} ({self.bot_name}) 입장!\n"
+                    f"  ▶ 브라우저 관전 화면으로 돌아가세요. 방장이 [원격 대전 시작]을 누르면 자동 진행됩니다.\n"
+                    f"  ▶ 대국이 끝날 때까지 이 창을 닫지 마세요."
                 )
                 return
 
@@ -674,14 +677,18 @@ class RemoteBridge:
                     if self.exit_after_match:
                         self.log("Match finished. Exiting cleanly.")
                         return 0
-                    self.log("Round finished. Staying connected for the next round (Ctrl+C to leave).")
+                    self.log(
+                        "[라운드 종료] 연결을 유지한 채 다음 라운드를 기다립니다.\n"
+                        "  ▶ 방장이 새 라운드를 시작하면 자동으로 이어집니다. 나가려면 Ctrl+C 또는 창 닫기."
+                    )
                     after_seq = max(after_seq, ev_seq)
                 else:
                     after_seq = max(after_seq, ev_seq)
 
             return 0
         except BridgeError as exc:
-            self.log(f"ERROR: {exc}")
+            self.last_error = str(exc)
+            self.log(f"[오류] {exc}")
             return 1
         except KeyboardInterrupt:
             self.log("Interrupted by user. Shutting down...")
@@ -712,11 +719,12 @@ _FORM_FIELDS = ("server", "room", "bot", "name", "args")
 _UI_HTML = """<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><title>Omok Bridge</title>
 <style>body{font-family:system-ui,'Malgun Gothic',sans-serif;max-width:520px;margin:30px auto;padding:0 12px}
 label{display:block;margin-top:12px;font-weight:600}input{width:100%;padding:6px;box-sizing:border-box}
-button{margin-top:16px;padding:8px 16px}#msg{margin-top:14px;white-space:pre-wrap}.hint{color:#666;font-size:12px;font-weight:400}</style>
+button{margin-top:16px;padding:8px 16px;cursor:pointer}#msg{margin-top:14px;white-space:pre-wrap;padding:10px;border-radius:6px;background:#f4f6f9;display:none}
+.hint{color:#666;font-size:12px;font-weight:400}.warn{color:#b45309;font-weight:600}</style>
 </head><body><h2>오목 봇 원격 대전 연결</h2>
 <label>서버 주소<input id="server"></label>
 <label>방 코드<input id="room" maxlength="6"></label>
-<label>봇 실행 파일 경로 <span class="hint">(탐색기 Shift+우클릭 → 경로로 복사)</span><input id="bot" placeholder="C:\\path\\omok_bot.exe"></label>
+<label>봇 실행 파일 경로 <span class="hint">(탐색기 Shift+우클릭 → 경로로 복사, 따옴표 자동 제거)</span><input id="bot" placeholder="C:\\path\\omok_bot.exe"></label>
 <label>봇 이름<input id="name"></label>
 <label>추가 인자 <span class="hint">(선택, 예: --debug)</span><input id="args"></label>
 <button id="go">연결</button><div id="msg"></div>
@@ -725,18 +733,37 @@ const token = new URLSearchParams(location.search).get('t') || '';
 const ids = ['server','room','bot','name','args'];
 fetch('/defaults?t=' + encodeURIComponent(token)).then(r => r.json()).then(d => ids.forEach(k => { document.getElementById(k).value = d[k] || ''; }));
 const msg = document.getElementById('msg');
+const botEl = document.getElementById('bot');
+const nameEl = document.getElementById('name');
+botEl.addEventListener('input', () => {
+  const cleaned = botEl.value.trim().replace(/^["']+|["']+$/g, '');
+  if (!nameEl.value.trim() && cleaned) {
+    const base = cleaned.split(/[\\\\/]/).pop().replace(/\\.exe$/i, '');
+    if (base) nameEl.value = base;
+  }
+});
+function showMsg(t) { msg.style.display = 'block'; msg.textContent = t; }
 document.getElementById('go').onclick = async () => {
   const body = {}; ids.forEach(k => body[k] = document.getElementById(k).value.trim());
-  msg.textContent = '연결 중...';
+  showMsg('연결 중...');
   const r = await fetch('/connect', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-Token': token}, body: JSON.stringify(body)});
   const d = await r.json();
-  msg.textContent = r.ok ? '연결 시작! 이 창은 닫아도 됩니다. 진행 로그는 터미널에서 확인하세요.' : ('오류: ' + d.error);
-  if (r.ok) poll();
+  if (!r.ok) { showMsg('오류: ' + d.error); return; }
+  showMsg('연결 요청 완료! 잠시만 기다려 주세요...\\n※ 검은 터미널 창은 대국이 끝날 때까지 닫지 마세요!');
+  poll();
 };
 async function poll() {
-  const d = await (await fetch('/status?t=' + encodeURIComponent(token))).json();
-  if (!d.running) msg.textContent = '브리지가 종료되었습니다 (코드 ' + d.exit_code + ').';
-  else setTimeout(poll, 2000);
+  try {
+    const d = await (await fetch('/status?t=' + encodeURIComponent(token))).json();
+    if (!d.running) {
+      showMsg(d.last_error ? ('연결 실패: ' + d.last_error) : ('브리지가 종료되었습니다 (코드 ' + d.exit_code + ').'));
+      return;
+    }
+    if (d.slot) {
+      showMsg('연결 완료! (Slot ' + d.slot + ')\\n▶ 브라우저의 초대(관전) 탭으로 돌아가세요.\\n※ 검은 터미널 창은 대국이 끝날 때까지 닫지 마세요!');
+    }
+    setTimeout(poll, 1200);
+  } catch (_) {}
 }
 </script></body></html>"""
 
@@ -773,6 +800,7 @@ def validate_form(values: Any) -> tuple[Optional[dict[str, str]], str]:
     if not isinstance(values, dict):
         return None, "Invalid form."
     clean = {k: str(values.get(k) or "").strip() for k in _FORM_FIELDS}
+    clean["bot"] = clean["bot"].strip("\"'").strip()
     parsed = urllib.parse.urlsplit(clean["server"])
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         return None, "서버 주소는 http:// 또는 https:// 로 시작해야 합니다."
@@ -835,7 +863,13 @@ def run_ui(defaults: dict[str, str], port: int = 0, open_browser: bool = True) -
                 self._send(200, form_defaults)
             elif parts.path == "/status":
                 thread = state["thread"]
-                self._send(200, {"running": bool(thread and thread.is_alive()), "exit_code": state["exit_code"]})
+                br = state["bridge"]
+                self._send(200, {
+                    "running": bool(thread and thread.is_alive()),
+                    "exit_code": state["exit_code"],
+                    "slot": br.slot if br is not None else "",
+                    "last_error": br.last_error if br is not None else "",
+                })
             else:
                 self._send(404, {"error": "not found"})
 
@@ -888,6 +922,8 @@ def run_ui(defaults: dict[str, str], port: int = 0, open_browser: bool = True) -
     try:
         while state["thread"] is None or state["thread"].is_alive():
             time.sleep(0.3)
+        if state["exit_code"]:
+            time.sleep(1.8)
     except KeyboardInterrupt:
         if state["bridge"] is not None:
             state["bridge"].request_stop()

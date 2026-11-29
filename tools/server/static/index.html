@@ -706,7 +706,7 @@
           </label>
         </div>
 
-        <div class="row-2" style="margin-bottom: 10px; align-items: center;">
+        <div class="row-2" id="speedSwapRow" style="margin-bottom: 10px; align-items: center;">
           <label class="field" style="margin:0;">
             <span class="lbl">진행 속도</span>
             <select id="delayMs">
@@ -782,8 +782,8 @@
 
       <div id="inviteGuideBanner" class="invite-banner hidden">
         <div>
-          <div style="font-weight:700; font-size:12px;">원격 대전에 초대되었습니다 (<span id="inviteBannerCode" class="mono">----</span>)</div>
-          <div class="muted" style="font-size:11px;">런처(.bat)를 받은 뒤 내 봇(.exe)을 드래그하면 이 화면에서 바로 연결·관전이 시작됩니다.</div>
+          <div id="inviteBannerTitle" style="font-weight:700; font-size:12px;">원격 대전에 초대되었습니다 (<span id="inviteBannerCode" class="mono">----</span>)</div>
+          <div id="inviteBannerDesc" class="muted" style="font-size:11px;">런처(.bat)를 받은 뒤 내 봇(.exe)을 드래그하거나 더블클릭하세요. Windows 'PC 보호' 창이 뜨면 [추가 정보 → 실행]을 누르세요.</div>
         </div>
         <div class="row-flex">
           <a id="inviteBannerBat" class="btn btn-primary btn-sm" href="#">런처(.bat) 받기</a>
@@ -793,7 +793,10 @@
 
       <div id="resultBanner" class="result-banner hidden">
         <span id="resultBannerText"></span>
-        <span id="resultBannerReason" class="badge badge-neutral"></span>
+        <div class="row-flex">
+          <span id="resultBannerReason" class="badge badge-neutral"></span>
+          <button id="btnRematch" class="btn btn-primary btn-sm hidden" type="button">다시 두기</button>
+        </div>
       </div>
 
       <div class="board-wrap">
@@ -978,10 +981,13 @@
       const data = await api('GET', '/api/local-bots');
       state.localBots = data;
       const exeItems = (data.executables || []).map(e => ({ value: e.path, label: e.label }));
-      const emptyLabel = exeItems.length ? null : '(빌드된 omok_bot.exe 없음 — 아래 직접 입력)';
+      const emptyLabel = exeItems.length ? null : '(빌드된 omok_bot.exe 없음 — 아래 직접 경로 입력)';
       populateSelect($('hBotSelect'), exeItems, emptyLabel);
       populateSelect($('aSelect'), exeItems, emptyLabel);
       populateSelect($('bSelect'), exeItems, emptyLabel);
+      if (!exeItems.length) {
+        document.querySelectorAll('details.adv-details').forEach(d => { d.open = true; });
+      }
 
       const stratItems = (data.strategies || ['best','greedy','alphabeta','id_tt','vcf'])
         .map(s => ({ value: s, label: s }));
@@ -1009,8 +1015,16 @@
     $('cfgHuman').classList.toggle('hidden', mode !== 'human_vs_bot');
     $('cfgLocal').classList.toggle('hidden', mode !== 'local_bot_vs_bot');
     $('gamesField').classList.toggle('hidden', mode === 'human_vs_bot');
+    $('speedSwapRow').classList.toggle('hidden', mode === 'human_vs_bot');
     $('remoteLobbyCard').classList.toggle('hidden', mode !== 'remote_bot_vs_bot');
-    $('btnCreateStart').textContent = mode === 'remote_bot_vs_bot' ? '원격 방 생성' : '방 생성 및 시작';
+    const hasRemoteRoom = Boolean(state.room && state.room.mode === 'remote_bot_vs_bot');
+    if (mode === 'remote_bot_vs_bot') {
+      $('btnCreateStart').textContent = hasRemoteRoom ? '새 원격 방 만들기' : '원격 방 생성';
+      $('btnCreateStart').classList.toggle('btn-primary', !hasRemoteRoom);
+    } else {
+      $('btnCreateStart').textContent = mode === 'human_vs_bot' ? '대국 시작' : '방 생성 및 시작';
+      $('btnCreateStart').classList.add('btn-primary');
+    }
   }
 
   document.querySelectorAll('#modeTabs .tab-btn').forEach(btn => {
@@ -1148,7 +1162,14 @@
   });
   $('btnCopyInvite').addEventListener('click', () => {
     if (!state.inviteLink) return;
-    copyText(state.inviteLink, '초대 링크를 복사했습니다.');
+    const h = window.location.hostname;
+    const isLocal = h === 'localhost' || h === '127.0.0.1' || h === '::1';
+    copyText(
+      state.inviteLink,
+      isLocal
+        ? '초대 링크를 복사했습니다. (주의: localhost 주소는 친구 PC에서 열리지 않으니 외부 주소로 접속해 복사하세요)'
+        : '초대 링크를 복사했습니다.'
+    );
   });
 
   $('btnCopyBridgeCmd').addEventListener('click', () => {
@@ -1525,7 +1546,14 @@
 
   boardCanvas.addEventListener('click', async (ev) => {
     const cell = canvasEventToCell(ev);
-    if (!cell || !state.room || state.room.mode !== 'human_vs_bot') return;
+    if (!cell) return;
+    if (!state.room) {
+      if (state.mode === 'human_vs_bot') {
+        showToast('왼쪽 [대국 시작] 버튼을 눌러 대국을 시작하세요.');
+      }
+      return;
+    }
+    if (state.room.mode !== 'human_vs_bot') return;
     if (!isViewingLiveGame()) {
       showToast('실시간 최신 수(>|)로 이동한 뒤 착수하세요.');
       return;
@@ -1956,11 +1984,25 @@
         rl.appendChild(line);
       });
 
-      const showInvite = Boolean(state.joinedViaInvite && !state.inviteDismissed && r.status !== 'running' && !(sA.connected && sB.connected));
+      $('btnCreateStart').textContent = '새 원격 방 만들기';
+      $('btnCreateStart').classList.remove('btn-primary');
+
+      const bothConnected = Boolean(sA.connected && sB.connected);
+      const showInvite = Boolean(state.joinedViaInvite && !state.inviteDismissed && r.status !== 'running');
       $('inviteGuideBanner').classList.toggle('hidden', !showInvite);
       if (showInvite) {
-        $('inviteBannerCode').textContent = r.code;
-        $('inviteBannerBat').href = `/launch/${r.code}.bat`;
+        if (bothConnected) {
+          $('inviteBannerTitle').textContent = `방 ${r.code} — 양쪽 봇 연결 완료!`;
+          $('inviteBannerDesc').textContent = '방장이 [원격 대전 시작]을 누르면 이 화면에서 바로 관전이 시작됩니다. (검은 터미널 창은 닫지 마세요)';
+          $('inviteBannerBat').classList.add('hidden');
+        } else {
+          const connectedList = [sA.connected ? `Slot A(${sA.name})` : null, sB.connected ? `Slot B(${sB.name})` : null].filter(Boolean);
+          const statusNote = connectedList.length ? ` · 현재 연결: ${connectedList.join(', ')}` : '';
+          $('inviteBannerTitle').textContent = `원격 대전에 초대되었습니다 (${r.code}${statusNote})`;
+          $('inviteBannerDesc').textContent = "런처(.bat)를 받은 뒤 내 봇(.exe)을 드래그하거나 더블클릭하세요. Windows 'PC 보호' 창이 뜨면 [추가 정보 → 실행]을 누르세요.";
+          $('inviteBannerBat').href = `/launch/${r.code}.bat`;
+          $('inviteBannerBat').classList.remove('hidden');
+        }
       }
     } else {
       $('inviteGuideBanner').classList.add('hidden');
@@ -2068,8 +2110,10 @@
         : '무승부 (DRAW)';
       $('resultBannerText').textContent = winTxt + (game.detail ? ` — ${game.detail}` : '');
       $('resultBannerReason').textContent = game.reason || '';
+      $('btnRematch').classList.toggle('hidden', !(r && r.mode === 'human_vs_bot'));
     } else {
       $('resultBanner').classList.add('hidden');
+      $('btnRematch').classList.add('hidden');
     }
 
     $('plySlider').max = total;
@@ -2205,6 +2249,19 @@
   loadLocalBots();
   setMode('human_vs_bot');
   renderAll();
+
+  $('btnRematch').addEventListener('click', async () => {
+    if (!state.roomCode || !state.room || state.room.mode !== 'human_vs_bot') return;
+    try {
+      state.selectedGameIndex = null;
+      state.viewPly = null;
+      state.room = await api('POST', `/api/rooms/${state.roomCode}/start`);
+      renderAll();
+      showToast('새 판을 시작했습니다.');
+    } catch (err) {
+      showToast('다시 두기 실패: ' + err.message);
+    }
+  });
 
   $('btnDismissInvite').addEventListener('click', () => {
     state.inviteDismissed = true;
