@@ -1,0 +1,144 @@
+#pragma once
+
+#include <array>
+#include <chrono>
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace omok {
+
+inline constexpr int kBoardSize = 15;
+inline constexpr int kBoardCells = kBoardSize * kBoardSize;
+inline constexpr int kMaxForbiddenRecursionDepth = 16;
+
+inline constexpr std::array<std::pair<int, int>, 4> kDirections = {{
+    {0, 1},   // Horizontal
+    {1, 0},   // Vertical
+    {1, 1},   // Main diagonal (\)
+    {1, -1},  // Anti-diagonal (/)
+}};
+
+enum class Stone : std::uint8_t {
+    Empty = 0,
+    Black = 1,
+    White = 2,
+};
+
+constexpr Stone opposite(Stone s) noexcept {
+    if (s == Stone::Black) {
+        return Stone::White;
+    }
+    if (s == Stone::White) {
+        return Stone::Black;
+    }
+    return Stone::Empty;
+}
+
+constexpr std::string_view toString(Stone s) noexcept {
+    switch (s) {
+        case Stone::Black:
+            return "BLACK";
+        case Stone::White:
+            return "WHITE";
+        case Stone::Empty:
+        default:
+            return "EMPTY";
+    }
+}
+
+struct Move {
+    int r = -1;
+    int c = -1;
+
+    constexpr bool isValid() const noexcept {
+        return r >= 0 && r < kBoardSize && c >= 0 && c < kBoardSize;
+    }
+
+    constexpr bool operator==(const Move&) const noexcept = default;
+};
+
+inline constexpr Move kInvalidMove{-1, -1};
+
+struct RuleConfig {
+    Stone firstMoverStone = Stone::Black;
+    Stone forbiddenStone = Stone::Black;
+};
+
+enum class ForbiddenType : std::uint8_t {
+    None = 0,
+    Overline = 1,
+    DoubleFour = 2,
+    DoubleThree = 3,
+};
+
+constexpr std::string_view toString(ForbiddenType f) noexcept {
+    switch (f) {
+        case ForbiddenType::Overline:
+            return "OVERLINE";
+        case ForbiddenType::DoubleFour:
+            return "DOUBLE_FOUR";
+        case ForbiddenType::DoubleThree:
+            return "DOUBLE_THREE";
+        case ForbiddenType::None:
+        default:
+            return "NONE";
+    }
+}
+
+enum class IoStatus : std::uint8_t {
+    Ok = 0,
+    Invalid = 1,
+    Eof = 2,
+};
+
+struct BotConfig {
+    std::string strategy = "best";
+    int hardTimeMs = 1650;
+    int softTimeMs = 900;
+    int ttMb = 32;
+    std::string opening;
+    bool debug = false;
+    bool showBoard = false;
+    RuleConfig ruleConfig{};
+};
+
+struct ScoredMove {
+    Move move{};
+    int score = 0;
+};
+
+struct SearchStats {
+    int turn = 0;
+    int timeMs = 0;
+    int depth = 0;
+    std::uint64_t nodes = 0;
+    std::uint64_t nps = 0;
+    int candidates = 0;
+    int score = 0;
+    bool vcf = false;
+    double ttHitRate = 0.0;
+    std::vector<Move> pv;
+    std::vector<ScoredMove> topMoves;
+};
+
+struct SearchResult {
+    Move move{};
+    SearchStats stats{};
+};
+
+using Clock = std::chrono::steady_clock;
+using TimePoint = Clock::time_point;
+
+struct SearchContext {
+    TimePoint turnStart{};
+    TimePoint softDeadline{};
+    TimePoint deadline{};
+    int hardTimeMs = 1650;
+    int softTimeMs = 900;
+    int turnNumber = 1;
+};
+
+}  // namespace omok

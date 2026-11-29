@@ -1,0 +1,417 @@
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <iostream>
+#include <memory>
+#include <random>
+#include <vector>
+
+#include "omok/alphabeta_strategy.hpp"
+#include "omok/board.hpp"
+#include "omok/id_tt_strategy.hpp"
+#include "omok/incremental_evaluator.hpp"
+#include "omok/pattern_evaluator.hpp"
+#include "omok/renju_rule_checker.hpp"
+#include "omok/strategy_factory.hpp"
+#include "omok/transposition_table.hpp"
+#include "omok/win_checker.hpp"
+
+namespace {
+
+int gPassed = 0;
+int gFailed = 0;
+
+void check(bool condition, const char* expr, int line) {
+    if (condition) {
+        ++gPassed;
+    } else {
+        ++gFailed;
+        std::cerr << "[FAIL] test_search.cpp:" << line << " -> " << expr << '\n';
+    }
+}
+
+#define EXPECT(...) check((__VA_ARGS__), #__VA_ARGS__, __LINE__)
+
+omok::SearchContext makeCtx(int hardMs = 1650, int softMs = 900, int turn = 10) {
+    omok::SearchContext ctx{};
+    ctx.turnStart = omok::Clock::now();
+    ctx.hardTimeMs = hardMs;
+    ctx.softTimeMs = softMs;
+    ctx.softDeadline = ctx.turnStart + std::chrono::milliseconds(softMs);
+    ctx.deadline = ctx.turnStart + std::chrono::milliseconds(hardMs);
+    ctx.turnNumber = turn;
+    return ctx;
+}
+
+void testTranspositionTableBasics() {
+    // 1. Default 32MB allocation -> power of two, 16B entries.
+    {
+        omok::TranspositionTable ttDefault(32U);
+        EXPECT(sizeof(omok::TTEntry) == 16U);
+        EXPECT(ttDefault.entryCount() == (1ULL << 21U));
+        EXPECT(ttDefault.bytesAllocated() == 32ULL * 1024ULL * 1024ULL);
+        EXPECT(ttDefault.hitRate() == 0.0);
+    }
+
+    // 2. Exact, Lower, Upper bound lookup semantics (small 1MB table for fast tests).
+    {
+        omok::TranspositionTable tt(1U);
+        const std::uint64_t key1 = 0x123456789ABCDEF0ULL;
+        const omok::Move mv{7, 7};
+
+        int outScore = 0;
+        omok::Move outMove = omok::kInvalidMove;
+        EXPECT(!tt.probe(key1, 4, -1000, 1000, 0, outScore, outMove));
+        EXPECT(outMove == omok::kInvalidMove);
+
+        // Exact bound at depth 5.
+        tt.store(key1, 420, 5, omok::TTBound::Exact, mv, 0);
+        EXPECT(tt.probe(key1, 5, -1000, 1000, 0, outScore, outMove));
+        EXPECT(outScore == 420);
+        EXPECT(outMove == mv);
+
+        // Insufficient depth -> no cutoff, but bestMove is still returned for move ordering!
+        outScore = -999;
+        outMove = omok::kInvalidMove;
+        EXPECT(!tt.probe(key1, 6, -1000, 1000, 0, outScore, outMove));
+        EXPECT(outMove == mv);
+
+        // Lower bound (beta cutoff): triggers only when ttScore >= beta.
+        const std::uint64_t key2 = 0x0FEDCBA987654321ULL;
+        tt.store(key2, 500, 4, omok::TTBound::Lower, omok::Move{6, 6}, 0);
+        EXPECT(tt.probe(key2, 4, 100, 500, 0, outScore, outMove));
+        EXPECT(outScore == 500);
+        EXPECT(outMove == omok::Move{6, 6});
+        EXPECT(!tt.probe(key2, 4, 100, 600, 0, outScore, outMove));
+        EXPECT(outMove == omok::Move{6, 6});
+
+        // Upper bound (alpha fail-low): triggers only when ttScore <= alpha.
+        const std::uint64_t key3 = 0xAABBCCDDEEFF0011ULL;
+        tt.store(key3, -300, 4, omok::TTBound::Upper, omok::Move{8, 8}, 0);
+        EXPECT(tt.probe(key3, 4, -300, 500, 0, outScore, outMove));
+        EXPECT(outScore == -300);
+        EXPECT(!tt.probe(key3, 4, -400, 500, 0, outScore, outMove));
+        EXPECT(tt.probes() > 0ULL);
+        EXPECT(tt.hits() > 0ULL);
+        EXPECT(tt.hitRate() > 0.0 && tt.hitRate() <= 1.0);
+    }
+
+    // 3. Generation overwrite policy.
+    {
+        omok::TranspositionTable tt(1U);
+        const std::size_t mask = tt.entryCount() - 1U;
+        const std::uint64_t baseKey = 0x1000000000000055ULL;
+        // Same slot index, different 64-bit key.
+        const std::uint64_t collidingKey = baseKey ^ (static_cast<std::uint64_t>(mask + 1U));
+
+        tt.store(baseKey, 777, 8, omok::TTBound::Exact, omok::Move{7, 7}, 0);
+
+        // Same generation, shallower colliding key should NOT overwrite depth-8 entry.
+        tt.store(collidingKey, 111, 2, omok::TTBound::Exact, omok::Move{2, 2}, 0);
+        int outScore = 0;
+        omok::Move outMove = omok::kInvalidMove;
+        EXPECT(tt.probe(baseKey, 8, -1000, 1000, 0, outScore, outMove));
+        EXPECT(outScore == 777);
+
+        // Advance generation: old-generation entry SHOULD be overwritten even by shallower entry.
+        tt.newGeneration();
+        tt.store(collidingKey, 111, 2, omok::TTBound::Exact, omok::Move{2, 2}, 0);
+        EXPECT(!tt.probe(baseKey, 2, -1000, 1000, 0, outScore, outMove));
+        EXPECT(tt.probe(collidingKey, 2, -1000, 1000, 0, outScore, outMove));
+        EXPECT(outScore == 111);
+        EXPECT(outMove == omok::Move{2, 2});
+    }
+
+    // 4. Mate score ply normalization.
+    {
+        omok::TranspositionTable tt(1U);
+        const std::uint64_t winKey = 0x55555555AAAA0001ULL;
+        const std::uint64_t loseKey = 0x55555555AAAA0002ULL;
+
+        // Win at ply 5 discovered from ply 4 -> score = kMateScore - 5 = 999995.
+        const int winAtPly4 = omok::TranspositionTable::kMateScore - 5;
+        tt.store(winKey, winAtPly4, 4, omok::TTBound::Exact, omok::Move{7, 8}, 4);
+
+        // Retrieved at ply 2 -> win in 1 ply from ply 2 = kMateScore - 3 = 999997!
+        int outScore = 0;
+        omok::Move outMove = omok::kInvalidMove;
+        EXPECT(tt.probe(winKey, 4, -2000000, 2000000, 2, outScore, outMove));
+        EXPECT(outScore == omok::TranspositionTable::kMateScore - 3);
+
+        // Loss at ply 6 discovered from ply 4 -> score = -(kMateScore - 6).
+        const int loseAtPly4 = -(omok::TranspositionTable::kMateScore - 6);
+        tt.store(loseKey, loseAtPly4, 4, omok::TTBound::Exact, omok::Move{3, 3}, 4);
+
+        // Retrieved at ply 1 -> loss in 2 plies from ply 1 = -(kMateScore - 3).
+        EXPECT(tt.probe(loseKey, 4, -2000000, 2000000, 1, outScore, outMove));
+        EXPECT(outScore == -(omok::TranspositionTable::kMateScore - 3));
+    }
+}
+
+void testIncrementalEvaluatorInvariance() {
+    const omok::RuleConfig cfg{};
+    omok::PatternEvaluator fullEval(cfg);
+    omok::IncrementalPatternEvaluator incEval(cfg);
+    omok::IncrementalPatternEvaluator refIncEval(cfg);
+
+    omok::Board board;
+    incEval.reset(board);
+
+    EXPECT(incEval.evaluateCurrent(omok::Stone::Black) ==
+           fullEval.evaluate(board, omok::Stone::Black));
+    EXPECT(incEval.evaluateCurrent(omok::Stone::White) ==
+           fullEval.evaluate(board, omok::Stone::White));
+
+    std::mt19937 rng(20261129U);
+    omok::Stone side = omok::Stone::Black;
+
+    // 260 random makeMove / unmakeMove steps across the entire 15x15 board (edges, corners, center).
+    for (int step = 0; step < 260; ++step) {
+        const bool shouldUnmake =
+            (board.moveCount() > 0) && ((board.moveCount() >= 45) || ((rng() % 3U) == 0U));
+
+        if (shouldUnmake) {
+            const omok::MoveRecord last = board.history().back();
+            EXPECT(board.unmakeMove());
+            incEval.onUnmakeMove(board, last.move, last.stone);
+            side = last.stone;
+        } else {
+            // Pick a random empty cell (bias 60% toward center/midboard, 40% anywhere including corners).
+            omok::Move m{-1, -1};
+            for (int tries = 0; tries < 64; ++tries) {
+                int r = 0;
+                int c = 0;
+                if ((rng() % 5U) < 3U) {
+                    r = 4 + static_cast<int>(rng() % 7U);
+                    c = 4 + static_cast<int>(rng() % 7U);
+                } else {
+                    r = static_cast<int>(rng() % omok::kBoardSize);
+                    c = static_cast<int>(rng() % omok::kBoardSize);
+                }
+                if (board.isEmpty(r, c)) {
+                    m = omok::Move{r, c};
+                    break;
+                }
+            }
+            if (!m.isValid()) {
+                continue;
+            }
+            EXPECT(board.makeMove(m, side));
+            incEval.onMakeMove(board, m, side);
+            side = omok::opposite(side);
+        }
+
+        refIncEval.reset(board);
+        const int incB = incEval.evaluateCurrent(omok::Stone::Black);
+        const int incW = incEval.evaluateCurrent(omok::Stone::White);
+        const int refB = refIncEval.evaluateCurrent(omok::Stone::Black);
+        const int refW = refIncEval.evaluateCurrent(omok::Stone::White);
+        const int fullB = fullEval.evaluate(board, omok::Stone::Black);
+        const int fullW = fullEval.evaluate(board, omok::Stone::White);
+
+        EXPECT(incB == refB);
+        EXPECT(incW == refW);
+        EXPECT(incB == fullB);
+        EXPECT(incW == fullW);
+    }
+
+    // Unwind all remaining moves back to empty board and verify zero drift.
+    while (board.moveCount() > 0) {
+        const omok::MoveRecord last = board.history().back();
+        EXPECT(board.unmakeMove());
+        incEval.onUnmakeMove(board, last.move, last.stone);
+    }
+    EXPECT(incEval.evaluateCurrent(omok::Stone::Black) == 0);
+    EXPECT(incEval.evaluateCurrent(omok::Stone::White) == 0);
+}
+
+void testBasicTacticsForStrategy(const std::string& strategyName) {
+    omok::BotConfig cfg{};
+    cfg.ttMb = 4;  // Fast allocation for unit tests.
+    omok::WinChecker win(cfg.ruleConfig);
+    omok::RenjuRuleChecker renju(cfg.ruleConfig);
+    omok::EngineDeps deps{win, renju};
+    auto strategy = omok::StrategyFactory::create(strategyName, deps, cfg);
+
+    // 1. Immediate Black exact 5 win.
+    {
+        omok::Board b;
+        b.makeMove({7, 5}, omok::Stone::Black);
+        b.makeMove({7, 6}, omok::Stone::Black);
+        b.makeMove({7, 8}, omok::Stone::Black);
+        b.makeMove({7, 9}, omok::Stone::Black);
+        b.makeMove({0, 0}, omok::Stone::White);
+        b.makeMove({0, 1}, omok::Stone::White);
+        b.makeMove({0, 2}, omok::Stone::White);
+        b.makeMove({0, 3}, omok::Stone::White);
+
+        const auto res = strategy->chooseMove(b, omok::Stone::Black, makeCtx());
+        EXPECT(res.move == omok::Move{7, 7});
+        EXPECT(!res.stats.pv.empty());
+        EXPECT(!res.stats.topMoves.empty());
+    }
+
+    // 2. Defend opponent 4.
+    {
+        omok::Board b;
+        b.makeMove({7, 5}, omok::Stone::White);
+        b.makeMove({7, 6}, omok::Stone::White);
+        b.makeMove({7, 8}, omok::Stone::White);
+        b.makeMove({7, 9}, omok::Stone::White);
+        b.makeMove({3, 3}, omok::Stone::Black);
+        b.makeMove({3, 4}, omok::Stone::Black);
+        b.makeMove({3, 5}, omok::Stone::Black);
+
+        const auto res = strategy->chooseMove(b, omok::Stone::Black, makeCtx());
+        EXPECT(res.move == omok::Move{7, 7});
+    }
+
+    // 3. Defense square is Black 3-3 forbidden -> must NOT crash or play (7,7).
+    {
+        omok::Board b;
+        b.makeMove({7, 5}, omok::Stone::White);
+        b.makeMove({7, 6}, omok::Stone::White);
+        b.makeMove({7, 8}, omok::Stone::White);
+        b.makeMove({7, 9}, omok::Stone::White);
+        b.makeMove({5, 7}, omok::Stone::Black);
+        b.makeMove({6, 7}, omok::Stone::Black);
+        b.makeMove({5, 5}, omok::Stone::Black);
+        b.makeMove({6, 6}, omok::Stone::Black);
+
+        EXPECT(renju.checkForbidden(b, {7, 7}, omok::Stone::Black) ==
+               omok::ForbiddenType::DoubleThree);
+
+        const auto res = strategy->chooseMove(b, omok::Stone::Black, makeCtx());
+        EXPECT(omok::Board::isInBounds(res.move));
+        EXPECT(b.isEmpty(res.move));
+        EXPECT(res.move != omok::Move{7, 7});
+        EXPECT(!renju.isForbidden(b, res.move, omok::Stone::Black));
+    }
+
+    // 4. Avoid tempting Black 4-4 forbidden spot.
+    {
+        omok::Board b;
+        b.makeMove({7, 4}, omok::Stone::Black);
+        b.makeMove({7, 5}, omok::Stone::Black);
+        b.makeMove({7, 6}, omok::Stone::Black);
+        b.makeMove({4, 7}, omok::Stone::Black);
+        b.makeMove({5, 7}, omok::Stone::Black);
+        b.makeMove({6, 7}, omok::Stone::Black);
+        b.makeMove({0, 0}, omok::Stone::White);
+
+        EXPECT(renju.checkForbidden(b, {7, 7}, omok::Stone::Black) ==
+               omok::ForbiddenType::DoubleFour);
+
+        const auto res = strategy->chooseMove(b, omok::Stone::Black, makeCtx());
+        EXPECT(omok::Board::isInBounds(res.move));
+        EXPECT(b.isEmpty(res.move));
+        EXPECT(!renju.isForbidden(b, res.move, omok::Stone::Black));
+    }
+
+    // 5. 4-3 winning fork detection in 3-ply search!
+    // Row 7: W(7,3), B(7,4), B(7,5), B(7,6) -> (7,7) creates a closed-4 threatening (7,8).
+    // Col 7: B(5,7), B(6,7) with (3,7),(4,7),(8,7),(9,7) empty -> (7,7) also creates an open-3.
+    // 4-3 is legal for Black and forces an unstoppable win!
+    {
+        omok::Board b;
+        b.makeMove({7, 3}, omok::Stone::White);
+        b.makeMove({7, 4}, omok::Stone::Black);
+        b.makeMove({7, 5}, omok::Stone::Black);
+        b.makeMove({7, 6}, omok::Stone::Black);
+        b.makeMove({5, 7}, omok::Stone::Black);
+        b.makeMove({6, 7}, omok::Stone::Black);
+        // White has a dangerous open-3 elsewhere so Black MUST win by forcing 4-3 right now!
+        b.makeMove({11, 5}, omok::Stone::White);
+        b.makeMove({11, 6}, omok::Stone::White);
+        b.makeMove({11, 7}, omok::Stone::White);
+        b.makeMove({12, 5}, omok::Stone::White);
+
+        EXPECT(!renju.isForbidden(b, {7, 7}, omok::Stone::Black));
+
+        const auto res = strategy->chooseMove(b, omok::Stone::Black, makeCtx(1650, 900, 11));
+        EXPECT(res.move == omok::Move{7, 7});
+        EXPECT(res.stats.score > 100000);
+    }
+}
+
+void testStrictTimeLimitCompliance() {
+    omok::BotConfig cfg{};
+    cfg.ttMb = 8;
+    omok::WinChecker win(cfg.ruleConfig);
+    omok::RenjuRuleChecker renju(cfg.ruleConfig);
+    omok::EngineDeps deps{win, renju};
+
+    // Crowded tactical midgame board with 28 stones and no immediate 5/4 win.
+    omok::Board b;
+    const std::vector<std::pair<omok::Move, omok::Stone>> stones = {
+        {{7, 7}, omok::Stone::Black},  {{7, 8}, omok::Stone::White},
+        {{8, 7}, omok::Stone::Black},  {{6, 7}, omok::Stone::White},
+        {{8, 8}, omok::Stone::Black},  {{6, 8}, omok::Stone::White},
+        {{9, 6}, omok::Stone::Black},  {{6, 6}, omok::Stone::White},
+        {{7, 6}, omok::Stone::Black},  {{9, 9}, omok::Stone::White},
+        {{5, 8}, omok::Stone::Black},  {{8, 6}, omok::Stone::White},
+        {{5, 6}, omok::Stone::Black},  {{9, 7}, omok::Stone::White},
+        {{6, 9}, omok::Stone::Black},  {{10, 6}, omok::Stone::White},
+        {{4, 7}, omok::Stone::Black},  {{5, 7}, omok::Stone::White},
+        {{8, 9}, omok::Stone::Black},  {{7, 5}, omok::Stone::White},
+        {{10, 8}, omok::Stone::Black}, {{6, 5}, omok::Stone::White},
+        {{5, 9}, omok::Stone::Black},  {{9, 8}, omok::Stone::White},
+        {{10, 7}, omok::Stone::Black}, {{4, 8}, omok::Stone::White},
+        {{7, 9}, omok::Stone::Black},  {{10, 9}, omok::Stone::White},
+    };
+    for (const auto& [mv, st] : stones) {
+        EXPECT(b.makeMove(mv, st));
+    }
+
+    for (const char* name : {"alphabeta", "id_tt"}) {
+        auto strategy = omok::StrategyFactory::create(name, deps, cfg);
+        const auto wallStart = omok::Clock::now();
+        const auto res = strategy->chooseMove(b, omok::Stone::Black, makeCtx(300, 180, 29));
+        const auto wallMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                omok::Clock::now() - wallStart)
+                                .count();
+
+        EXPECT(omok::Board::isInBounds(res.move));
+        EXPECT(b.isEmpty(res.move));
+        EXPECT(!renju.isForbidden(b, res.move, omok::Stone::Black));
+        EXPECT(wallMs < 450);
+        EXPECT(res.stats.nodes > 0ULL);
+        EXPECT(res.stats.candidates > 0);
+        EXPECT(!res.stats.pv.empty());
+        EXPECT(!res.stats.topMoves.empty());
+    }
+}
+
+void testFactoryRegistrations() {
+    omok::BotConfig cfg{};
+    cfg.ttMb = 4;
+    omok::WinChecker win(cfg.ruleConfig);
+    omok::RenjuRuleChecker renju(cfg.ruleConfig);
+    omok::EngineDeps deps{win, renju};
+
+    auto g = omok::StrategyFactory::create("greedy", deps, cfg);
+    auto ab = omok::StrategyFactory::create("alphabeta", deps, cfg);
+    auto id = omok::StrategyFactory::create("id_tt", deps, cfg);
+    auto vcf = omok::StrategyFactory::create("vcf", deps, cfg);
+    auto best = omok::StrategyFactory::create("best", deps, cfg);
+
+    EXPECT(g->name() == "greedy");
+    EXPECT(ab->name() == "alphabeta");
+    EXPECT(id->name() == "id_tt");
+    EXPECT(vcf->name() == "vcf");
+    EXPECT(best->name() == "vcf");
+}
+
+}  // namespace
+
+int main() {
+    testTranspositionTableBasics();
+    testIncrementalEvaluatorInvariance();
+    testBasicTacticsForStrategy("alphabeta");
+    testBasicTacticsForStrategy("id_tt");
+    testStrictTimeLimitCompliance();
+    testFactoryRegistrations();
+
+    std::cout << "test_search: " << gPassed << " passed, " << gFailed << " failed\n";
+    return gFailed == 0 ? 0 : 1;
+}
