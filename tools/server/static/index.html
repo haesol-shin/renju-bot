@@ -656,6 +656,7 @@
       <div class="muted" style="font-size: 11px;">쉬운 방법: 아래 명령은 입력 폼(서버·방 코드 자동 입력)을 엽니다.</div>
       <div id="remoteUiCmd" class="cmd-preview"></div>
       <button id="btnCopyUiCmd" class="btn btn-sm" style="width:100%; margin-bottom:6px;">폼 실행 명령 복사</button>
+      <a id="linkLauncher" class="btn btn-sm" style="display:block; text-align:center; margin-bottom:6px;" href="#">친구용 실행파일(.bat) 받기</a>
       <button id="btnCopyInvite" class="btn btn-sm" style="width:100%; margin-bottom:10px;">초대 링크 복사</button>
 
       <div class="sub-box" style="margin-bottom: 10px;">
@@ -1735,6 +1736,7 @@
       $('remoteRoomCode').textContent = r.code;
       const origin = window.location.origin;
       $('remoteUiCmd').textContent = `python bridge.py --ui --server ${origin} --room ${r.code}`;
+      $('linkLauncher').href = `/launch/${r.code}.bat`;
       state.inviteLink = `${origin}/join/${r.code}`;
       $('remoteCmdPreview').textContent =
         `python bridge.py --server ${origin} --room ${r.code} --bot ./omok_bot.exe --name "내봇" --args "--debug"`;

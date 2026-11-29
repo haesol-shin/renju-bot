@@ -18,6 +18,7 @@ import ipaddress
 import json
 import hmac
 import math
+import re
 from pathlib import Path
 import sys
 from typing import Any, Iterable, Optional
@@ -37,6 +38,26 @@ from tools.server.experiments import EventError, ExperimentRegistry, valid_exper
 INDEX_HTML_PATH = _SERVER_DIR / "static" / "index.html"
 BRIDGE_PY_PATH = _TOOLS_DIR / "bridge.py"
 EXPERIMENTS_HTML_PATH = _SERVER_DIR / "static" / "experiments.html"
+
+
+def build_launcher_bat(origin: str, code: str) -> str:
+    """Windows launcher for friends: drop the bot .exe on it, or double-click for the form.
+
+    Both arguments are validated by the caller (strict host / room-code regexes).
+    """
+    lines = [
+        "@echo off",
+        "chcp 65001 >nul",
+        'cd /d "%~dp0"',
+        f"curl.exe -s -o bridge.py {origin}/bridge.py",
+        'if "%~1"=="" (',
+        f"  python bridge.py --ui --server {origin} --room {code}",
+        ") else (",
+        f'  python bridge.py --server {origin} --room {code} --bot "%~1" --name "%~n1"',
+        ")",
+        "pause",
+    ]
+    return "\r\n".join(lines) + "\r\n"
 
 
 class OmokHTTPServer(ThreadingHTTPServer):
@@ -174,6 +195,21 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
         qs = urllib.parse.parse_qs(parsed.query)
+
+        launch = re.fullmatch(r"/launch/([A-Za-z0-9]{4,6})\.bat", path)
+        if launch:
+            host = self.headers.get("Host") or ""
+            if not re.fullmatch(r"[A-Za-z0-9.-]{1,253}(:\d{1,5})?", host):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid Host header."})
+                return
+            scheme = "https" if self.headers.get("X-Forwarded-Proto") == "https" or host.endswith(".ts.net") else "http"
+            self._send_bytes(
+                HTTPStatus.OK,
+                build_launcher_bat(f"{scheme}://{host}", launch.group(1).upper()).encode("utf-8"),
+                "application/octet-stream",
+                extra_headers={"Content-Disposition": f'attachment; filename="omok-join-{launch.group(1).upper()}.bat"'},
+            )
+            return
 
         if path == "/experiments":
             if not EXPERIMENTS_HTML_PATH.is_file():

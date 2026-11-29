@@ -86,6 +86,15 @@ class ServerPublishTests(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertIn(b"joinCodeInput", body)
 
+    def test_launcher_bat(self) -> None:
+        _, base = self._serve()
+        st, body = _req(base + "/launch/ab12.bat")
+        self.assertEqual(st, 200)
+        text = body.decode("utf-8")
+        self.assertIn(f"--server {base} --room AB12", text)
+        self.assertIn('--bot "%~1"', text)
+        self.assertEqual(_req(base + "/launch/ab12;calc.bat")[0], 404)
+
     def test_remote_only_requires_token(self) -> None:
         _, base = self._serve(remote_only=True)
         ev = {"type": "start", "name_a": "A", "name_b": "B", "total_games": 1}
