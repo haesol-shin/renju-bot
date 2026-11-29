@@ -1,0 +1,32 @@
+# AI Search and Performance Experiments (EXPERIMENTS)
+
+Quantitative record of pure C++ search algorithm and rule-based heuristic improvements.
+
+---
+
+## 1. Benchmark Environment and Criteria
+
+- **Target Environment**: Windows x64, CPU-only (reference machine: Intel i9-11900K, 64GB RAM)
+- **Build Configuration**: `Release` (`scripts/build.ps1 -Config Release`)
+- **Time Limit**: **strict 2.0 s per turn** (hard cutoff target <= 1.65 s, Max Time < 1.90 s)
+- **Evaluation Method**:
+  1. **Tactical / Rule Puzzle Suite**: Pass rate on Renju edge cases + 5-in-a-row / 4-3 / VCF winning and defensive puzzles
+  2. **Arena Symmetric Opening Matches**: 10 distinct 3-move openings x alternating sides = 20 games (or N games) automated matches
+  3. **Core Metrics**: Win rate (Black/White split), fouls/timeouts (must be 0), average/max move time (ms), average search depth, average candidate count, NPS
+
+---
+
+## 2. Experiment Summary Table
+
+| ID | Date | Strategy / Changes | Baseline | Win Rate (Black/White) | Avg Time | Max Time | Timeouts/Fouls | Details |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **EXP-001** | 2026-11-29 | `v2 (alphabeta)`: Negamax + Alpha-Beta (d=4) + fast candidate generation / threat ordering | `v1 (greedy)` | **100.0%** (20-0-0; Black 100.0% / White 100.0%) | 4.1 ms | 20.7 ms | 0 / 0 | [001-v2-vs-v1.md](./001-v2-vs-v1.md) |
+| **EXP-002** | 2026-11-29 | `v3 (id_tt)`: Iterative Deepening + 32MB pre-touch TT + 4-line incremental eval + PVS/Aspiration/Killer/History | `v2 (alphabeta)` | **100.0%** (20-0-0; Black 100.0% / White 100.0%) | 725.2 ms | 1677.3 ms | 0 / 0 | [002-v3-vs-v2.md](./002-v3-vs-v2.md) |
+| **EXP-003** | 2026-11-29 | `v4 (vcf)`: Attack/defense VCF (<=400ms) + opening heuristics + White forbidden-move trap + tiered tactical ordering + immediate winning cutoff | `v3 (id_tt)` | **70.0%** (14-5-1, score 72.5%; Black 70.0% / White 70.0%) | 847.9 ms | 1672.3 ms | 0 / 0 | [003-v4-vs-v3.md](./003-v4-vs-v3.md) |
+
+---
+
+## 3. Rules for Adding New Experiments
+
+- Filename: `docs/experiments/001-<short-name>.md`, `002-<short-name>.md` ...
+- Required sections: Hypothesis, Changes, Arena Settings (games/openings/time), Quantitative Results Table, Loss Analysis (blunder cases), Conclusion and Next Actions
