@@ -212,3 +212,9 @@ include/omok/
 - **Board Restoration Invariant**: Every search strategy copies `const Board&` locally for search, and every `makeMove` is paired with a symmetric `unmakeMove`.
 - **Single Time-Anchor Invariant**: Immediately after `GameEngine` finishes parsing the opponent's input, it records `turnStart = steady_clock::now()` and passes it via `SearchContext.deadline`.
 - **Zero-Foul Invariant**: Black forbidden moves are blocked in the candidate generator, during TT move validation, and immediately before returning the final move.
+
+## 5. Tooling Layer Extensions (`tools/`, outside core engine)
+
+- `ExperimentRegistry` (`tools/server/experiments.py`): Thread-safe store that validates and accumulates experiment events. HTTP handlers depend only on the registry (SRP).
+- `ExperimentPublisher` (`tools/arena.py`): Event callback implementation invoked by `play_game`. Dispatches via a background queue (Observer style: the arena does not depend on delivery success).
+- `bridge.py --ui`: Local form -> `RemoteBridge` setup (separates UI from bridge logic).

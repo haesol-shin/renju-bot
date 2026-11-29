@@ -653,6 +653,10 @@
       <div class="muted" style="font-size: 11px; margin-top: 2px;">2) 각자 터미널에서 아래 명령 실행:</div>
       <div id="remoteCmdPreview" class="cmd-preview">방을 먼저 생성하세요.</div>
       <button id="btnCopyBridgeCmd" class="btn btn-sm" style="width:100%; margin-bottom:10px;">실행 명령 복사</button>
+      <div class="muted" style="font-size: 11px;">쉬운 방법: 아래 명령은 입력 폼(서버·방 코드 자동 입력)을 엽니다.</div>
+      <div id="remoteUiCmd" class="cmd-preview"></div>
+      <button id="btnCopyUiCmd" class="btn btn-sm" style="width:100%; margin-bottom:6px;">폼 실행 명령 복사</button>
+      <button id="btnCopyInvite" class="btn btn-sm" style="width:100%; margin-bottom:10px;">초대 링크 복사</button>
 
       <div class="sub-box" style="margin-bottom: 10px;">
         <h4>연결 상태</h4>
@@ -1019,6 +1023,15 @@
     } catch (err) {
       showToast('방 로드 실패: ' + err.message);
     }
+  });
+
+  $('btnCopyUiCmd').addEventListener('click', () => {
+    if (!state.roomCode) return;
+    copyText($('remoteUiCmd').textContent, '폼 실행 명령을 복사했습니다.');
+  });
+  $('btnCopyInvite').addEventListener('click', () => {
+    if (!state.inviteLink) return;
+    copyText(state.inviteLink, '초대 링크를 복사했습니다.');
   });
 
   $('btnCopyBridgeCmd').addEventListener('click', () => {
@@ -1721,6 +1734,8 @@
       $('remoteLobbyCard').classList.remove('hidden');
       $('remoteRoomCode').textContent = r.code;
       const origin = window.location.origin;
+      $('remoteUiCmd').textContent = `python bridge.py --ui --server ${origin} --room ${r.code}`;
+      state.inviteLink = `${origin}/join/${r.code}`;
       $('remoteCmdPreview').textContent =
         `python bridge.py --server ${origin} --room ${r.code} --bot ./omok_bot.exe --name "내봇" --args "--debug"`;
 
@@ -1973,6 +1988,13 @@
   loadLocalBots();
   setMode('human_vs_bot');
   renderAll();
+
+  // /join/<CODE> invite links: auto-fill the room code and enter the room.
+  const joinMatch = window.location.pathname.match(/^\/join\/([A-Za-z0-9]{1,6})\/?$/);
+  if (joinMatch) {
+    $('joinCodeInput').value = joinMatch[1].toUpperCase();
+    $('btnLoadRoom').click();
+  }
 })();
 </script>
 </body>

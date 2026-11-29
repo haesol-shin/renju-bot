@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<title>실시간 실험 관전</title>
+<style>
+  body { font-family: system-ui, "Malgun Gothic", sans-serif; background:#14161a; color:#e6e8ec; margin:0; padding:16px; }
+  h1 { font-size:18px; margin:0 0 12px; }
+  .row { display:flex; gap:16px; flex-wrap:wrap; }
+  .card { background:#1e2127; border:1px solid #2c313a; border-radius:8px; padding:12px; }
+  select, button { background:#2a2f38; color:#e6e8ec; border:1px solid #3a404b; border-radius:4px; padding:4px 8px; }
+  table { border-collapse:collapse; font-size:13px; }
+  td, th { padding:3px 8px; border-bottom:1px solid #2c313a; text-align:left; }
+  tr.sel { background:#2a3340; cursor:pointer; }
+  tr { cursor:pointer; }
+  .muted { color:#8a919e; font-size:12px; }
+  .warn { color:#ffb454; }
+  .bad { color:#ff6b6b; }
+</style>
+</head>
+<body>
+<h1>실시간 실험 관전 <span class="muted">(1초 폴링, 읽기 전용)</span></h1>
+<div class="card" style="margin-bottom:12px">
+  실험: <select id="expSel"></select>
+  <span id="status" class="muted"></span>
+</div>
+<div class="row">
+  <div class="card">
+    <canvas id="board" width="480" height="480"></canvas>
+    <div id="gameInfo" class="muted" style="margin-top:6px"></div>
+  </div>
+  <div class="card" style="min-width:320px">
+    <div id="summary"></div>
+    <table id="games" style="margin-top:8px"></table>
+  </div>
+</div>
+<script>
+(() => {
+  const N = 15, S = 480, M = 24, CELL = (S - 2 * M) / (N - 1);
+  const $ = (id) => document.getElementById(id);
+  const cv = $('board'), ctx = cv.getContext('2d');
+  let expId = null, data = null, selGame = null;
+
+  async function getJson(url) {
+    const r = await fetch(url, { cache: 'no-store' });
+    if (!r.ok) throw new Error(r.status);
+    return r.json();
+  }
+
+  function draw(game) {
+    ctx.fillStyle = '#d8b26a'; ctx.fillRect(0, 0, S, S);
+    ctx.strokeStyle = '#6b4f1d'; ctx.lineWidth = 1;
+    for (let i = 0; i < N; i++) {
+      const p = M + i * CELL;
+      ctx.beginPath(); ctx.moveTo(M, p); ctx.lineTo(S - M, p); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(p, M); ctx.lineTo(p, S - M); ctx.stroke();
+    }
+    if (!game) return;
+    const moves = game.moves.filter(m => m.row >= 0);
+    moves.forEach((m, i) => {
+      const x = M + m.col * CELL, y = M + m.row * CELL;
+      ctx.beginPath(); ctx.arc(x, y, CELL * 0.43, 0, Math.PI * 2);
+      ctx.fillStyle = m.color === 'BLACK' ? '#111' : '#f4f4f4';
+      ctx.fill(); ctx.strokeStyle = '#333'; ctx.stroke();
+      if (i === moves.length - 1) {
+        ctx.fillStyle = '#e53935';
+        ctx.fillRect(x - 3, y - 3, 6, 6);
+      }
+    });
+  }
+
+  function render() {
+    if (!data) return;
+    const wins = Object.entries(data.wins).map(([k, v]) => `${k} ${v}승`).join(' / ') || '-';
+    const warn = data.max_time_ms >= 1800 ? 'bad' : (data.max_time_ms >= 1500 ? 'warn' : '');
+    $('summary').innerHTML = '';
+    const d = document.createElement('div');
+    d.textContent = `${data.name_a} vs ${data.name_b} — ${data.games_done}/${data.total_games}판 (${data.status}) | ${wins} | 무 ${data.draws}`;
+    const m = document.createElement('div');
+    m.className = 'muted ' + warn;
+    m.textContent = `최대 착수 시간 ${data.max_time_ms.toFixed(1)}ms / 제한 ${data.time_limit_ms}ms`;
+    $('summary').append(d, m);
+
+    const tbl = $('games'); tbl.innerHTML = '';
+    const head = tbl.insertRow();
+    ['#', '흑', '백', '결과', '수'].forEach(h => { const c = document.createElement('th'); c.textContent = h; head.appendChild(c); });
+    data.games.forEach(g => {
+      const tr = tbl.insertRow();
+      if (selGame === g.index || (selGame === null && g.index === data.current_game)) tr.className = 'sel';
+      const res = g.finished ? `${g.winner_name || '무승부'} (${g.reason})` : '진행 중';
+      [g.index, g.black_name, g.white_name, res, g.moves.length].forEach(v => { tr.insertCell().textContent = v; });
+      tr.onclick = () => { selGame = g.index; render(); };
+    });
+    const gi = selGame === null ? data.current_game : selGame;
+    const game = data.games.find(g => g.index === gi) || data.games[data.games.length - 1];
+    draw(game);
+    $('gameInfo').textContent = game ? `게임 ${game.index}: 흑 ${game.black_name} / 백 ${game.white_name}${game.opening_name ? ' [' + game.opening_name + ']' : ''}` : '';
+  }
+
+  async function tick() {
+    try {
+      const list = (await getJson('/api/experiments')).experiments;
+      const sel = $('expSel');
+      const ids = list.map(e => e.id);
+      if (sel.options.length !== ids.length || ids.some((id, i) => sel.options[i].value !== id)) {
+        sel.innerHTML = '';
+        list.forEach(e => { const o = document.createElement('option'); o.value = e.id; o.textContent = `${e.id} (${e.name_a} vs ${e.name_b})`; sel.appendChild(o); });
+        if (expId && ids.includes(expId)) sel.value = expId;
+      }
+      if (!expId && ids.length) { expId = ids[ids.length - 1]; sel.value = expId; }
+      if (expId) { data = await getJson('/api/experiments/' + encodeURIComponent(expId)); render(); }
+      $('status').textContent = ids.length ? '' : '실험이 없습니다. arena.py --publish 로 시작하세요.';
+    } catch (e) { $('status').textContent = '연결 오류: ' + e.message; }
+  }
+  $('expSel').onchange = (e) => { expId = e.target.value; selGame = null; tick(); };
+  draw(null); tick(); setInterval(tick, 1000);
+})();
+</script>
+</body>
+</html>

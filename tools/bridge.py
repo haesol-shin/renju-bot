@@ -685,23 +685,201 @@ class RemoteBridge:
             self._close_bot()
 
 
+CONFIG_PATH = Path(__file__).with_name("bridge_config.json")
+_ROOM_RE = re.compile(r"^[A-Za-z0-9]{4,6}$")
+_FORM_FIELDS = ("server", "room", "bot", "name", "args")
+
+_UI_HTML = """<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><title>Omok Bridge</title>
+<style>body{font-family:system-ui,'Malgun Gothic',sans-serif;max-width:520px;margin:30px auto;padding:0 12px}
+label{display:block;margin-top:12px;font-weight:600}input{width:100%;padding:6px;box-sizing:border-box}
+button{margin-top:16px;padding:8px 16px}#msg{margin-top:14px;white-space:pre-wrap}.hint{color:#666;font-size:12px;font-weight:400}</style>
+</head><body><h2>오목 봇 원격 대전 연결</h2>
+<label>서버 주소<input id="server"></label>
+<label>방 코드<input id="room" maxlength="6"></label>
+<label>봇 실행 파일 경로 <span class="hint">(탐색기 Shift+우클릭 → 경로로 복사)</span><input id="bot" placeholder="C:\\path\\omok_bot.exe"></label>
+<label>봇 이름<input id="name"></label>
+<label>추가 인자 <span class="hint">(선택, 예: --debug)</span><input id="args"></label>
+<button id="go">연결</button><div id="msg"></div>
+<script>
+const token = new URLSearchParams(location.search).get('t') || '';
+const ids = ['server','room','bot','name','args'];
+fetch('/defaults?t=' + encodeURIComponent(token)).then(r => r.json()).then(d => ids.forEach(k => { document.getElementById(k).value = d[k] || ''; }));
+const msg = document.getElementById('msg');
+document.getElementById('go').onclick = async () => {
+  const body = {}; ids.forEach(k => body[k] = document.getElementById(k).value.trim());
+  msg.textContent = '연결 중...';
+  const r = await fetch('/connect', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-Token': token}, body: JSON.stringify(body)});
+  const d = await r.json();
+  msg.textContent = r.ok ? '연결 시작! 이 창은 닫아도 됩니다. 진행 로그는 터미널에서 확인하세요.' : ('오류: ' + d.error);
+  if (r.ok) poll();
+};
+async function poll() {
+  const d = await (await fetch('/status?t=' + encodeURIComponent(token))).json();
+  if (!d.running) msg.textContent = '브리지가 종료되었습니다 (코드 ' + d.exit_code + ').';
+  else setTimeout(poll, 2000);
+}
+</script></body></html>"""
+
+
+def load_saved_config() -> dict[str, str]:
+    try:
+        raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    return {k: str(raw[k]) for k in _FORM_FIELDS if isinstance(raw.get(k), str)}
+
+
+def save_config(values: dict[str, str]) -> None:
+    try:
+        CONFIG_PATH.write_text(json.dumps({k: values.get(k, "") for k in _FORM_FIELDS}, ensure_ascii=False, indent=2), encoding="utf-8")
+    except OSError:
+        pass  # best effort
+
+
+def validate_form(values: Any) -> tuple[Optional[dict[str, str]], str]:
+    """Validate the UI form payload. Returns (clean_values, error)."""
+    if not isinstance(values, dict):
+        return None, "Invalid form."
+    clean = {k: str(values.get(k) or "").strip() for k in _FORM_FIELDS}
+    parsed = urllib.parse.urlsplit(clean["server"])
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return None, "서버 주소는 http:// 또는 https:// 로 시작해야 합니다."
+    if not _ROOM_RE.match(clean["room"]):
+        return None, "방 코드는 영문/숫자 4~6자입니다."
+    if not clean["bot"] or not Path(clean["bot"]).is_file():
+        return None, "봇 실행 파일을 찾을 수 없습니다."
+    clean["name"] = clean["name"][:64]
+    return clean, ""
+
+
+def run_ui(defaults: dict[str, str], port: int = 0, open_browser: bool = True) -> int:
+    """Serve a loopback-only form, then run the bridge once the user submits it."""
+    import secrets
+    import webbrowser
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    token = secrets.token_urlsafe(16)
+    state: dict[str, Any] = {"bridge": None, "thread": None, "exit_code": None}
+    form_defaults = {**{k: "" for k in _FORM_FIELDS}, **load_saved_config(), **{k: v for k, v in defaults.items() if v}}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_args: Any) -> None:
+            pass
+
+        def _host_ok(self) -> bool:
+            # Reject DNS-rebinding: Host must be exactly our loopback address.
+            host = (self.headers.get("Host") or "").split(":")[0]
+            return host in ("127.0.0.1", "localhost")
+
+        def _token_ok(self, supplied: str) -> bool:
+            import hmac
+            return hmac.compare_digest(supplied.encode("utf-8"), token.encode("utf-8"))
+
+        def _send(self, status: int, payload: Any, ctype: str = "application/json; charset=utf-8") -> None:
+            data = payload.encode("utf-8") if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self) -> None:
+            if not self._host_ok():
+                self._send(403, {"error": "bad host"})
+                return
+            parts = urllib.parse.urlsplit(self.path)
+            supplied = (urllib.parse.parse_qs(parts.query).get("t") or [""])[0]
+            if not self._token_ok(supplied):
+                self._send(403, {"error": "bad token"})
+                return
+            if parts.path == "/":
+                self._send(200, _UI_HTML, "text/html; charset=utf-8")
+            elif parts.path == "/defaults":
+                self._send(200, form_defaults)
+            elif parts.path == "/status":
+                thread = state["thread"]
+                self._send(200, {"running": bool(thread and thread.is_alive()), "exit_code": state["exit_code"]})
+            else:
+                self._send(404, {"error": "not found"})
+
+        def do_POST(self) -> None:
+            if not self._host_ok() or not self._token_ok(self.headers.get("X-Token") or ""):
+                self._send(403, {"error": "forbidden"})
+                return
+            if urllib.parse.urlsplit(self.path).path != "/connect":
+                self._send(404, {"error": "not found"})
+                return
+            if state["thread"] is not None and state["thread"].is_alive():
+                self._send(409, {"error": "이미 연결되어 있습니다."})
+                return
+            try:
+                length = int(self.headers.get("Content-Length") or "0")
+                if not 0 < length <= 16384:
+                    raise ValueError("bad length")
+                values = json.loads(self.rfile.read(length).decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                self._send(400, {"error": "Invalid JSON."})
+                return
+            clean, err = validate_form(values)
+            if clean is None:
+                self._send(400, {"error": err})
+                return
+            save_config(clean)
+            bridge = RemoteBridge(
+                server_url=clean["server"],
+                room_code=clean["room"],
+                bot_executable=clean["bot"],
+                bot_args=split_cli_args(clean["args"]),
+                bot_name=clean["name"],
+            )
+            state["bridge"] = bridge
+
+            def _run() -> None:
+                state["exit_code"] = bridge.run()
+
+            state["thread"] = threading.Thread(target=_run, name="bridge-run", daemon=True)
+            state["thread"].start()
+            self._send(200, {"ok": True})
+
+    httpd = HTTPServer(("127.0.0.1", port), Handler)
+    url = f"http://127.0.0.1:{httpd.server_address[1]}/?t={token}"
+    print(f"Bridge form: {url}", flush=True)
+    if open_browser:
+        webbrowser.open(url)
+    ui_thread = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.2}, daemon=True)
+    ui_thread.start()
+    try:
+        while state["thread"] is None or state["thread"].is_alive():
+            time.sleep(0.3)
+    except KeyboardInterrupt:
+        if state["bridge"] is not None:
+            state["bridge"].request_stop()
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+    return int(state["exit_code"] or 0)
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="0-install HTTP Long-Polling bridge for remote Omok bot matches."
     )
     parser.add_argument(
         "--server",
-        required=True,
+        default="",
         help="Match server base URL (e.g. http://localhost:8000)",
     )
     parser.add_argument(
         "--room",
-        required=True,
+        default="",
         help="4-character room code (e.g. A3K9)",
     )
     parser.add_argument(
         "--bot",
-        required=True,
+        default="",
         help="Path to local bot executable (e.g. ./omok_bot.exe)",
     )
     parser.add_argument(
@@ -733,6 +911,17 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Client HTTP timeout for long-polling requests in seconds (default: 25.0)",
     )
     parser.add_argument(
+        "--ui",
+        action="store_true",
+        help="Open a local web form (127.0.0.1) to enter server/room/bot/name instead of CLI flags",
+    )
+    parser.add_argument(
+        "--ui-port",
+        type=int,
+        default=0,
+        help="Port for --ui form (default: random free port)",
+    )
+    parser.add_argument(
         "--quiet",
         action="store_true",
         help="Suppress bridge status logs",
@@ -743,6 +932,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[list[str]] = None) -> int:
     parser = build_arg_parser()
     ns = parser.parse_args(argv)
+
+    if ns.ui:
+        return run_ui(
+            {"server": ns.server, "room": ns.room, "bot": ns.bot, "name": ns.name, "args": ns.args},
+            port=ns.ui_port,
+        )
+    if not (ns.server and ns.room and ns.bot):
+        parser.error("--server, --room and --bot are required (or use --ui)")
 
     bridge = RemoteBridge(
         server_url=ns.server,

@@ -25,3 +25,6 @@ __pycache__/
 
 # Arena outputs
 tools/out/
+
+# Local bridge form settings
+tools/bridge_config.json

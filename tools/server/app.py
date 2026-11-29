@@ -16,6 +16,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
 import json
+import hmac
 import math
 from pathlib import Path
 import sys
@@ -30,10 +31,12 @@ if str(_REPO_ROOT) not in sys.path:
 
 from tools.renju_referee import MoveOutcome, RenjuBoard, in_bounds
 from tools.server.engine import RoomManager, discover_local_bots, parse_strict_int
+from tools.server.experiments import EventError, ExperimentRegistry, valid_experiment_id
 
 
 INDEX_HTML_PATH = _SERVER_DIR / "static" / "index.html"
 BRIDGE_PY_PATH = _TOOLS_DIR / "bridge.py"
+EXPERIMENTS_HTML_PATH = _SERVER_DIR / "static" / "experiments.html"
 
 
 class OmokHTTPServer(ThreadingHTTPServer):
@@ -50,9 +53,11 @@ class OmokHTTPServer(ThreadingHTTPServer):
         remote_only: bool = False,
         allowed_executables: Optional[Iterable[str | Path]] = None,
         trusted_executables: Optional[Iterable[str | Path]] = None,
+        publish_token: Optional[str] = None,
     ) -> None:
         self.repo_root = repo_root or _REPO_ROOT
         self.remote_only = bool(remote_only)
+        self.publish_token = publish_token or None
         self.room_manager = RoomManager(
             repo_root=self.repo_root,
             remote_only=self.remote_only,
@@ -60,6 +65,7 @@ class OmokHTTPServer(ThreadingHTTPServer):
             trusted_executables=trusted_executables,
         )
         self.quiet = quiet
+        self.experiments = ExperimentRegistry()
         super().__init__(server_address, OmokRequestHandler)
 
     def shutdown_rooms(self) -> None:
@@ -93,6 +99,16 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
             return addr.is_loopback
         except ValueError:
             return host in ("127.0.0.1", "::1")
+
+    def _publish_allowed(self) -> bool:
+        """Loopback-only; with --remote-only a matching X-Publish-Token is also mandatory."""
+        if not self._is_direct_loopback_request():
+            return False
+        token = self.omok_server.publish_token
+        if token is None:
+            return not self.omok_server.remote_only
+        supplied = self.headers.get("X-Publish-Token") or ""
+        return hmac.compare_digest(supplied.encode("utf-8"), token.encode("utf-8"))
 
     def _send_bytes(
         self,
@@ -159,7 +175,27 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
         path = parsed.path
         qs = urllib.parse.parse_qs(parsed.query)
 
-        if path == "/" or path == "/index.html":
+        if path == "/experiments":
+            if not EXPERIMENTS_HTML_PATH.is_file():
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "experiments.html not found"})
+                return
+            self._send_bytes(HTTPStatus.OK, EXPERIMENTS_HTML_PATH.read_bytes(), "text/html; charset=utf-8")
+            return
+
+        if path == "/api/experiments":
+            self._send_json(HTTPStatus.OK, {"experiments": self.omok_server.experiments.list()})
+            return
+
+        if path.startswith("/api/experiments/"):
+            exp_id = urllib.parse.unquote(path[len("/api/experiments/") :]).strip("/")
+            exp = self.omok_server.experiments.get(exp_id) if valid_experiment_id(exp_id) else None
+            if exp is None:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Experiment not found."})
+                return
+            self._send_json(HTTPStatus.OK, exp)
+            return
+
+        if path == "/" or path == "/index.html" or path.startswith("/join/"):
             if not INDEX_HTML_PATH.is_file():
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "index.html not found"})
                 return
@@ -237,6 +273,19 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
         body, err = self._read_json_body()
         if err is not None or body is None:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": err or "Bad request"})
+            return
+
+        if path.startswith("/api/experiments/") and path.endswith("/events"):
+            if not self._publish_allowed():
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": "Experiment publishing not permitted."})
+                return
+            exp_id = urllib.parse.unquote(path[len("/api/experiments/") : -len("/events")]).strip("/")
+            try:
+                payload = self.omok_server.experiments.publish(exp_id, body)
+            except EventError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            self._send_json(HTTPStatus.OK, payload)
             return
 
         if path == "/api/rooms":
@@ -350,6 +399,7 @@ def create_server(
     remote_only: bool = False,
     allowed_executables: Optional[Iterable[str | Path]] = None,
     trusted_executables: Optional[Iterable[str | Path]] = None,
+    publish_token: Optional[str] = None,
 ) -> OmokHTTPServer:
     """Create a configured OmokHTTPServer instance."""
     return OmokHTTPServer(
@@ -359,6 +409,7 @@ def create_server(
         remote_only=remote_only,
         allowed_executables=allowed_executables,
         trusted_executables=trusted_executables,
+        publish_token=publish_token,
     )
 
 
@@ -390,6 +441,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Explicitly allow an additional local bot executable path (repeatable)",
     )
     parser.add_argument(
+        "--publish-token",
+        default=None,
+        help="Shared secret for arena --publish (required for publishing under --remote-only)",
+    )
+    parser.add_argument(
         "--quiet",
         action="store_true",
         help="Suppress per-request HTTP access logs",
@@ -407,11 +463,13 @@ def main(argv: Optional[list[str]] = None) -> int:
         quiet=ns.quiet,
         remote_only=ns.remote_only,
         allowed_executables=ns.allow_exe,
+        publish_token=ns.publish_token,
     )
     actual_host, actual_port = server.server_address[:2]
     display_host = "localhost" if actual_host in ("0.0.0.0", "") else actual_host
     mode_note = " [remote-only]" if ns.remote_only else ""
     print(f"Omok Analysis & Match Server{mode_note} running at http://{display_host}:{actual_port}/", flush=True)
+    print(f"Live experiments page: http://{display_host}:{actual_port}/experiments", flush=True)
     print(f"Remote Bridge download: http://{display_host}:{actual_port}/bridge.py", flush=True)
     try:
         server.serve_forever(poll_interval=0.25)

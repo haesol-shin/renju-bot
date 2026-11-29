@@ -24,7 +24,8 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Any, Optional
+from typing import Any, Callable, Optional
+import urllib.request
 
 try:
     from tools.renju_referee import (
@@ -480,6 +481,7 @@ def play_game(
     a_is_black: bool,
     time_limit_ms: int = 2000,
     opening: Optional[Opening] = None,
+    on_event: Optional[Callable[[dict[str, Any]], None]] = None,
 ) -> GameRecord:
     """Run a single Renju game between Bot A and Bot B with full referee enforcement."""
     black_cfg, black_side = (bot_a, "A") if a_is_black else (bot_b, "B")
@@ -523,6 +525,44 @@ def play_game(
         opening_moves=opening_moves_list,
         moves=turns,
     )
+
+    def emit(event: dict[str, Any]) -> None:
+        if on_event is not None:
+            on_event({**event, "game_index": game_index})
+
+    emit(
+        {
+            "type": "game_start",
+            "black_name": black_cfg.display_name,
+            "white_name": white_cfg.display_name,
+            "opening_name": opening_name,
+            "opening_moves": opening_moves_list,
+        }
+    )
+    for t_rec in turns:
+        emit(
+            {
+                "type": "move",
+                "turn": t_rec.turn,
+                "row": t_rec.row,
+                "col": t_rec.col,
+                "color": t_rec.color,
+                "time_ms": 0.0,
+                "opening": True,
+            }
+        )
+
+    def emit_turn(t_rec: TurnRecord) -> None:
+        emit(
+            {
+                "type": "move",
+                "turn": t_rec.turn,
+                "row": t_rec.row,
+                "col": t_rec.col,
+                "color": t_rec.color,
+                "time_ms": t_rec.time_ms,
+            }
+        )
 
     def set_winner(color: Optional[Stone], reason: str, detail: str = "") -> GameRecord:
         record.reason = reason
@@ -613,6 +653,7 @@ def play_game(
                             metrics=None,
                         )
                     )
+                    emit_turn(turns[-1])
                 return set_winner(opponent, read_res.status, read_res.detail)
 
             assert read_res.move is not None
@@ -632,6 +673,7 @@ def play_game(
                     metrics=metrics,
                 )
             )
+            emit_turn(turns[-1])
 
             if move_res.outcome == MoveOutcome.BLACK_WIN:
                 return set_winner(Stone.BLACK, REASON_FIVE_IN_A_ROW, move_res.reason)
@@ -959,6 +1001,48 @@ def write_jsonl(path: str | Path, games: list[GameRecord]) -> None:
             fh.write(json.dumps(game.to_dict(), ensure_ascii=False) + "\n")
 
 
+class ExperimentPublisher:
+    """Streams arena events to the web server from a background thread.
+
+    Network failures never affect the match (events are dropped after a warning),
+    and posting happens off the game thread so bot timing is never perturbed.
+    """
+
+    def __init__(self, server_url: str, experiment_id: str, token: Optional[str] = None) -> None:
+        self._url = f"{server_url.rstrip('/')}/api/experiments/{experiment_id}/events"
+        self._token = token
+        self._queue: queue.Queue[Optional[dict[str, Any]]] = queue.Queue()
+        self._warned = False
+        self._thread = threading.Thread(target=self._worker, name="arena-publisher", daemon=True)
+        self._thread.start()
+
+    def publish(self, event: dict[str, Any]) -> None:
+        self._queue.put(event)
+
+    def close(self, timeout_s: float = 5.0) -> None:
+        self._queue.put(None)
+        self._thread.join(timeout=timeout_s)
+
+    def _worker(self) -> None:
+        while True:
+            event = self._queue.get()
+            if event is None:
+                return
+            headers = {"Content-Type": "application/json"}
+            if self._token:
+                headers["X-Publish-Token"] = self._token
+            req = urllib.request.Request(
+                self._url, data=json.dumps(event).encode("utf-8"), headers=headers, method="POST"
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=3.0) as resp:
+                    resp.read()
+            except Exception as exc:  # noqa: BLE001 - publishing is best effort
+                if not self._warned:
+                    self._warned = True
+                    print(f"[publish] warning: {exc}; further failures are silent", file=sys.stderr, flush=True)
+
+
 def run_match(
     bot_a: BotConfig,
     bot_b: BotConfig,
@@ -969,10 +1053,22 @@ def run_match(
     warn_ms: int = 1800,
     out_jsonl: Optional[str] = None,
     quiet: bool = False,
+    publisher: Optional["ExperimentPublisher"] = None,
 ) -> MatchReport:
     """Execute a full match and return the aggregated MatchReport."""
     schedule = build_match_schedule(num_games, swap, opening_mode)
     games: list[GameRecord] = []
+
+    if publisher is not None:
+        publisher.publish(
+            {
+                "type": "start",
+                "name_a": bot_a.display_name,
+                "name_b": bot_b.display_name,
+                "total_games": len(schedule),
+                "time_limit_ms": time_limit_ms,
+            }
+        )
 
     for idx, (a_is_black, opening) in enumerate(schedule, start=1):
         rec = play_game(
@@ -982,8 +1078,18 @@ def run_match(
             a_is_black=a_is_black,
             time_limit_ms=time_limit_ms,
             opening=opening,
+            on_event=publisher.publish if publisher is not None else None,
         )
         games.append(rec)
+        if publisher is not None:
+            publisher.publish(
+                {
+                    "type": "game_end",
+                    "game_index": idx,
+                    "winner_name": rec.winner_name,
+                    "reason": str(rec.reason),
+                }
+            )
         if not quiet:
             op_label = f" [{rec.opening_name}]" if rec.opening_name else ""
             win_label = (
@@ -997,6 +1103,10 @@ def run_match(
                 f"{win_label} [{rec.reason}] ({len(rec.moves)} moves)",
                 flush=True,
             )
+
+    if publisher is not None:
+        publisher.publish({"type": "end"})
+        publisher.close()
 
     if out_jsonl:
         write_jsonl(out_jsonl, games)
@@ -1079,6 +1189,22 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Suppress per-game progress lines",
     )
+    parser.add_argument(
+        "--publish",
+        default=None,
+        metavar="SERVER_URL",
+        help="Stream live progress to a web server (e.g. http://127.0.0.1:8000, view at /experiments)",
+    )
+    parser.add_argument(
+        "--experiment-id",
+        default=None,
+        help="Experiment id for --publish (default: exp-<timestamp>)",
+    )
+    parser.add_argument(
+        "--publish-token",
+        default=None,
+        help="Shared secret matching the server's --publish-token",
+    )
     return parser
 
 
@@ -1109,6 +1235,12 @@ def main(argv: Optional[list[str]] = None) -> int:
         name=ns.name_b or "BotB",
     )
 
+    publisher: Optional[ExperimentPublisher] = None
+    if ns.publish:
+        exp_id = ns.experiment_id or time.strftime("exp-%m%d-%H%M%S")
+        publisher = ExperimentPublisher(ns.publish, exp_id, ns.publish_token)
+        print(f"Live view: {ns.publish.rstrip('/')}/experiments (id={exp_id})", flush=True)
+
     report = run_match(
         bot_a=bot_a,
         bot_b=bot_b,
@@ -1119,6 +1251,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         warn_ms=ns.warn_ms,
         out_jsonl=ns.out,
         quiet=ns.quiet,
+        publisher=publisher,
     )
 
     print(format_text_summary(report))
