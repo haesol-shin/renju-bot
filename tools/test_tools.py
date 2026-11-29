@@ -1,0 +1,628 @@
+"""Unit and end-to-end tests for tools/renju_referee.py and tools/arena.py."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+try:
+    from tools.arena import (
+        REASON_CRASH,
+        REASON_FIVE_IN_A_ROW,
+        REASON_FORBIDDEN_BLACK,
+        REASON_INVALID_MOVE,
+        REASON_TIMEOUT,
+        BotConfig,
+        format_markdown_summary,
+        format_text_summary,
+        parse_bot_move,
+        play_game,
+        run_match,
+    )
+    from tools.renju_referee import (
+        BOARD_SIZE,
+        OPENING_SUITE_10,
+        ForbiddenType,
+        MoveOutcome,
+        RenjuBoard,
+        Stone,
+        check_forbidden,
+        check_win,
+        list_forbidden_points,
+    )
+except ImportError:
+    from arena import (  # type: ignore[no-redef]
+        REASON_CRASH,
+        REASON_FIVE_IN_A_ROW,
+        REASON_FORBIDDEN_BLACK,
+        REASON_INVALID_MOVE,
+        REASON_TIMEOUT,
+        BotConfig,
+        format_markdown_summary,
+        format_text_summary,
+        parse_bot_move,
+        play_game,
+        run_match,
+    )
+    from renju_referee import (  # type: ignore[no-redef]
+        BOARD_SIZE,
+        OPENING_SUITE_10,
+        ForbiddenType,
+        MoveOutcome,
+        RenjuBoard,
+        Stone,
+        check_forbidden,
+        check_win,
+        list_forbidden_points,
+    )
+
+
+def _setup_board(
+    black: list[tuple[int, int]] | None = None,
+    white: list[tuple[int, int]] | None = None,
+) -> RenjuBoard:
+    board = RenjuBoard()
+    for r, c in black or []:
+        board.place_raw(r, c, Stone.BLACK)
+    for r, c in white or []:
+        board.place_raw(r, c, Stone.WHITE)
+    return board
+
+
+# ---------------------------------------------------------------------------
+# 1. RIF Renju Referee Tests
+# ---------------------------------------------------------------------------
+
+
+class TestRenjuReferee(unittest.TestCase):
+    def test_black_exact_five_wins(self) -> None:
+        board = _setup_board(black=[(7, 3), (7, 4), (7, 5), (7, 6)])
+        self.assertEqual(board.check_forbidden(7, 7), ForbiddenType.NONE)
+        res = board.play(7, 7, Stone.BLACK)
+        self.assertEqual(res.outcome, MoveOutcome.BLACK_WIN)
+        self.assertEqual(res.winner, Stone.BLACK)
+
+    def test_black_overline_forbidden(self) -> None:
+        # 6 in a row: (7,4),(7,5),(7,6) + (7,7) + (7,8),(7,9)
+        board = _setup_board(black=[(7, 4), (7, 5), (7, 6), (7, 8), (7, 9)])
+        self.assertEqual(board.check_forbidden(7, 7), ForbiddenType.OVERLINE)
+        res = board.play(7, 7, Stone.BLACK)
+        self.assertEqual(res.outcome, MoveOutcome.FORBIDDEN_BLACK)
+        self.assertEqual(res.forbidden_type, ForbiddenType.OVERLINE)
+        self.assertEqual(res.winner, Stone.WHITE)
+
+    def test_black_exact_five_priority_over_overline(self) -> None:
+        # Horizontal exact 5: (7,3..6) + (7,7)
+        # Vertical 6-in-a-row overline: (4,7),(5,7),(6,7) + (7,7) + (8,7),(9,7)
+        board = _setup_board(
+            black=[
+                (7, 3), (7, 4), (7, 5), (7, 6),
+                (4, 7), (5, 7), (6, 7), (8, 7), (9, 7),
+            ]
+        )
+        self.assertEqual(board.check_forbidden(7, 7), ForbiddenType.NONE)
+        res = board.play(7, 7, Stone.BLACK)
+        self.assertEqual(res.outcome, MoveOutcome.BLACK_WIN)
+        self.assertEqual(res.winner, Stone.BLACK)
+
+    def test_black_exact_five_priority_over_double_four_and_double_three(self) -> None:
+        # Horizontal exact 5: (7,3..6) + (7,7)
+        # Vertical 4 + diagonal 4 through (7,7)
+        board = _setup_board(
+            black=[
+                (7, 3), (7, 4), (7, 5), (7, 6),
+                (4, 7), (5, 7), (6, 7),
+                (4, 4), (5, 5), (6, 6),
+            ]
+        )
+        self.assertEqual(board.check_forbidden(7, 7), ForbiddenType.NONE)
+        res = board.play(7, 7, Stone.BLACK)
+        self.assertEqual(res.outcome, MoveOutcome.BLACK_WIN)
+
+    def test_black_normal_open_four_is_legal(self) -> None:
+        # .BBBB. along row 7: (7,5),(7,6),(7,8) + (7,7) -> single open four (S = {-3, +2}, dist=5)
+        board = _setup_board(black=[(7, 5), (7, 6), (7, 8)])
+        self.assertEqual(board.check_forbidden(7, 7), ForbiddenType.NONE)
+        res = board.play(7, 7, Stone.BLACK)
+        self.assertEqual(res.outcome, MoveOutcome.ONGOING)
+
+    def test_black_double_four_two_axes(self) -> None:
+        # Horizontal four + vertical four meeting at (7, 7)
+        board = _setup_board(
+            black=[
+                (7, 4), (7, 5), (7, 6),
+                (4, 7), (5, 7), (6, 7),
+            ]
+        )
+        self.assertEqual(board.check_forbidden(7, 7), ForbiddenType.DOUBLE_FOUR)
+        res = board.play(7, 7, Stone.BLACK)
+        self.assertEqual(res.outcome, MoveOutcome.FORBIDDEN_BLACK)
+        self.assertEqual(res.forbidden_type, ForbiddenType.DOUBLE_FOUR)
+
+    def test_black_same_line_double_four_patterns(self) -> None:
+        # Pattern 1: B . B [X] B . B  -> cols 4,6,[7],8,10 (S={5,9}, dist=4 != 5)
+        b1 = _setup_board(black=[(7, 4), (7, 6), (7, 8), (7, 10)])
+        self.assertEqual(b1.check_forbidden(7, 7), ForbiddenType.DOUBLE_FOUR)
+
+        # Pattern 2: B B . [X] B . B B -> cols 4,5,[7],8,10,11 (S={6,9}, dist=3 != 5)
+        b2 = _setup_board(black=[(7, 4), (7, 5), (7, 8), (7, 10), (7, 11)])
+        self.assertEqual(b2.check_forbidden(7, 7), ForbiddenType.DOUBLE_FOUR)
+
+        # Pattern 3: B B B . [X] . B B B -> cols 3,4,5,[7],9,10,11 (S={6,8}, dist=2 != 5)
+        b3 = _setup_board(black=[(7, 3), (7, 4), (7, 5), (7, 9), (7, 10), (7, 11)])
+        self.assertEqual(b3.check_forbidden(7, 7), ForbiddenType.DOUBLE_FOUR)
+
+    def test_black_four_three_is_legal_and_unrelated_four_ignored(self) -> None:
+        # 4-3 at (7,7) plus an unrelated 4 on row 0
+        board = _setup_board(
+            black=[
+                (7, 4), (7, 5), (7, 6),  # horizontal 4 with (7,7)
+                (5, 7), (6, 7),          # vertical open 3 with (7,7)
+                (0, 1), (0, 2), (0, 3), (0, 4),  # unrelated 4 far away
+            ]
+        )
+        self.assertEqual(board.check_forbidden(7, 7), ForbiddenType.NONE)
+
+        # Adding a diagonal 4 through (7,7) makes it 4-3-4 -> DOUBLE_FOUR
+        board.place_raw(4, 4, Stone.BLACK)
+        board.place_raw(5, 5, Stone.BLACK)
+        board.place_raw(6, 6, Stone.BLACK)
+        self.assertEqual(board.check_forbidden(7, 7), ForbiddenType.DOUBLE_FOUR)
+
+    def test_black_overline_blocked_three_not_counted_as_open_three(self) -> None:
+        # Horizontal: B at (7,4), empty (7,5), B at (7,6), [X=(7,7)], B at (7,8) -> broken 4, NOT open 3!
+        # Vertical: open 3 at (5,7),(6,7) + (7,7).
+        # Must be legal (4-3, NOT 3-3)!
+        board = _setup_board(
+            black=[
+                (7, 4), (7, 6), (7, 8),
+                (5, 7), (6, 7),
+            ]
+        )
+        self.assertEqual(board.check_forbidden(7, 7), ForbiddenType.NONE)
+
+    def test_black_single_line_open_three_is_legal(self) -> None:
+        # ..BBB.. on row 7 alone: both ends make straight four, but at most 1 open three per axis!
+        board = _setup_board(black=[(7, 6), (7, 8)])
+        self.assertEqual(board.check_forbidden(7, 7), ForbiddenType.NONE)
+
+    def test_black_double_three_contiguous_and_broken(self) -> None:
+        # Contiguous + contiguous open three at (7, 7)
+        b1 = _setup_board(black=[(7, 6), (7, 8), (6, 7), (8, 7)])
+        self.assertEqual(b1.check_forbidden(7, 7), ForbiddenType.DOUBLE_THREE)
+
+        # Broken (.B.BB.) + contiguous (.BBB.) open three at (7, 7)
+        b2 = _setup_board(black=[(7, 5), (7, 8), (5, 7), (6, 7)])
+        self.assertEqual(b2.check_forbidden(7, 7), ForbiddenType.DOUBLE_THREE)
+
+    def test_black_closed_three_plus_open_three_is_legal(self) -> None:
+        # Horizontal closed 3: W at (7, 4), B at (7, 5), (7, 6), plus (7, 7)
+        # Vertical open 3: B at (5, 7), (6, 7), plus (7, 7)
+        board = _setup_board(
+            black=[(7, 5), (7, 6), (5, 7), (6, 7)],
+            white=[(7, 4)],
+        )
+        self.assertEqual(board.check_forbidden(7, 7), ForbiddenType.NONE)
+
+    def test_black_false_double_three_via_overline_and_double_four(self) -> None:
+        # Broken horizontal 3 at (7,7): B at (7,5),(7,8) -> only straight-4 point is p=(7,6).
+        # Vertical open 3 at (7,7): B at (5,7),(6,7).
+        # Case 1: Make p=(7,6) an OVERLINE vertically -> (7,7) is a FALSE 3-3 (LEGAL).
+        b_overline = _setup_board(
+            black=[
+                (7, 5), (7, 8),
+                (5, 7), (6, 7),
+                (4, 6), (5, 6), (6, 6), (8, 6), (9, 6),
+            ]
+        )
+        self.assertEqual(b_overline.check_forbidden(7, 7), ForbiddenType.NONE)
+
+        # Case 2: Make p=(7,6) a DOUBLE_FOUR (row 7 four + col 6 four) -> (7,7) is FALSE 3-3 (LEGAL).
+        b_df = _setup_board(
+            black=[
+                (7, 5), (7, 8),
+                (5, 7), (6, 7),
+                (5, 6), (6, 6), (8, 6),
+            ]
+        )
+        self.assertEqual(b_df.check_forbidden(7, 7), ForbiddenType.NONE)
+
+    def test_black_partial_false_double_three_still_forbidden(self) -> None:
+        # Row 7 has ..B[X]B.. at cols 6,[7],8 -> TWO completion points: p1=(7,5) and p2=(7,9).
+        # Col 7 has valid open 3: (5,7),(6,7).
+        # Make ONLY p1=(7,5) forbidden (DOUBLE_FOUR via col 5), leaving p2=(7,9) legal.
+        board = _setup_board(
+            black=[
+                (7, 6), (7, 8),
+                (5, 7), (6, 7),
+                (5, 5), (6, 5), (8, 5),  # makes p1=(7,5) a DOUBLE_FOUR
+            ]
+        )
+        self.assertEqual(board.check_forbidden(7, 7), ForbiddenType.DOUBLE_THREE)
+
+        # Now make p2=(7,9) ALSO forbidden (DOUBLE_FOUR via col 9) -> BOTH blocked -> LEGAL!
+        board.place_raw(5, 9, Stone.BLACK)
+        board.place_raw(6, 9, Stone.BLACK)
+        board.place_raw(8, 9, Stone.BLACK)
+        self.assertEqual(board.check_forbidden(7, 7), ForbiddenType.NONE)
+
+    def test_white_five_and_overline_win_and_no_forbidden(self) -> None:
+        # White 6-in-a-row wins!
+        board = _setup_board(white=[(7, 4), (7, 5), (7, 6), (7, 8), (7, 9)])
+        res = board.play(7, 7, Stone.WHITE)
+        self.assertEqual(res.outcome, MoveOutcome.WHITE_WIN)
+        self.assertEqual(res.winner, Stone.WHITE)
+        self.assertTrue(check_win(board, 7, 7, Stone.WHITE))
+
+        # White 3-3 and 4-4 are completely legal
+        b_w33 = _setup_board(white=[(7, 6), (7, 8), (6, 7), (8, 7)])
+        res_w33 = b_w33.play(7, 7, Stone.WHITE)
+        self.assertEqual(res_w33.outcome, MoveOutcome.ONGOING)
+
+    def test_list_forbidden_points_and_opening_suite(self) -> None:
+        board = _setup_board(black=[(7, 6), (7, 8), (6, 7), (8, 7)])
+        pts = list_forbidden_points(board)
+        self.assertIn((7, 7), pts)
+        # Also works when passed a raw 2D grid
+        self.assertEqual(check_forbidden(board.grid, 7, 7), ForbiddenType.DOUBLE_THREE)
+
+        # Verify OPENING_SUITE_10 has 10 valid 3-move openings starting at (7, 7)
+        self.assertEqual(len(OPENING_SUITE_10), 10)
+        seen_moves: set[tuple[tuple[int, int], ...]] = set()
+        for op in OPENING_SUITE_10:
+            self.assertEqual(len(op.moves), 3)
+            self.assertEqual(op.moves[0], (7, 7))
+            self.assertEqual(len(set(op.moves)), 3)
+            self.assertNotIn(op.moves, seen_moves)
+            seen_moves.add(op.moves)
+            b = RenjuBoard()
+            b.apply_opening(op.moves)
+            self.assertEqual(len(b.moves), 3)
+            self.assertEqual(b.next_stone, Stone.WHITE)
+
+
+# ---------------------------------------------------------------------------
+# 2. Inline Mock Bots & Arena End-to-End Tests
+# ---------------------------------------------------------------------------
+
+# Mock bot script supporting:
+#   --opening "r1,c1;..."
+#   --fmt "COMP" | "COM"
+#   --mode "row_win" | "slow" | "forbidden_33" | "oob" | "crash" | "debug_blunder"
+#   --debug
+_MOCK_BOT_CODE = r"""
+import json, sys, time
+
+args = sys.argv[1:]
+fmt = "COMP"
+mode = "row_win"
+debug = False
+opening = ""
+row_idx = 0
+sleep_ms = 0
+
+i = 0
+while i < len(args):
+    a = args[i]
+    if a == "--fmt":
+        fmt = args[i + 1]; i += 2
+    elif a == "--mode":
+        mode = args[i + 1]; i += 2
+    elif a == "--opening":
+        opening = args[i + 1]; i += 2
+    elif a == "--row":
+        row_idx = int(args[i + 1]); i += 2
+    elif a == "--sleep-ms":
+        sleep_ms = int(args[i + 1]); i += 2
+    elif a == "--debug":
+        debug = True; i += 1
+    else:
+        i += 1
+
+board = [[0]*15 for _ in range(15)]
+move_count = 0
+if opening:
+    for part in opening.split(";"):
+        r, c = [int(x) for x in part.split(",")]
+        board[r][c] = 1 if (move_count % 2 == 0) else 2
+        move_count += 1
+
+role_line = sys.stdin.readline()
+if not role_line:
+    sys.exit(0)
+role = int(role_line.strip())
+my_color = 1 if role == 0 else 2
+
+def emit(r, c, turn_n, my_turn_idx):
+    if debug:
+        sys.stderr.write("non-json info line should be ignored\n")
+        score = 400 if my_turn_idx == 1 else (-250 if (mode == "debug_blunder" and my_turn_idx == 2) else 50)
+        payload = {
+            "type": "search_metrics",
+            "turn": turn_n,
+            "color": "BLACK" if my_color == 1 else "WHITE",
+            "move": [r, c],
+            "time_ms": 12,
+            "depth": 6,
+            "nodes": 12000,
+            "nps": 1000000,
+            "candidates": 14,
+            "score": score,
+            "vcf": False,
+            "tt_hit_rate": 0.42,
+            "pv": [[r, c]],
+            "top_moves": [[r, c, score]],
+        }
+        sys.stderr.write(json.dumps(payload) + "\n")
+        sys.stderr.flush()
+    if fmt == "COM":
+        sys.stdout.write(f"COM: {r}, {c}\n")
+    else:
+        sys.stdout.write(f"COMP, {r}, {c}\n")
+    sys.stdout.flush()
+
+def pick_move(my_turn_idx):
+    if mode == "slow":
+        time.sleep(sleep_ms / 1000.0)
+    elif mode == "crash":
+        sys.stderr.write("fatal mock crash\n")
+        sys.stderr.flush()
+        sys.exit(2)
+    elif mode == "oob":
+        return (99, 99)
+    elif mode == "forbidden_33" and my_color == 1:
+        # Build a 3-3 at (7,7): play (7,6), (7,8), (6,7), (8,7), then (7,7)!
+        seq = [(7, 6), (7, 8), (6, 7), (8, 7), (7, 7)]
+        for r, c in seq:
+            if board[r][c] == 0:
+                return (r, c)
+
+    # Default: place along assigned row_idx (or scan empty cells)
+    for c in range(15):
+        if board[row_idx][c] == 0:
+            return (row_idx, c)
+    for r in range(15):
+        for c in range(15):
+            if board[r][c] == 0:
+                return (r, c)
+    return (0, 0)
+
+my_turn_idx = 0
+while True:
+    current_color = 1 if (move_count % 2 == 0) else 2
+    if current_color == my_color:
+        my_turn_idx += 1
+        r, c = pick_move(my_turn_idx)
+        emit(r, c, move_count + 1, my_turn_idx)
+        if 0 <= r < 15 and 0 <= c < 15:
+            board[r][c] = my_color
+        move_count += 1
+    else:
+        line = sys.stdin.readline()
+        if not line:
+            break
+        text = line.strip()
+        if not text:
+            continue
+        sep = ":" if ":" in text else ","
+        parts = text.replace(":", ",").split(",")
+        r, c = int(parts[1].strip()), int(parts[2].strip())
+        board[r][c] = current_color
+        move_count += 1
+"""
+
+
+def _mock_bot(name: str, *extra_args: str) -> BotConfig:
+    return BotConfig(
+        executable=sys.executable,
+        args=("-u", "-c", _MOCK_BOT_CODE, *extra_args),
+        name=name,
+    )
+
+
+class TestArena(unittest.TestCase):
+    def test_parse_bot_move_formats(self) -> None:
+        self.assertEqual(parse_bot_move("COMP, 7, 7"), (7, 7))
+        self.assertEqual(parse_bot_move("COM: 7, 7"), (7, 7))
+        self.assertEqual(parse_bot_move("  com :  0 , 14 \r\n"), (0, 14))
+        self.assertEqual(parse_bot_move("comp,12,3"), (12, 3))
+        self.assertIsNone(parse_bot_move("PLAYER, 7, 7"))
+        self.assertIsNone(parse_bot_move("ERROR: invalid"))
+        self.assertIsNone(parse_bot_move("COMP, 7a, 7"))
+
+    def test_normal_win_swap_and_com_format(self) -> None:
+        # Bot A uses standard COMP, r, c; Bot B uses third-party COM: r, c.
+        # In 2 swapped games on empty board, whoever plays Black completes row 0/1 first in 9 plies!
+        bot_a = _mock_bot("BotA", "--fmt", "COMP", "--row", "2")
+        bot_b = _mock_bot("BotB", "--fmt", "COM", "--row", "12")
+
+        report = run_match(
+            bot_a=bot_a,
+            bot_b=bot_b,
+            num_games=2,
+            swap=True,
+            opening_mode="none",
+            time_limit_ms=3000,
+            quiet=True,
+        )
+        self.assertEqual(len(report.games), 2)
+        self.assertEqual(report.reason_counts[REASON_FIVE_IN_A_ROW], 2)
+        # Game 1: A is Black -> A wins; Game 2: B is Black -> B wins
+        self.assertEqual(report.bot_a.wins, 1)
+        self.assertEqual(report.bot_b.wins, 1)
+        self.assertEqual(report.bot_a.black_wins, 1)
+        self.assertEqual(report.bot_b.black_wins, 1)
+
+    def test_timeout_detection_and_clean_exit(self) -> None:
+        fast = _mock_bot("Fast", "--row", "0")
+        slow = _mock_bot("Slow", "--mode", "slow", "--sleep-ms", "1500", "--row", "10")
+
+        rec = play_game(
+            game_index=1,
+            bot_a=slow,
+            bot_b=fast,
+            a_is_black=True,
+            time_limit_ms=250,
+        )
+        self.assertEqual(rec.reason, REASON_TIMEOUT)
+        self.assertEqual(rec.winner, "B")
+        self.assertEqual(rec.winner_color, "WHITE")
+
+    def test_forbidden_black_forfeit(self) -> None:
+        # Black plays a 3-3 at (7, 7) on its 5th move; White plays harmlessly on row 0
+        foul_black = _mock_bot("FoulBlack", "--mode", "forbidden_33")
+        safe_white = _mock_bot("SafeWhite", "--row", "0")
+
+        rec = play_game(
+            game_index=1,
+            bot_a=foul_black,
+            bot_b=safe_white,
+            a_is_black=True,
+            time_limit_ms=3000,
+        )
+        self.assertEqual(rec.reason, REASON_FORBIDDEN_BLACK)
+        self.assertEqual(rec.winner, "B")
+        self.assertEqual(rec.winner_color, "WHITE")
+        self.assertIn("DOUBLE_THREE", rec.detail)
+
+    def test_invalid_move_and_crash_detection(self) -> None:
+        oob = _mock_bot("OOB", "--mode", "oob")
+        crasher = _mock_bot("Crasher", "--mode", "crash")
+        normal = _mock_bot("Normal", "--row", "0")
+
+        rec_oob = play_game(1, oob, normal, a_is_black=True, time_limit_ms=3000)
+        self.assertEqual(rec_oob.reason, REASON_INVALID_MOVE)
+        self.assertEqual(rec_oob.winner, "B")
+
+        rec_crash = play_game(2, crasher, normal, a_is_black=True, time_limit_ms=3000)
+        self.assertEqual(rec_crash.reason, REASON_CRASH)
+        self.assertEqual(rec_crash.winner, "B")
+
+    def test_opening_suite_symmetric_and_white_moves_turn_4(self) -> None:
+        bot_a = _mock_bot("BotA", "--row", "0")
+        bot_b = _mock_bot("BotB", "--row", "14")
+
+        report = run_match(
+            bot_a=bot_a,
+            bot_b=bot_b,
+            num_games=4,  # 2 openings x 2 swapped colors
+            swap=True,
+            opening_mode="suite",
+            time_limit_ms=3000,
+            quiet=True,
+        )
+        self.assertEqual(len(report.games), 4)
+        # First pair uses OPENING_SUITE_10[0], second pair uses OPENING_SUITE_10[1]
+        self.assertEqual(report.games[0].opening_name, OPENING_SUITE_10[0].name)
+        self.assertEqual(report.games[1].opening_name, OPENING_SUITE_10[0].name)
+        self.assertEqual(report.games[2].opening_name, OPENING_SUITE_10[1].name)
+        self.assertEqual(report.games[3].opening_name, OPENING_SUITE_10[1].name)
+
+        # Swap verified per opening
+        self.assertEqual(report.games[0].black_side, "A")
+        self.assertEqual(report.games[1].black_side, "B")
+
+        # Turn 1..3 are opening moves, Turn 4 is WHITE's first real move!
+        g0 = report.games[0]
+        self.assertTrue(all(m.is_opening for m in g0.moves[:3]))
+        self.assertFalse(g0.moves[3].is_opening)
+        self.assertEqual(g0.moves[3].color, "WHITE")
+        self.assertEqual(g0.moves[3].side, "B")
+        # White moves first after 3-move opening, so White completes 5-in-a-row first!
+        self.assertEqual(g0.reason, REASON_FIVE_IN_A_ROW)
+        self.assertEqual(g0.winner_color, "WHITE")
+
+    def test_debug_telemetry_blunder_jsonl_and_markdown(self) -> None:
+        bot_a = _mock_bot("BotA", "--mode", "debug_blunder", "--row", "1", "--debug")
+        bot_b = _mock_bot("BotB", "--row", "13", "--debug")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_path = Path(tmpdir) / "match.jsonl"
+            report = run_match(
+                bot_a=bot_a,
+                bot_b=bot_b,
+                num_games=2,
+                swap=True,
+                opening_mode="none",
+                time_limit_ms=3000,
+                warn_ms=1800,
+                out_jsonl=str(out_path),
+                quiet=True,
+            )
+
+            # Telemetry aggregated
+            self.assertAlmostEqual(report.bot_a.avg_depth or 0.0, 6.0)
+            self.assertAlmostEqual(report.bot_a.avg_candidates or 0.0, 14.0)
+            self.assertAlmostEqual(report.bot_a.avg_nps or 0.0, 1000000.0)
+            self.assertGreater(len(report.games[0].blunder_turns), 0)
+            self.assertEqual(report.games[0].blunder_turns[0]["delta"], -650.0)
+
+            # JSONL written cleanly and parseable
+            lines = out_path.read_text(encoding="utf-8").strip().splitlines()
+            self.assertEqual(len(lines), 2)
+            rec0 = json.loads(lines[0])
+            self.assertEqual(rec0["reason"], REASON_FIVE_IN_A_ROW)
+            self.assertIsNotNone(rec0["moves"][0]["metrics"])
+            self.assertEqual(rec0["moves"][0]["metrics"]["depth"], 6)
+
+            # Summary formatting includes key fields
+            text_out = format_text_summary(report)
+            md_out = format_markdown_summary(report)
+            self.assertIn("ARENA SUMMARY", text_out)
+            self.assertIn("Avg Depth", md_out)
+            self.assertIn("`FIVE_IN_A_ROW`", md_out)
+
+    def test_cli_entrypoint_end_to_end(self) -> None:
+        arena_py = Path(__file__).resolve().parent / "arena.py"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bot_script = Path(tmpdir) / "mock_bot.py"
+            bot_script.write_text(_MOCK_BOT_CODE, encoding="utf-8")
+            out_jsonl = Path(tmpdir) / "cli_out.jsonl"
+
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(arena_py),
+                    "--bot-a",
+                    sys.executable,
+                    "--args-a",
+                    f'-u "{bot_script}" --row 0 --debug',
+                    "--bot-b",
+                    sys.executable,
+                    "--args-b",
+                    f'-u "{bot_script}" --row 14 --fmt COM --debug',
+                    "--name-a",
+                    "Alpha",
+                    "--name-b",
+                    "Beta",
+                    "--games",
+                    "2",
+                    "--opening-suite",
+                    "--time-limit-ms",
+                    "3000",
+                    "--warn-ms",
+                    "1800",
+                    "--out",
+                    str(out_jsonl),
+                    "--markdown",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+            self.assertIn("ARENA SUMMARY: Alpha (A) vs Beta (B)", proc.stdout)
+            self.assertIn("### Match Result: `Alpha` vs `Beta`", proc.stdout)
+            self.assertIn("Avg NPS", proc.stdout)
+            lines = out_jsonl.read_text(encoding="utf-8").strip().splitlines()
+            self.assertEqual(len(lines), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,1979 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>OOP Omok Lab — 15×15 Renju Analysis & Match Arena</title>
+<style>
+  :root {
+    --bg: #0f141d;
+    --panel: #161d2b;
+    --panel-2: #1d2638;
+    --border: #2a364e;
+    --text: #e6edf7;
+    --muted: #8ea0bc;
+    --accent: #4f8cff;
+    --accent-hover: #3b78eb;
+    --green: #22c55e;
+    --orange: #f59e0b;
+    --red: #ef4444;
+    --purple: #a855f7;
+    --cyan: #06b6d4;
+    --radius: 10px;
+    --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans KR", sans-serif;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font);
+    font-size: 13px;
+    line-height: 1.45;
+  }
+
+  header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 18px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-weight: 700;
+    font-size: 15px;
+    letter-spacing: -0.01em;
+  }
+  .brand-dot {
+    width: 12px; height: 12px; border-radius: 50%;
+    background: radial-gradient(circle at 35% 35%, #666, #111);
+    border: 2px solid var(--accent);
+  }
+  .header-right {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .layout {
+    display: grid;
+    grid-template-columns: 310px minmax(420px, 600px) minmax(340px, 1fr);
+    gap: 14px;
+    padding: 14px;
+    max-width: 1680px;
+    margin: 0 auto;
+    align-items: start;
+  }
+  @media (max-width: 1240px) {
+    .layout { grid-template-columns: 300px 1fr; }
+    .col-right { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  }
+  @media (max-width: 820px) {
+    .layout { grid-template-columns: 1fr; }
+    .col-right { grid-template-columns: 1fr; }
+  }
+
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 12px 14px;
+    margin-bottom: 12px;
+  }
+  .card:last-child { margin-bottom: 0; }
+  .card-title {
+    font-size: 12px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--muted);
+    margin: 0 0 10px 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .tabs {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 4px;
+    background: var(--bg);
+    padding: 4px;
+    border-radius: 8px;
+    margin-bottom: 12px;
+  }
+  .tab-btn {
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    font-weight: 600;
+    font-size: 12px;
+    padding: 7px 4px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s;
+  }
+  .tab-btn.active {
+    background: var(--accent);
+    color: #fff;
+  }
+
+  label.field {
+    display: block;
+    margin-bottom: 8px;
+  }
+  label.field span.lbl {
+    display: block;
+    color: var(--muted);
+    font-size: 11px;
+    margin-bottom: 3px;
+    font-weight: 600;
+  }
+  input[type="text"], input[type="number"], select {
+    width: 100%;
+    background: var(--bg);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 6px 8px;
+    font-size: 12px;
+    font-family: inherit;
+  }
+  input[type="text"]:focus, input[type="number"]:focus, select:focus {
+    outline: none;
+    border-color: var(--accent);
+  }
+
+  .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .row-flex { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+  .pill-group {
+    display: flex;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+  .pill {
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--muted);
+    padding: 4px 8px;
+    border-radius: 6px;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .pill.active {
+    background: rgba(79, 140, 255, 0.2);
+    border-color: var(--accent);
+    color: #cfe0ff;
+  }
+
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    border: 1px solid var(--border);
+    background: var(--panel-2);
+    color: var(--text);
+    padding: 7px 11px;
+    border-radius: 7px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    text-decoration: none;
+    transition: background 0.15s, border-color 0.15s, opacity 0.15s;
+  }
+  .btn:hover:not(:disabled) { border-color: var(--accent); background: #243046; }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn-primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+  .btn-danger { background: rgba(239, 68, 68, 0.18); border-color: rgba(239, 68, 68, 0.55); color: #fecaca; }
+  .btn-danger:hover:not(:disabled) { background: rgba(239, 68, 68, 0.32); }
+  .btn-sm { padding: 4px 8px; font-size: 11px; }
+
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    border: 1px solid transparent;
+  }
+  .badge-neutral { background: var(--panel-2); color: var(--muted); border-color: var(--border); }
+  .badge-green { background: rgba(34, 197, 94, 0.16); color: #86efac; border-color: rgba(34, 197, 94, 0.45); }
+  .badge-orange { background: rgba(245, 158, 11, 0.18); color: #fcd34d; border-color: rgba(245, 158, 11, 0.45); }
+  .badge-red { background: rgba(239, 68, 68, 0.18); color: #fca5a5; border-color: rgba(239, 68, 68, 0.45); }
+  .badge-purple { background: rgba(168, 85, 247, 0.2); color: #e9d5ff; border-color: rgba(168, 85, 247, 0.55); }
+  .badge-blue { background: rgba(79, 140, 255, 0.18); color: #bfdbfe; border-color: rgba(79, 140, 255, 0.5); }
+
+  .sub-box {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 9px 10px;
+    margin-bottom: 10px;
+  }
+  .sub-box h4 {
+    margin: 0 0 6px 0;
+    font-size: 11px;
+    color: #b7c6df;
+  }
+
+  .remote-code-box {
+    text-align: center;
+    background: linear-gradient(135deg, rgba(79,140,255,0.14), rgba(6,182,212,0.1));
+    border: 1px solid rgba(79,140,255,0.45);
+    border-radius: 8px;
+    padding: 10px;
+    margin-bottom: 10px;
+  }
+  .remote-code {
+    font-family: var(--mono);
+    font-size: 26px;
+    font-weight: 800;
+    letter-spacing: 0.2em;
+    color: #fff;
+  }
+  .cmd-preview {
+    font-family: var(--mono);
+    font-size: 11px;
+    background: #0a0e15;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 7px 8px;
+    color: #93c5fd;
+    word-break: break-all;
+    margin: 8px 0;
+  }
+
+  .board-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
+    flex-wrap: wrap;
+  }
+  .player-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 8px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    font-weight: 600;
+    font-size: 12px;
+  }
+  .player-pill.active-turn {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 1px rgba(79, 140, 255, 0.4);
+  }
+  .stone-dot {
+    width: 12px; height: 12px; border-radius: 50%; display: inline-block;
+  }
+  .stone-black { background: radial-gradient(circle at 35% 35%, #555, #0a0a0a); border: 1px solid #444; }
+  .stone-white { background: radial-gradient(circle at 35% 35%, #fff, #cbd5e1); border: 1px solid #94a3b8; }
+
+  .board-wrap {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    position: relative;
+  }
+  canvas#boardCanvas {
+    width: 100%;
+    max-width: 560px;
+    aspect-ratio: 1 / 1;
+    border-radius: 8px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+    cursor: pointer;
+    display: block;
+  }
+
+  .board-toggles {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+  }
+  label.chk {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+    font-size: 12px;
+    color: var(--text);
+    user-select: none;
+  }
+
+  .replay-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 10px;
+    flex-wrap: wrap;
+  }
+  .replay-bar input[type="range"] {
+    flex: 1;
+    min-width: 120px;
+    accent-color: var(--accent);
+  }
+  .ply-label {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--muted);
+    min-width: 72px;
+    text-align: right;
+  }
+
+  .metrics-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+    margin: 8px 0;
+  }
+  .metric-box {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 6px 8px;
+  }
+  .metric-box .k { font-size: 10px; color: var(--muted); text-transform: uppercase; }
+  .metric-box .v { font-family: var(--mono); font-size: 13px; font-weight: 700; margin-top: 1px; }
+
+  canvas#evalCanvas {
+    width: 100%;
+    height: 150px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    cursor: pointer;
+    display: block;
+  }
+
+  table.stats {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 11px;
+    margin-top: 4px;
+  }
+  table.stats th, table.stats td {
+    padding: 5px 6px;
+    border-bottom: 1px solid var(--border);
+    text-align: left;
+  }
+  table.stats th { color: var(--muted); font-weight: 600; }
+  table.stats td.num { font-family: var(--mono); text-align: right; }
+
+  .games-list {
+    max-height: 220px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    margin-top: 8px;
+  }
+  .game-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 9px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    cursor: pointer;
+    font-size: 12px;
+  }
+  .game-item:hover { border-color: var(--accent); }
+  .game-item.selected {
+    border-color: var(--accent);
+    background: rgba(79, 140, 255, 0.14);
+  }
+
+  .cand-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-top: 6px;
+  }
+  .cand-chip {
+    font-family: var(--mono);
+    font-size: 11px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 2px 6px;
+    color: #a5f3fc;
+  }
+
+  .toast {
+    position: fixed;
+    right: 18px;
+    bottom: 18px;
+    background: #1e293b;
+    color: #fff;
+    border: 1px solid var(--accent);
+    border-radius: 8px;
+    padding: 10px 14px;
+    font-weight: 600;
+    font-size: 12px;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.45);
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(8px);
+    transition: opacity 0.18s, transform 0.18s;
+    z-index: 999;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+
+  .hidden { display: none !important; }
+  .muted { color: var(--muted); }
+  .mono { font-family: var(--mono); }
+  .result-banner {
+    padding: 7px 10px;
+    border-radius: 7px;
+    margin-bottom: 8px;
+    font-weight: 700;
+    font-size: 12px;
+    background: rgba(79, 140, 255, 0.15);
+    border: 1px solid rgba(79, 140, 255, 0.45);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <span class="brand-dot"></span>
+    <span>OOP Omok Lab</span>
+    <span class="badge badge-neutral">15×15 RIF Renju</span>
+  </div>
+  <div class="header-right">
+    <span id="hdrRoomBadge" class="badge badge-neutral">방 없음</span>
+    <span id="hdrStatusBadge" class="badge badge-neutral">대기</span>
+    <div class="row-flex">
+      <input id="joinCodeInput" type="text" placeholder="방 코드 (예: A3K9)" maxlength="6" style="width: 125px; text-transform: uppercase;" />
+      <button id="btnLoadRoom" class="btn btn-sm">입장</button>
+    </div>
+  </div>
+</header>
+
+<main class="layout">
+  <!-- LEFT COLUMN: SETUP & REMOTE LOBBY -->
+  <section class="col-left">
+    <div class="card">
+      <div class="card-title">대전 설정</div>
+      <div class="tabs" id="modeTabs">
+        <button class="tab-btn active" data-mode="human_vs_bot">사람 vs 봇</button>
+        <button class="tab-btn" data-mode="local_bot_vs_bot">로컬 봇 vs 봇</button>
+        <button class="tab-btn" data-mode="remote_bot_vs_bot">원격 친구 대전</button>
+      </div>
+
+      <!-- Human vs Bot Config -->
+      <div id="cfgHuman">
+        <label class="field">
+          <span class="lbl">사람 돌 색</span>
+          <div class="pill-group" id="humanColorGroup">
+            <button type="button" class="pill active" data-val="BLACK">흑 (선공)</button>
+            <button type="button" class="pill" data-val="WHITE">백 (후공)</button>
+          </div>
+        </label>
+        <div class="sub-box">
+          <h4>상대 로컬 봇</h4>
+          <label class="field">
+            <span class="lbl">실행 파일</span>
+            <select id="hBotSelect"></select>
+          </label>
+          <label class="field">
+            <span class="lbl">직접 경로 (선택 시 우선)</span>
+            <input id="hBotPath" type="text" placeholder="예: build/release/omok_bot.exe" />
+          </label>
+          <div class="row-2">
+            <label class="field">
+              <span class="lbl">전략</span>
+              <select id="hBotStrat"></select>
+            </label>
+            <label class="field">
+              <span class="lbl">추가 인자</span>
+              <input id="hBotArgs" type="text" placeholder="--tt-mb 32" />
+            </label>
+          </div>
+          <label class="chk"><input id="hBotDebug" type="checkbox" checked /> X-Ray 텔레메트리 (--debug)</label>
+        </div>
+      </div>
+
+      <!-- Local Bot vs Bot Config -->
+      <div id="cfgLocal" class="hidden">
+        <div class="sub-box">
+          <h4>Bot A (기준)</h4>
+          <div class="row-2">
+            <label class="field">
+              <span class="lbl">이름</span>
+              <input id="aName" type="text" value="BotA" />
+            </label>
+            <label class="field">
+              <span class="lbl">전략</span>
+              <select id="aStrat"></select>
+            </label>
+          </div>
+          <label class="field">
+            <span class="lbl">실행 파일</span>
+            <select id="aSelect"></select>
+          </label>
+          <div class="row-2">
+            <label class="field">
+              <span class="lbl">직접 경로</span>
+              <input id="aPath" type="text" placeholder="직접 입력 시 우선" />
+            </label>
+            <label class="field">
+              <span class="lbl">추가 인자</span>
+              <input id="aArgs" type="text" placeholder="" />
+            </label>
+          </div>
+          <label class="chk"><input id="aDebug" type="checkbox" checked /> --debug</label>
+        </div>
+
+        <div class="sub-box">
+          <h4>Bot B (상대)</h4>
+          <div class="row-2">
+            <label class="field">
+              <span class="lbl">이름</span>
+              <input id="bName" type="text" value="BotB" />
+            </label>
+            <label class="field">
+              <span class="lbl">전략</span>
+              <select id="bStrat"></select>
+            </label>
+          </div>
+          <label class="field">
+            <span class="lbl">실행 파일</span>
+            <select id="bSelect"></select>
+          </label>
+          <div class="row-2">
+            <label class="field">
+              <span class="lbl">직접 경로</span>
+              <input id="bPath" type="text" placeholder="직접 입력 시 우선" />
+            </label>
+            <label class="field">
+              <span class="lbl">추가 인자</span>
+              <input id="bArgs" type="text" placeholder="" />
+            </label>
+          </div>
+          <label class="chk"><input id="bDebug" type="checkbox" checked /> --debug</label>
+        </div>
+      </div>
+
+      <!-- Common Match Rules -->
+      <div id="cfgMatchCommon">
+        <label class="field" id="gamesField">
+          <span class="lbl">판 수 (1 ~ 100)</span>
+          <div class="row-flex">
+            <div class="pill-group" id="gamesPresets">
+              <button type="button" class="pill" data-val="1">1</button>
+              <button type="button" class="pill active" data-val="2">2</button>
+              <button type="button" class="pill" data-val="10">10</button>
+              <button type="button" class="pill" data-val="20">20</button>
+            </div>
+            <input id="gamesInput" type="number" min="1" max="100" value="2" style="width: 68px;" />
+          </div>
+        </label>
+
+        <div class="row-2">
+          <label class="field">
+            <span class="lbl">포석 모드</span>
+            <select id="openingMode">
+              <option value="none">빈 보드</option>
+              <option value="suite">대칭 포석 (10종)</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="lbl">제한 시간</span>
+            <select id="timeLimitMs">
+              <option value="2000" selected>2.0s (규정)</option>
+              <option value="5000">5.0s (여유)</option>
+              <option value="0">무제한</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="row-2" style="margin-bottom: 10px; align-items: center;">
+          <label class="field" style="margin:0;">
+            <span class="lbl">진행 속도</span>
+            <select id="delayMs">
+              <option value="0" selected>고속 (0ms)</option>
+              <option value="350">관전 (350ms)</option>
+              <option value="800">천천히 (800ms)</option>
+            </select>
+          </label>
+          <label class="chk" style="margin-top: 14px;">
+            <input id="swapColors" type="checkbox" checked /> 선후공 교대
+          </label>
+        </div>
+      </div>
+
+      <div class="row-flex">
+        <button id="btnCreateStart" class="btn btn-primary" style="flex:1;">방 생성 및 시작</button>
+        <button id="btnStopMatch" class="btn btn-danger" disabled>중단</button>
+      </div>
+    </div>
+
+    <!-- Remote Lobby Box -->
+    <div id="remoteLobbyCard" class="card hidden">
+      <div class="card-title">
+        <span>원격 대전 로비</span>
+        <a href="/bridge.py" download="bridge.py" class="btn btn-sm">bridge.py 다운로드</a>
+      </div>
+      <div class="remote-code-box">
+        <div class="muted" style="font-size: 11px;">ROOM CODE</div>
+        <div id="remoteRoomCode" class="remote-code">----</div>
+      </div>
+      <div class="muted" style="font-size: 11px;">1) 위 버튼으로 <b>bridge.py</b> 다운로드 (설치 불필요)</div>
+      <div class="muted" style="font-size: 11px; margin-top: 2px;">2) 각자 터미널에서 아래 명령 실행:</div>
+      <div id="remoteCmdPreview" class="cmd-preview">방을 먼저 생성하세요.</div>
+      <button id="btnCopyBridgeCmd" class="btn btn-sm" style="width:100%; margin-bottom:10px;">실행 명령 복사</button>
+
+      <div class="sub-box" style="margin-bottom: 10px;">
+        <h4>연결 상태</h4>
+        <div class="row-flex" style="justify-content: space-between; margin-bottom: 6px;">
+          <span><b>Slot A</b></span>
+          <span id="slotABadge" class="badge badge-neutral">대기 중</span>
+        </div>
+        <div class="row-flex" style="justify-content: space-between;">
+          <span><b>Slot B</b></span>
+          <span id="slotBBadge" class="badge badge-neutral">대기 중</span>
+        </div>
+      </div>
+
+      <button id="btnStartRemote" class="btn btn-primary" style="width:100%;" disabled>원격 대전 시작</button>
+    </div>
+  </section>
+
+  <!-- CENTER COLUMN: 15x15 BOARD & REPLAY -->
+  <section class="col-center">
+    <div class="card">
+      <div class="board-header">
+        <div class="row-flex">
+          <div id="blackPill" class="player-pill"><span class="stone-dot stone-black"></span> <span id="blackNameLbl">Black</span></div>
+          <span class="muted">vs</span>
+          <div id="whitePill" class="player-pill"><span class="stone-dot stone-white"></span> <span id="whiteNameLbl">White</span></div>
+        </div>
+        <div class="row-flex">
+          <span id="gameMetaBadge" class="badge badge-neutral">Game 0/0</span>
+          <span id="thinkingBadge" class="badge badge-purple hidden">봇 생각 중...</span>
+        </div>
+      </div>
+
+      <div id="resultBanner" class="result-banner hidden">
+        <span id="resultBannerText"></span>
+        <span id="resultBannerReason" class="badge badge-neutral"></span>
+      </div>
+
+      <div class="board-wrap">
+        <canvas id="boardCanvas" width="600" height="600"></canvas>
+      </div>
+
+      <div class="board-toggles">
+        <div class="row-flex">
+          <label class="chk"><input id="chkNumbers" type="checkbox" checked /> 수순</label>
+          <label class="chk"><input id="chkForbidden" type="checkbox" checked /> 흑 금수(×)</label>
+          <label class="chk"><input id="chkXray" type="checkbox" checked /> X-Ray Top-5/PV</label>
+        </div>
+        <span id="hoverCoord" class="mono muted" style="font-size: 11px;">좌표: -</span>
+      </div>
+
+      <div class="replay-bar">
+        <button id="btnFirst" class="btn btn-sm" title="처음">|&lt;</button>
+        <button id="btnPrev" class="btn btn-sm" title="이전 수 (←)">&lt;</button>
+        <input id="plySlider" type="range" min="0" max="0" value="0" />
+        <button id="btnNext" class="btn btn-sm" title="다음 수 (→)">&gt;</button>
+        <button id="btnLast" class="btn btn-sm" title="마지막/실시간">&gt;|</button>
+        <span id="plyLabel" class="ply-label">0 / 0</span>
+      </div>
+
+      <div class="row-flex" style="margin-top: 10px; justify-content: space-between;">
+        <div class="row-flex">
+          <button id="btnUndo" class="btn btn-sm hidden">무르기 (Undo)</button>
+          <button id="btnBranchHuman" class="btn btn-sm" disabled>이 장면부터 사람으로 이어 두기</button>
+        </div>
+        <button id="btnCopyCpp" class="btn btn-sm" disabled>C++ 단위 테스트 스니펫 복사</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- RIGHT COLUMN: X-RAY, EVAL GRAPH, RESULTS -->
+  <section class="col-right">
+    <div class="card">
+      <div class="card-title">
+        <span>X-Ray 탐색 텔레메트리</span>
+        <div class="row-flex">
+          <span id="xrayTimeBadge" class="badge badge-neutral">- ms</span>
+          <span id="xrayVcfBadge" class="badge badge-purple hidden">VCF!</span>
+        </div>
+      </div>
+      <div id="xrayMoveHeader" class="muted" style="font-size: 12px; margin-bottom: 6px;">수를 선택하거나 대국을 시작하세요.</div>
+      <div class="metrics-grid">
+        <div class="metric-box"><div class="k">Depth</div><div id="mDepth" class="v">-</div></div>
+        <div class="metric-box"><div class="k">Nodes</div><div id="mNodes" class="v">-</div></div>
+        <div class="metric-box"><div class="k">Candidates</div><div id="mCands" class="v">-</div></div>
+        <div class="metric-box"><div class="k">NPS</div><div id="mNps" class="v">-</div></div>
+        <div class="metric-box"><div class="k">TT Hit</div><div id="mTtHit" class="v">-</div></div>
+        <div class="metric-box"><div class="k">Score</div><div id="mScore" class="v">-</div></div>
+      </div>
+      <div style="font-size: 11px; color: var(--muted); margin-top: 6px;">Top-5 후보 수</div>
+      <div id="topMovesBox" class="cand-chips"><span class="muted">-</span></div>
+      <div style="font-size: 11px; color: var(--muted); margin-top: 8px;">PV (주 수순)</div>
+      <div id="pvBox" class="mono muted" style="font-size: 11px; margin-top: 2px;">-</div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">
+        <span>형세 그래프 (클릭하여 이동)</span>
+        <span id="blunderBadge" class="badge badge-neutral">Blunder 0</span>
+      </div>
+      <canvas id="evalCanvas" width="440" height="150"></canvas>
+      <div class="muted" style="font-size: 10px; margin-top: 4px; display:flex; justify-content:space-between;">
+        <span>▲ 흑 유리 / ▼ 백 유리</span>
+        <span>빨간 점 = 급락(Blunder) 턴</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">
+        <span>대국 결과 및 기보</span>
+        <button id="btnCopyMd" class="btn btn-sm" disabled>Markdown 결과 표 복사</button>
+      </div>
+      <table class="stats">
+        <thead>
+          <tr>
+            <th>봇</th>
+            <th class="num">W-L-D (승률)</th>
+            <th class="num">흑 / 백</th>
+            <th class="num">Avg / Max</th>
+            <th class="num">&ge;1.8s</th>
+          </tr>
+        </thead>
+        <tbody id="summaryBody">
+          <tr><td colspan="5" class="muted" style="text-align:center;">완료된 대국이 없습니다.</td></tr>
+        </tbody>
+      </table>
+
+      <div id="reasonPills" class="row-flex" style="margin-top: 8px;"></div>
+
+      <div class="row-flex" style="justify-content: space-between; margin-top: 10px;">
+        <span class="muted" style="font-size: 11px; font-weight: 700;">기보 목록</span>
+        <label class="chk" style="font-size: 11px;">
+          <input id="chkLossesOnly" type="checkbox" /> 패배한 판만 보기
+        </label>
+      </div>
+      <div id="gamesList" class="games-list">
+        <div class="muted" style="font-size: 11px; padding: 6px;">대국 기록 없음</div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div id="toast" class="toast"></div>
+
+<script>
+(() => {
+  const BOARD_SIZE = 15;
+  const STAR_POINTS = [[3,3],[3,11],[7,7],[11,3],[11,11]];
+
+  const state = {
+    mode: 'human_vs_bot',
+    humanColor: 'BLACK',
+    localBots: { executables: [], strategies: ['best','greedy','alphabeta','id_tt','vcf'] },
+    roomCode: null,
+    room: null,
+    selectedGameIndex: null, // null = live current_game
+    viewPly: null,           // null = follow latest ply
+    hoverCell: null,
+    replayForbiddenCache: {}, // key -> {forbidden_points, forbidden_map}
+    pollTimer: null,
+    humanBusy: false,
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  function showToast(msg) {
+    const el = $('toast');
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(showToast._t);
+    showToast._t = setTimeout(() => el.classList.remove('show'), 2300);
+  }
+
+  async function api(method, path, body = null) {
+    const opts = { method, headers: { 'Accept': 'application/json' } };
+    if (body !== null) {
+      opts.headers['Content-Type'] = 'application/json';
+      opts.body = JSON.stringify(body);
+    }
+    const resp = await fetch(path, opts);
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new Error(data.error || `HTTP ${resp.status}`);
+    }
+    return data;
+  }
+
+  // ------------------------------------------------------------------
+  // Initialization & Local Bot Discovery
+  // ------------------------------------------------------------------
+  function populateSelect(sel, items, includeEmptyLabel = null) {
+    sel.innerHTML = '';
+    if (includeEmptyLabel !== null) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = includeEmptyLabel;
+      sel.appendChild(opt);
+    }
+    for (const it of items) {
+      const opt = document.createElement('option');
+      opt.value = typeof it === 'string' ? it : it.value;
+      opt.textContent = typeof it === 'string' ? it : it.label;
+      sel.appendChild(opt);
+    }
+  }
+
+  async function loadLocalBots() {
+    try {
+      const data = await api('GET', '/api/local-bots');
+      state.localBots = data;
+      const exeItems = (data.executables || []).map(e => ({ value: e.path, label: e.label }));
+      const emptyLabel = exeItems.length ? null : '(빌드된 omok_bot.exe 없음 — 아래 직접 입력)';
+      populateSelect($('hBotSelect'), exeItems, emptyLabel);
+      populateSelect($('aSelect'), exeItems, emptyLabel);
+      populateSelect($('bSelect'), exeItems, emptyLabel);
+
+      const stratItems = (data.strategies || ['best','greedy','alphabeta','id_tt','vcf'])
+        .map(s => ({ value: s, label: s }));
+      stratItems.push({ value: '', label: '(전략 인자 생략)' });
+
+      populateSelect($('hBotStrat'), stratItems);
+      populateSelect($('aStrat'), stratItems);
+      populateSelect($('bStrat'), stratItems);
+      $('hBotStrat').value = 'best';
+      $('aStrat').value = 'vcf';
+      $('bStrat').value = 'id_tt';
+    } catch (err) {
+      console.error(err);
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Mode & Setup Controls
+  // ------------------------------------------------------------------
+  function setMode(mode) {
+    state.mode = mode;
+    document.querySelectorAll('#modeTabs .tab-btn').forEach(b => {
+      b.classList.toggle('active', b.dataset.mode === mode);
+    });
+    $('cfgHuman').classList.toggle('hidden', mode !== 'human_vs_bot');
+    $('cfgLocal').classList.toggle('hidden', mode !== 'local_bot_vs_bot');
+    $('gamesField').classList.toggle('hidden', mode === 'human_vs_bot');
+    $('remoteLobbyCard').classList.toggle('hidden', mode !== 'remote_bot_vs_bot');
+    $('btnCreateStart').textContent = mode === 'remote_bot_vs_bot' ? '원격 방 생성' : '방 생성 및 시작';
+  }
+
+  document.querySelectorAll('#modeTabs .tab-btn').forEach(btn => {
+    btn.addEventListener('click', () => setMode(btn.dataset.mode));
+  });
+
+  document.querySelectorAll('#humanColorGroup .pill').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.humanColor = btn.dataset.val;
+      document.querySelectorAll('#humanColorGroup .pill').forEach(p => p.classList.toggle('active', p === btn));
+    });
+  });
+
+  document.querySelectorAll('#gamesPresets .pill').forEach(btn => {
+    btn.addEventListener('click', () => {
+      $('gamesInput').value = btn.dataset.val;
+      document.querySelectorAll('#gamesPresets .pill').forEach(p => p.classList.toggle('active', p === btn));
+    });
+  });
+  $('gamesInput').addEventListener('input', () => {
+    const v = $('gamesInput').value;
+    document.querySelectorAll('#gamesPresets .pill').forEach(p => p.classList.toggle('active', p.dataset.val === v));
+  });
+
+  function readBotSpec(prefix, fallbackName) {
+    const pathInput = $(prefix + 'Path').value.trim();
+    const selVal = $(prefix + 'Select').value;
+    const executable = pathInput || selVal;
+    const strategy = $(prefix + 'Strat').value;
+    const args = $(prefix + 'Args').value.trim();
+    const debug = $(prefix + 'Debug').checked;
+    const nameEl = $(prefix + 'Name');
+    const name = nameEl ? nameEl.value.trim() : fallbackName;
+    return { executable, strategy, args, debug, name };
+  }
+
+  $('btnCreateStart').addEventListener('click', async () => {
+    try {
+      const payload = {
+        mode: state.mode,
+        games: state.mode === 'human_vs_bot' ? 1 : Math.max(1, Math.min(100, parseInt($('gamesInput').value || '2', 10))),
+        swap_colors: $('swapColors').checked,
+        opening_mode: $('openingMode').value,
+        time_limit_ms: parseInt($('timeLimitMs').value, 10),
+        warn_ms: 1800,
+        delay_ms: parseInt($('delayMs').value, 10),
+        human_color: state.humanColor,
+      };
+      if (state.mode === 'human_vs_bot') {
+        const bot = readBotSpec('hBot', 'LocalBot');
+        if (!bot.executable) {
+          showToast('로컬 봇 실행 파일 경로를 선택하거나 입력하세요.');
+          return;
+        }
+        payload.bot_b = bot;
+      } else if (state.mode === 'local_bot_vs_bot') {
+        payload.bot_a = readBotSpec('a', 'BotA');
+        payload.bot_b = readBotSpec('b', 'BotB');
+        if (!payload.bot_a.executable || !payload.bot_b.executable) {
+          showToast('Bot A와 Bot B의 실행 파일 경로를 모두 지정하세요.');
+          return;
+        }
+      }
+
+      const created = await api('POST', '/api/rooms', payload);
+      state.roomCode = created.code;
+      state.selectedGameIndex = null;
+      state.viewPly = null;
+      state.room = created.room;
+
+      if (state.mode !== 'remote_bot_vs_bot') {
+        state.room = await api('POST', `/api/rooms/${created.code}/start`);
+        showToast(`방 ${created.code} 대국을 시작했습니다.`);
+      } else {
+        showToast(`원격 방 ${created.code} 생성 완료! 두 봇의 접속을 기다립니다.`);
+      }
+      renderAll();
+      startPolling();
+    } catch (err) {
+      showToast('오류: ' + err.message);
+    }
+  });
+
+  $('btnStartRemote').addEventListener('click', async () => {
+    if (!state.roomCode) return;
+    try {
+      state.selectedGameIndex = null;
+      state.viewPly = null;
+      state.room = await api('POST', `/api/rooms/${state.roomCode}/start`);
+      showToast('원격 대전을 시작했습니다!');
+      renderAll();
+    } catch (err) {
+      showToast('시작 실패: ' + err.message);
+    }
+  });
+
+  $('btnStopMatch').addEventListener('click', async () => {
+    if (!state.roomCode) return;
+    try {
+      state.room = await api('POST', `/api/rooms/${state.roomCode}/stop`);
+      showToast('대국을 중단하고 로컬 프로세스를 정리했습니다.');
+      renderAll();
+    } catch (err) {
+      showToast('중단 실패: ' + err.message);
+    }
+  });
+
+  $('btnLoadRoom').addEventListener('click', async () => {
+    const code = $('joinCodeInput').value.trim().toUpperCase();
+    if (!code) return;
+    try {
+      const room = await api('GET', `/api/rooms/${code}`);
+      state.roomCode = room.code;
+      state.room = room;
+      state.selectedGameIndex = null;
+      state.viewPly = null;
+      setMode(room.mode);
+      renderAll();
+      startPolling();
+      showToast(`방 ${room.code}에 입장했습니다.`);
+    } catch (err) {
+      showToast('방 로드 실패: ' + err.message);
+    }
+  });
+
+  $('btnCopyBridgeCmd').addEventListener('click', () => {
+    const txt = $('remoteCmdPreview').textContent;
+    if (!state.roomCode) return;
+    copyText(txt, 'bridge.py 실행 명령을 복사했습니다.');
+  });
+
+  // ------------------------------------------------------------------
+  // Active Game / Replay Selection Helpers
+  // ------------------------------------------------------------------
+  function getActiveGameObj() {
+    if (!state.room) return null;
+    if (state.selectedGameIndex !== null) {
+      const found = (state.room.games || []).find(g => g.game_index === state.selectedGameIndex);
+      if (found) return found;
+      if (state.room.current_game && state.room.current_game.game_index === state.selectedGameIndex) {
+        return state.room.current_game;
+      }
+    }
+    if (state.room.current_game) return state.room.current_game;
+    const gs = state.room.games || [];
+    return gs.length ? gs[gs.length - 1] : null;
+  }
+
+  function isViewingLiveGame() {
+    if (!state.room || !state.room.current_game) return false;
+    const g = getActiveGameObj();
+    if (!g) return false;
+    const isSame = g.game_index === state.room.current_game.game_index && state.selectedGameIndex === null;
+    const total = (g.moves || []).length;
+    return isSame && (state.viewPly === null || state.viewPly >= total);
+  }
+
+  function getDisplayedPly(game) {
+    if (!game) return 0;
+    const total = (game.moves || []).length;
+    if (state.viewPly === null) return total;
+    return Math.max(0, Math.min(total, state.viewPly));
+  }
+
+  function reconstructBoard(game, ply) {
+    const grid = Array.from({ length: BOARD_SIZE }, () => Array(BOARD_SIZE).fill(0));
+    const moves = (game && game.moves) ? game.moves : [];
+    const shownMoves = [];
+    for (let i = 0; i < Math.min(ply, moves.length); i++) {
+      const m = moves[i];
+      if (m.row >= 0 && m.col >= 0 && m.row < BOARD_SIZE && m.col < BOARD_SIZE) {
+        grid[m.row][m.col] = m.color === 'BLACK' ? 1 : 2;
+      }
+      shownMoves.push(m);
+    }
+    return { grid, shownMoves };
+  }
+
+  async function ensureReplayForbidden(game, ply) {
+    if (!$('chkForbidden').checked) return;
+    if (isViewingLiveGame()) return;
+    const moves = (game.moves || []).slice(0, ply).filter(m => m.row >= 0 && m.col >= 0).map(m => [m.row, m.col]);
+    const key = moves.map(p => p[0] + ',' + p[1]).join(';');
+    if (state.replayForbiddenCache[key]) return;
+    try {
+      const res = await api('POST', '/api/forbidden', { moves });
+      state.replayForbiddenCache[key] = res;
+      drawBoard();
+    } catch (_) {}
+  }
+
+  function getCurrentForbiddenInfo(game, ply) {
+    if (!game) return { points: [], map: {} };
+    if (isViewingLiveGame() && state.room && state.room.current_game) {
+      return {
+        points: state.room.current_game.forbidden_points || [],
+        map: state.room.current_game.forbidden_map || {},
+      };
+    }
+    const moves = (game.moves || []).slice(0, ply).filter(m => m.row >= 0 && m.col >= 0).map(m => [m.row, m.col]);
+    const key = moves.map(p => p[0] + ',' + p[1]).join(';');
+    const cached = state.replayForbiddenCache[key];
+    if (cached) {
+      return { points: cached.forbidden_points || [], map: cached.forbidden_map || {} };
+    }
+    return { points: [], map: {} };
+  }
+
+  // ------------------------------------------------------------------
+  // Canvas Board Rendering & Interaction
+  // ------------------------------------------------------------------
+  const boardCanvas = $('boardCanvas');
+  const bctx = boardCanvas.getContext('2d');
+
+  function getBoardMetrics() {
+    const size = boardCanvas.width;
+    const pad = 38;
+    const span = size - pad * 2;
+    const step = span / (BOARD_SIZE - 1);
+    return { size, pad, step };
+  }
+
+  function drawBoard() {
+    const { size, pad, step } = getBoardMetrics();
+    bctx.clearRect(0, 0, size, size);
+
+    // Warm wood surface gradient
+    const bgGrad = bctx.createLinearGradient(0, 0, size, size);
+    bgGrad.addColorStop(0, '#e3be84');
+    bgGrad.addColorStop(0.5, '#d5a864');
+    bgGrad.addColorStop(1, '#c3934d');
+    bctx.fillStyle = bgGrad;
+    bctx.fillRect(0, 0, size, size);
+
+    // Subtle border frame
+    bctx.strokeStyle = 'rgba(72, 46, 16, 0.45)';
+    bctx.lineWidth = 2;
+    bctx.strokeRect(1, 1, size - 2, size - 2);
+
+    // Grid lines
+    bctx.strokeStyle = '#3b2814';
+    bctx.lineWidth = 1;
+    for (let i = 0; i < BOARD_SIZE; i++) {
+      const pos = Math.round(pad + i * step) + 0.5;
+      bctx.beginPath();
+      bctx.moveTo(pad, pos);
+      bctx.lineTo(size - pad, pos);
+      bctx.stroke();
+
+      bctx.beginPath();
+      bctx.moveTo(pos, pad);
+      bctx.lineTo(pos, size - pad);
+      bctx.stroke();
+    }
+
+    // Coordinates 0..14
+    bctx.fillStyle = '#4a3219';
+    bctx.font = 'bold 11px ui-monospace, monospace';
+    bctx.textAlign = 'center';
+    bctx.textBaseline = 'middle';
+    for (let i = 0; i < BOARD_SIZE; i++) {
+      const p = pad + i * step;
+      bctx.fillText(String(i), p, 16);
+      bctx.fillText(String(i), 16, p);
+    }
+
+    // Star points
+    bctx.fillStyle = '#2d1e0e';
+    for (const [r, c] of STAR_POINTS) {
+      bctx.beginPath();
+      bctx.arc(pad + c * step, pad + r * step, 4.2, 0, Math.PI * 2);
+      bctx.fill();
+    }
+
+    const game = getActiveGameObj();
+    const ply = getDisplayedPly(game);
+    const { grid, shownMoves } = reconstructBoard(game, ply);
+    const showNumbers = $('chkNumbers').checked;
+    const showForbidden = $('chkForbidden').checked;
+    const showXray = $('chkXray').checked;
+
+    // Forbidden points overlay (Black)
+    if (showForbidden && game) {
+      const { points } = getCurrentForbiddenInfo(game, ply);
+      bctx.strokeStyle = 'rgba(220, 38, 38, 0.9)';
+      bctx.lineWidth = 2.4;
+      for (const [r, c] of points) {
+        if (grid[r][c] !== 0) continue;
+        const x = pad + c * step;
+        const y = pad + r * step;
+        const d = step * 0.23;
+        bctx.beginPath();
+        bctx.moveTo(x - d, y - d);
+        bctx.lineTo(x + d, y + d);
+        bctx.moveTo(x + d, y - d);
+        bctx.lineTo(x - d, y + d);
+        bctx.stroke();
+      }
+    }
+
+    // Hover preview in human_vs_bot
+    if (
+      state.hoverCell &&
+      state.room &&
+      state.room.mode === 'human_vs_bot' &&
+      isViewingLiveGame() &&
+      state.room.current_game &&
+      state.room.current_game.status === 'ongoing' &&
+      !state.humanBusy &&
+      !state.room.bot_thinking
+    ) {
+      const [hr, hc] = state.hoverCell;
+      if (grid[hr][hc] === 0) {
+        const x = pad + hc * step;
+        const y = pad + hr * step;
+        const isBlackTurn = state.room.current_game.next_stone === 'BLACK';
+        bctx.save();
+        bctx.globalAlpha = 0.42;
+        bctx.beginPath();
+        bctx.arc(x, y, step * 0.44, 0, Math.PI * 2);
+        bctx.fillStyle = isBlackTurn ? '#111' : '#fff';
+        bctx.fill();
+        bctx.restore();
+      }
+    }
+
+    // Stones
+    const stoneR = step * 0.44;
+    for (let i = 0; i < shownMoves.length; i++) {
+      const m = shownMoves[i];
+      if (m.row < 0 || m.col < 0) continue;
+      const x = pad + m.col * step;
+      const y = pad + m.row * step;
+      const isBlack = m.color === 'BLACK';
+
+      bctx.save();
+      bctx.shadowColor = 'rgba(0,0,0,0.42)';
+      bctx.shadowBlur = 5;
+      bctx.shadowOffsetX = 1.5;
+      bctx.shadowOffsetY = 2.5;
+
+      const grad = bctx.createRadialGradient(
+        x - stoneR * 0.3, y - stoneR * 0.3, stoneR * 0.08,
+        x, y, stoneR
+      );
+      if (isBlack) {
+        grad.addColorStop(0, '#5a606c');
+        grad.addColorStop(0.35, '#1d2026');
+        grad.addColorStop(1, '#060709');
+      } else {
+        grad.addColorStop(0, '#ffffff');
+        grad.addColorStop(0.7, '#e2e8f0');
+        grad.addColorStop(1, '#94a3b8');
+      }
+      bctx.fillStyle = grad;
+      bctx.beginPath();
+      bctx.arc(x, y, stoneR, 0, Math.PI * 2);
+      bctx.fill();
+      bctx.restore();
+
+      // Subtle rim for white stones
+      if (!isBlack) {
+        bctx.strokeStyle = 'rgba(71, 85, 105, 0.55)';
+        bctx.lineWidth = 1;
+        bctx.beginPath();
+        bctx.arc(x, y, stoneR, 0, Math.PI * 2);
+        bctx.stroke();
+      }
+
+      // Move number
+      if (showNumbers) {
+        bctx.fillStyle = isBlack ? '#f8fafc' : '#0f172a';
+        bctx.font = `bold ${m.turn >= 100 ? 10 : 11}px ui-monospace, monospace`;
+        bctx.textAlign = 'center';
+        bctx.textBaseline = 'middle';
+        bctx.fillText(String(m.turn), x, y + 0.5);
+      }
+    }
+
+    // Last-move highlight
+    const lastMove = shownMoves.length ? shownMoves[shownMoves.length - 1] : null;
+    if (lastMove && lastMove.row >= 0 && lastMove.col >= 0) {
+      const lx = pad + lastMove.col * step;
+      const ly = pad + lastMove.row * step;
+      bctx.strokeStyle = '#ef4444';
+      bctx.lineWidth = 2.5;
+      bctx.beginPath();
+      bctx.arc(lx, ly, stoneR * 0.94, 0, Math.PI * 2);
+      bctx.stroke();
+    }
+
+    // X-Ray Top-5 Candidates & PV Overlay for the inspected move
+    if (showXray && lastMove && lastMove.metrics) {
+      const topMoves = Array.isArray(lastMove.metrics.top_moves) ? lastMove.metrics.top_moves.slice(0, 5) : [];
+      topMoves.forEach((tm, idx) => {
+        if (!Array.isArray(tm) || tm.length < 3) return;
+        const [r, c, sc] = tm;
+        if (r < 0 || r >= BOARD_SIZE || c < 0 || c >= BOARD_SIZE) return;
+        const x = pad + c * step;
+        const y = pad + r * step;
+        const isBest = idx === 0;
+        bctx.save();
+        bctx.fillStyle = isBest ? 'rgba(16, 185, 129, 0.85)' : 'rgba(6, 182, 212, 0.78)';
+        bctx.strokeStyle = '#0f172a';
+        bctx.lineWidth = 1.2;
+        const rad = step * 0.34;
+        bctx.beginPath();
+        bctx.arc(x, y, rad, 0, Math.PI * 2);
+        bctx.fill();
+        bctx.stroke();
+
+        bctx.fillStyle = '#06131a';
+        bctx.font = 'bold 9px ui-monospace, monospace';
+        bctx.textAlign = 'center';
+        bctx.textBaseline = 'middle';
+        bctx.fillText(`#${idx + 1}`, x, y - 3.5);
+        bctx.font = 'bold 8px ui-monospace, monospace';
+        const scText = Math.abs(sc) >= 10000 ? (sc > 0 ? '+M' : '-M') : String(Math.round(sc));
+        bctx.fillText(scText, x, y + 5.5);
+        bctx.restore();
+      });
+
+      const pv = Array.isArray(lastMove.metrics.pv) ? lastMove.metrics.pv : [];
+      if (pv.length >= 2) {
+        bctx.save();
+        bctx.strokeStyle = 'rgba(168, 85, 247, 0.85)';
+        bctx.lineWidth = 2;
+        bctx.setLineDash([4, 3]);
+        bctx.beginPath();
+        let started = false;
+        pv.slice(0, 6).forEach((pt) => {
+          if (!Array.isArray(pt) || pt.length < 2) return;
+          const x = pad + pt[1] * step;
+          const y = pad + pt[0] * step;
+          if (!started) { bctx.moveTo(x, y); started = true; }
+          else { bctx.lineTo(x, y); }
+        });
+        bctx.stroke();
+        bctx.setLineDash([]);
+        pv.slice(1, 6).forEach((pt, idx) => {
+          if (!Array.isArray(pt) || pt.length < 2) return;
+          const x = pad + pt[1] * step;
+          const y = pad + pt[0] * step;
+          bctx.fillStyle = 'rgba(168, 85, 247, 0.92)';
+          bctx.beginPath();
+          bctx.arc(x, y, 8.5, 0, Math.PI * 2);
+          bctx.fill();
+          bctx.fillStyle = '#fff';
+          bctx.font = 'bold 9px ui-monospace, monospace';
+          bctx.textAlign = 'center';
+          bctx.textBaseline = 'middle';
+          bctx.fillText('P' + (idx + 2), x, y + 0.5);
+        });
+        bctx.restore();
+      }
+    }
+  }
+
+  function canvasEventToCell(ev) {
+    const rect = boardCanvas.getBoundingClientRect();
+    const scaleX = boardCanvas.width / rect.width;
+    const scaleY = boardCanvas.height / rect.height;
+    const x = (ev.clientX - rect.left) * scaleX;
+    const y = (ev.clientY - rect.top) * scaleY;
+    const { pad, step } = getBoardMetrics();
+    const c = Math.round((x - pad) / step);
+    const r = Math.round((y - pad) / step);
+    if (r < 0 || r >= BOARD_SIZE || c < 0 || c >= BOARD_SIZE) return null;
+    const dx = Math.abs(x - (pad + c * step));
+    const dy = Math.abs(y - (pad + r * step));
+    if (dx > step * 0.48 || dy > step * 0.48) return null;
+    return [r, c];
+  }
+
+  boardCanvas.addEventListener('mousemove', (ev) => {
+    const cell = canvasEventToCell(ev);
+    state.hoverCell = cell;
+    if (cell) {
+      const game = getActiveGameObj();
+      const ply = getDisplayedPly(game);
+      const { map } = getCurrentForbiddenInfo(game, ply);
+      const ftype = map[`${cell[0]},${cell[1]}`];
+      $('hoverCoord').textContent = ftype
+        ? `좌표: (${cell[0]}, ${cell[1]}) [금수: ${ftype}]`
+        : `좌표: (${cell[0]}, ${cell[1]})`;
+    } else {
+      $('hoverCoord').textContent = '좌표: -';
+    }
+    drawBoard();
+  });
+
+  boardCanvas.addEventListener('mouseleave', () => {
+    state.hoverCell = null;
+    $('hoverCoord').textContent = '좌표: -';
+    drawBoard();
+  });
+
+  boardCanvas.addEventListener('click', async (ev) => {
+    const cell = canvasEventToCell(ev);
+    if (!cell || !state.room || state.room.mode !== 'human_vs_bot') return;
+    if (!isViewingLiveGame()) {
+      showToast('실시간 최신 수(>|)로 이동한 뒤 착수하세요.');
+      return;
+    }
+    if (state.humanBusy || state.room.bot_thinking) return;
+    const cg = state.room.current_game;
+    if (!cg || cg.status !== 'ongoing') return;
+    if (cg.next_stone !== state.room.config.human_color) return;
+
+    const [r, c] = cell;
+    if (cg.board[r][c] !== 0) return;
+
+    state.humanBusy = true;
+    $('thinkingBadge').classList.remove('hidden');
+    try {
+      const updated = await api('POST', `/api/rooms/${state.roomCode}/human-move`, { row: r, col: c });
+      state.room = updated;
+      state.viewPly = null;
+      renderAll();
+    } catch (err) {
+      showToast('착수 오류: ' + err.message);
+    } finally {
+      state.humanBusy = false;
+      renderAll();
+    }
+  });
+
+  $('chkNumbers').addEventListener('change', drawBoard);
+  $('chkForbidden').addEventListener('change', () => {
+    const g = getActiveGameObj();
+    if (g) ensureReplayForbidden(g, getDisplayedPly(g));
+    drawBoard();
+  });
+  $('chkXray').addEventListener('change', drawBoard);
+
+  // ------------------------------------------------------------------
+  // Evaluation Graph Canvas (Interactive Click-to-Jump + Blunders)
+  // ------------------------------------------------------------------
+  const evalCanvas = $('evalCanvas');
+  const ectx = evalCanvas.getContext('2d');
+  let lastEvalPoints = [];
+
+  function normScore(score) {
+    // Smooth tanh compression: ±600 maps cleanly into ±0.7, mate ±100000 -> ±0.98
+    return Math.tanh(score / 800.0);
+  }
+
+  function drawEvalGraph() {
+    const w = evalCanvas.width;
+    const h = evalCanvas.height;
+    ectx.clearRect(0, 0, w, h);
+
+    const padL = 12, padR = 12, padT = 14, padB = 14;
+    const plotW = w - padL - padR;
+    const plotH = h - padT - padB;
+    const midY = padT + plotH / 2;
+
+    // Zero baseline
+    ectx.strokeStyle = '#334155';
+    ectx.lineWidth = 1;
+    ectx.beginPath();
+    ectx.moveTo(padL, midY);
+    ectx.lineTo(w - padR, midY);
+    ectx.stroke();
+
+    const game = getActiveGameObj();
+    if (!game || !game.moves || !game.moves.length) {
+      lastEvalPoints = [];
+      ectx.fillStyle = '#64748b';
+      ectx.font = '12px sans-serif';
+      ectx.textAlign = 'center';
+      ectx.fillText('점수 텔레메트리 없음 (--debug 활성화 시 표시)', w / 2, midY - 6);
+      return;
+    }
+
+    const moves = game.moves;
+    const blunderSet = new Set((game.blunder_turns || []).map(b => b.turn));
+    const total = moves.length;
+    const pts = [];
+
+    for (let i = 0; i < total; i++) {
+      const m = moves[i];
+      const raw = m.metrics && typeof m.metrics.score === 'number' ? m.metrics.score : null;
+      if (raw === null) continue;
+      // Normalize to Black's perspective: Black's score as-is, White's score negated
+      const blackScore = m.color === 'BLACK' ? raw : -raw;
+      const x = padL + (total === 1 ? plotW / 2 : (i / (total - 1)) * plotW);
+      const y = midY - normScore(blackScore) * (plotH / 2 - 4);
+      pts.push({ ply: i + 1, turn: m.turn, x, y, raw, blackScore, isBlunder: blunderSet.has(m.turn) });
+    }
+    lastEvalPoints = pts;
+
+    if (!pts.length) {
+      ectx.fillStyle = '#64748b';
+      ectx.font = '12px sans-serif';
+      ectx.textAlign = 'center';
+      ectx.fillText('표시할 점수 데이터 없음 (--debug 미사용)', w / 2, midY - 6);
+      return;
+    }
+
+    // Line path
+    ectx.strokeStyle = '#60a5fa';
+    ectx.lineWidth = 2;
+    ectx.beginPath();
+    pts.forEach((p, idx) => {
+      if (idx === 0) ectx.moveTo(p.x, p.y);
+      else ectx.lineTo(p.x, p.y);
+    });
+    ectx.stroke();
+
+    // Active ply cursor
+    const activePly = getDisplayedPly(game);
+    if (activePly > 0) {
+      const cx = padL + (total === 1 ? plotW / 2 : ((activePly - 1) / (total - 1)) * plotW);
+      ectx.strokeStyle = 'rgba(255, 255, 255, 0.5)';
+      ectx.lineWidth = 1.5;
+      ectx.setLineDash([3, 3]);
+      ectx.beginPath();
+      ectx.moveTo(cx, padT);
+      ectx.lineTo(cx, h - padB);
+      ectx.stroke();
+      ectx.setLineDash([]);
+    }
+
+    // Points & Blunder markers
+    for (const p of pts) {
+      ectx.beginPath();
+      if (p.isBlunder) {
+        ectx.fillStyle = '#ef4444';
+        ectx.arc(p.x, p.y, 4.8, 0, Math.PI * 2);
+        ectx.fill();
+        ectx.strokeStyle = '#fff';
+        ectx.lineWidth = 1.2;
+        ectx.stroke();
+      } else {
+        ectx.fillStyle = p.ply === activePly ? '#facc15' : '#93c5fd';
+        ectx.arc(p.x, p.y, p.ply === activePly ? 4.2 : 2.5, 0, Math.PI * 2);
+        ectx.fill();
+      }
+    }
+  }
+
+  evalCanvas.addEventListener('click', (ev) => {
+    const game = getActiveGameObj();
+    if (!game || !game.moves || !game.moves.length) return;
+    const rect = evalCanvas.getBoundingClientRect();
+    const x = (ev.clientX - rect.left) * (evalCanvas.width / rect.width);
+    const padL = 12, padR = 12;
+    const plotW = evalCanvas.width - padL - padR;
+    const total = game.moves.length;
+
+    let targetPly;
+    if (lastEvalPoints.length) {
+      let best = lastEvalPoints[0];
+      let bestDist = Math.abs(best.x - x);
+      for (const p of lastEvalPoints) {
+        const d = Math.abs(p.x - x);
+        if (d < bestDist) { best = p; bestDist = d; }
+      }
+      targetPly = best.ply;
+    } else {
+      const ratio = Math.max(0, Math.min(1, (x - padL) / plotW));
+      targetPly = Math.max(1, Math.round(ratio * (total - 1)) + 1);
+    }
+    jumpToPly(targetPly);
+  });
+
+  // ------------------------------------------------------------------
+  // Replay Controls & Keyboard Navigation
+  // ------------------------------------------------------------------
+  function jumpToPly(ply) {
+    const game = getActiveGameObj();
+    if (!game) return;
+    const total = (game.moves || []).length;
+    const clamped = Math.max(0, Math.min(total, ply));
+    state.viewPly = (clamped === total && state.selectedGameIndex === null) ? null : clamped;
+    ensureReplayForbidden(game, clamped);
+    renderGameView();
+  }
+
+  $('btnFirst').addEventListener('click', () => jumpToPly(0));
+  $('btnPrev').addEventListener('click', () => {
+    const g = getActiveGameObj();
+    if (g) jumpToPly(getDisplayedPly(g) - 1);
+  });
+  $('btnNext').addEventListener('click', () => {
+    const g = getActiveGameObj();
+    if (g) jumpToPly(getDisplayedPly(g) + 1);
+  });
+  $('btnLast').addEventListener('click', () => {
+    const g = getActiveGameObj();
+    if (g) {
+      state.viewPly = null;
+      renderGameView();
+    }
+  });
+  $('plySlider').addEventListener('input', (ev) => {
+    jumpToPly(parseInt(ev.target.value, 10));
+  });
+
+  document.addEventListener('keydown', (ev) => {
+    const tag = (ev.target && ev.target.tagName) ? ev.target.tagName.toUpperCase() : '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if (ev.key === 'ArrowLeft') {
+      ev.preventDefault();
+      const g = getActiveGameObj();
+      if (g) jumpToPly(getDisplayedPly(g) - 1);
+    } else if (ev.key === 'ArrowRight') {
+      ev.preventDefault();
+      const g = getActiveGameObj();
+      if (g) jumpToPly(getDisplayedPly(g) + 1);
+    }
+  });
+
+  // Undo, Branch Human, Copy C++ Snippet, Copy Markdown
+  $('btnUndo').addEventListener('click', async () => {
+    if (!state.roomCode) return;
+    try {
+      state.room = await api('POST', `/api/rooms/${state.roomCode}/undo`);
+      state.viewPly = null;
+      renderAll();
+      showToast('마지막 수순을 물렀습니다.');
+    } catch (err) {
+      showToast('무르기 실패: ' + err.message);
+    }
+  });
+
+  $('btnBranchHuman').addEventListener('click', async () => {
+    const game = getActiveGameObj();
+    if (!state.roomCode || !game) return;
+    const ply = getDisplayedPly(game);
+    try {
+      const res = await api('POST', `/api/rooms/${state.roomCode}/branch-human`, {
+        game_index: game.game_index,
+        ply,
+      });
+      state.roomCode = res.code;
+      state.room = res.room;
+      state.selectedGameIndex = null;
+      state.viewPly = null;
+      setMode('human_vs_bot');
+      renderAll();
+      startPolling();
+      showToast(`Ply ${ply}에서 사람 이어 두기 방(${res.code})을 열었습니다!`);
+    } catch (err) {
+      showToast('이어 두기 실패: ' + err.message);
+    }
+  });
+
+  $('btnCopyCpp').addEventListener('click', () => {
+    const game = getActiveGameObj();
+    if (!game) return;
+    const ply = getDisplayedPly(game);
+    const moves = (game.moves || []).slice(0, ply).filter(m => m.row >= 0 && m.col >= 0);
+    const lines = [
+      `// Game #${game.game_index} (${game.black || game.black_name} vs ${game.white || game.white_name}) up to ply ${ply}`,
+      'Board board;',
+    ];
+    for (const m of moves) {
+      const stone = m.color === 'BLACK' ? 'Stone::Black' : 'Stone::White';
+      lines.push(`board.makeMove({${m.row}, ${m.col}}, ${stone}); // #${m.turn}`);
+    }
+    const nextStone = (moves.length % 2 === 0) ? 'Stone::Black' : 'Stone::White';
+    lines.push(`// Next to move: ${nextStone}`);
+    copyText(lines.join('\n'), `Ply ${ply} 기준 C++ 단위 테스트 스니펫을 복사했습니다.`);
+  });
+
+  $('btnCopyMd').addEventListener('click', () => {
+    const md = state.room && state.room.summary && state.room.summary.markdown;
+    if (!md) return;
+    copyText(md, 'Markdown 결과 표를 클립보드에 복사했습니다.');
+  });
+
+  $('chkLossesOnly').addEventListener('change', renderSummaryAndGames);
+
+  async function copyText(text, okMsg) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
+      showToast(okMsg);
+    } catch (err) {
+      showToast('복사 실패: ' + err.message);
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Rendering
+  // ------------------------------------------------------------------
+  function renderHeaderAndLobby() {
+    const r = state.room;
+    if (!r) {
+      $('hdrRoomBadge').textContent = '방 없음';
+      $('hdrStatusBadge').textContent = '대기';
+      $('btnStopMatch').disabled = true;
+      return;
+    }
+
+    $('hdrRoomBadge').textContent = `ROOM ${r.code}`;
+    $('hdrRoomBadge').className = 'badge badge-blue';
+
+    const stMap = {
+      waiting: ['대기 중', 'badge-neutral'],
+      running: ['진행 중', 'badge-green'],
+      finished: ['완료', 'badge-blue'],
+      stopped: ['중단됨', 'badge-orange'],
+      error: ['오류', 'badge-red'],
+    };
+    const [stLabel, stCls] = stMap[r.status] || [r.status, 'badge-neutral'];
+    $('hdrStatusBadge').textContent = stLabel;
+    $('hdrStatusBadge').className = 'badge ' + stCls;
+    $('btnStopMatch').disabled = (r.status !== 'running');
+
+    // Remote lobby updates
+    if (r.mode === 'remote_bot_vs_bot') {
+      $('remoteLobbyCard').classList.remove('hidden');
+      $('remoteRoomCode').textContent = r.code;
+      const origin = window.location.origin;
+      $('remoteCmdPreview').textContent =
+        `python bridge.py --server ${origin} --room ${r.code} --bot ./omok_bot.exe --name "내봇" --args "--debug"`;
+
+      const sA = r.slots.A;
+      const sB = r.slots.B;
+      $('slotABadge').textContent = sA.connected ? `연결됨: ${sA.name}` : '대기 중...';
+      $('slotABadge').className = 'badge ' + (sA.connected ? 'badge-green' : 'badge-neutral');
+      $('slotBBadge').textContent = sB.connected ? `연결됨: ${sB.name}` : '대기 중...';
+      $('slotBBadge').className = 'badge ' + (sB.connected ? 'badge-green' : 'badge-neutral');
+
+      $('btnStartRemote').disabled = !(sA.connected && sB.connected && r.status !== 'running');
+    }
+  }
+
+  function renderXray(game, ply) {
+    const moves = (game && game.moves) ? game.moves : [];
+    const m = ply > 0 && ply <= moves.length ? moves[ply - 1] : null;
+    const warnMs = (state.room && state.room.config) ? state.room.config.warn_ms : 1800;
+    const limitMs = (state.room && state.room.config) ? state.room.config.time_limit_ms : 2000;
+
+    if (!m) {
+      $('xrayMoveHeader').textContent = '초기 국면 (착수 전)';
+      $('xrayTimeBadge').textContent = '- ms';
+      $('xrayTimeBadge').className = 'badge badge-neutral';
+      $('xrayVcfBadge').classList.add('hidden');
+      ['mDepth','mNodes','mCands','mNps','mTtHit','mScore'].forEach(id => $(id).textContent = '-');
+      $('topMovesBox').innerHTML = '<span class="muted">-</span>';
+      $('pvBox').textContent = '-';
+      return;
+    }
+
+    const coordStr = (m.row >= 0 && m.col >= 0) ? `(${m.row}, ${m.col})` : '(없음)';
+    $('xrayMoveHeader').textContent = `Turn #${m.turn} · ${m.color} [${m.side}] · ${coordStr}${m.is_opening ? ' (포석)' : ''}`;
+
+    const t = typeof m.time_ms === 'number' ? m.time_ms : 0;
+    $('xrayTimeBadge').textContent = `${t.toFixed(1)} ms`;
+    if (limitMs > 0 && t > limitMs) {
+      $('xrayTimeBadge').className = 'badge badge-red';
+    } else if (warnMs > 0 && t >= warnMs) {
+      $('xrayTimeBadge').className = 'badge badge-orange';
+    } else {
+      $('xrayTimeBadge').className = 'badge badge-green';
+    }
+
+    const met = m.metrics || null;
+    $('xrayVcfBadge').classList.toggle('hidden', !(met && met.vcf));
+
+    $('mDepth').textContent = (met && met.depth != null) ? String(met.depth) : '-';
+    $('mNodes').textContent = (met && met.nodes != null) ? Number(met.nodes).toLocaleString() : '-';
+    $('mCands').textContent = (met && met.candidates != null) ? String(met.candidates) : '-';
+    $('mNps').textContent = (met && met.nps != null) ? Number(met.nps).toLocaleString() : '-';
+    $('mTtHit').textContent = (met && typeof met.tt_hit_rate === 'number') ? `${(met.tt_hit_rate * 100).toFixed(1)}%` : '-';
+    $('mScore').textContent = (met && met.score != null) ? String(met.score) : '-';
+
+    const topMoves = (met && Array.isArray(met.top_moves)) ? met.top_moves.slice(0, 5) : [];
+    if (topMoves.length) {
+      $('topMovesBox').innerHTML = topMoves.map((tm, i) =>
+        `<span class="cand-chip">#${i+1} (${tm[0]},${tm[1]}) ${tm[2]}</span>`
+      ).join('');
+    } else {
+      $('topMovesBox').innerHTML = '<span class="muted">-</span>';
+    }
+
+    const pv = (met && Array.isArray(met.pv)) ? met.pv : [];
+    $('pvBox').textContent = pv.length ? pv.map(p => `(${p[0]},${p[1]})`).join(' → ') : '-';
+  }
+
+  function renderGameView() {
+    const r = state.room;
+    const game = getActiveGameObj();
+
+    $('thinkingBadge').classList.toggle('hidden', !(state.humanBusy || (r && r.bot_thinking)));
+    $('btnUndo').classList.toggle('hidden', !(r && r.mode === 'human_vs_bot'));
+
+    if (!game) {
+      $('blackNameLbl').textContent = 'Black';
+      $('whiteNameLbl').textContent = 'White';
+      $('blackPill').classList.remove('active-turn');
+      $('whitePill').classList.remove('active-turn');
+      $('gameMetaBadge').textContent = r ? `Game 0/${r.total_games}` : 'Game 0/0';
+      $('resultBanner').classList.add('hidden');
+      $('plySlider').max = 0;
+      $('plySlider').value = 0;
+      $('plyLabel').textContent = '0 / 0';
+      $('btnBranchHuman').disabled = true;
+      $('btnCopyCpp').disabled = true;
+      $('blunderBadge').textContent = 'Blunder 0';
+      renderXray(null, 0);
+      drawBoard();
+      drawEvalGraph();
+      return;
+    }
+
+    const total = (game.moves || []).length;
+    const ply = getDisplayedPly(game);
+    const bName = game.black_name || game.black || 'Black';
+    const wName = game.white_name || game.white || 'White';
+    $('blackNameLbl').textContent = `${bName} (${game.black_side || 'B'})`;
+    $('whiteNameLbl').textContent = `${wName} (${game.white_side || 'W'})`;
+
+    const isOngoing = game.status === 'ongoing';
+    const nextColor = game.next_stone || (ply % 2 === 0 ? 'BLACK' : 'WHITE');
+    $('blackPill').classList.toggle('active-turn', isOngoing && nextColor === 'BLACK');
+    $('whitePill').classList.toggle('active-turn', isOngoing && nextColor === 'WHITE');
+
+    const opText = game.opening_name ? ` · ${game.opening_name}` : '';
+    $('gameMetaBadge').textContent = `Game ${game.game_index}/${r ? r.total_games : 1}${opText}`;
+
+    if (game.status === 'finished' || game.reason) {
+      $('resultBanner').classList.remove('hidden');
+      const winTxt = game.winner_name
+        ? `승자: ${game.winner_name} (${game.winner_color})`
+        : '무승부 (DRAW)';
+      $('resultBannerText').textContent = winTxt + (game.detail ? ` — ${game.detail}` : '');
+      $('resultBannerReason').textContent = game.reason || '';
+    } else {
+      $('resultBanner').classList.add('hidden');
+    }
+
+    $('plySlider').max = total;
+    $('plySlider').value = ply;
+    $('plyLabel').textContent = `${ply} / ${total}`;
+    $('btnBranchHuman').disabled = false;
+    $('btnCopyCpp').disabled = false;
+
+    const blunders = (game.blunder_turns || []).length;
+    $('blunderBadge').textContent = `Blunder ${blunders}`;
+    $('blunderBadge').className = 'badge ' + (blunders > 0 ? 'badge-red' : 'badge-neutral');
+
+    renderXray(game, ply);
+    drawBoard();
+    drawEvalGraph();
+  }
+
+  function renderSummaryAndGames() {
+    const r = state.room;
+    const tbody = $('summaryBody');
+    const reasonBox = $('reasonPills');
+    const listBox = $('gamesList');
+
+    if (!r || !r.summary || r.summary.total_games === 0) {
+      tbody.innerHTML = '<tr><td colspan="5" class="muted" style="text-align:center;">완료된 대국이 없습니다.</td></tr>';
+      reasonBox.innerHTML = '';
+      $('btnCopyMd').disabled = true;
+    } else {
+      $('btnCopyMd').disabled = false;
+      const bots = [r.summary.bot_a, r.summary.bot_b];
+      tbody.innerHTML = bots.map(b => {
+        const warnCls = b.warn_turns > 0 ? 'style="color:#fcd34d;font-weight:700;"' : '';
+        const maxCls = (r.config.time_limit_ms > 0 && b.max_time_ms > r.config.time_limit_ms)
+          ? 'style="color:#fca5a5;font-weight:700;"' : '';
+        return `
+          <tr>
+            <td><b>${escapeHtml(b.name)}</b> <span class="muted">(${b.side})</span></td>
+            <td class="num">${b.wins}-${b.losses}-${b.draws} (${b.win_rate.toFixed(1)}%)</td>
+            <td class="num">${b.black_win_rate.toFixed(0)}% / ${b.white_win_rate.toFixed(0)}%</td>
+            <td class="num">${b.avg_time_ms.toFixed(0)} / <span ${maxCls}>${b.max_time_ms.toFixed(0)}</span>ms</td>
+            <td class="num" ${warnCls}>${b.warn_turns}</td>
+          </tr>
+        `;
+      }).join('');
+
+      const rc = r.summary.reason_counts || {};
+      const labels = {
+        FIVE_IN_A_ROW: '5목',
+        FORBIDDEN_BLACK: '흑금수',
+        TIMEOUT: '타임아웃',
+        INVALID_MOVE: '무효수',
+        CRASH: '크래시',
+        DRAW: '무승부',
+      };
+      reasonBox.innerHTML = Object.entries(labels)
+        .filter(([k]) => (rc[k] || 0) > 0)
+        .map(([k, lbl]) => `<span class="badge badge-neutral">${lbl}: ${rc[k]}</span>`)
+        .join('');
+    }
+
+    const games = (r && r.games) ? r.games : [];
+    const lossesOnly = $('chkLossesOnly').checked;
+    const filtered = lossesOnly ? games.filter(g => g.winner !== 'A') : games;
+
+    if (!filtered.length) {
+      listBox.innerHTML = `<div class="muted" style="font-size: 11px; padding: 6px;">${lossesOnly ? '패배/무승부 대국 없음' : '완료된 대국 기록 없음'}</div>`;
+      return;
+    }
+
+    const activeObj = getActiveGameObj();
+    listBox.innerHTML = filtered.map(g => {
+      const sel = activeObj && state.selectedGameIndex === g.game_index ? ' selected' : '';
+      const winLbl = g.winner_name ? `${escapeHtml(g.winner_name)} (${g.winner_color})` : 'DRAW';
+      const winCls = g.winner === 'A' ? 'badge-green' : (g.winner === 'B' ? 'badge-red' : 'badge-neutral');
+      const blCount = (g.blunder_turns || []).length;
+      return `
+        <div class="game-item${sel}" data-gi="${g.game_index}">
+          <div>
+            <b>#${g.game_index}</b> ${escapeHtml(g.black)} vs ${escapeHtml(g.white)}
+            <div class="muted" style="font-size:10px;">${g.total_moves}수 · ${g.reason}${g.opening_name ? ' · ' + escapeHtml(g.opening_name) : ''}${blCount ? ` · Blunder ${blCount}` : ''}</div>
+          </div>
+          <span class="badge ${winCls}">${winLbl}</span>
+        </div>
+      `;
+    }).join('');
+
+    listBox.querySelectorAll('.game-item').forEach(el => {
+      el.addEventListener('click', () => {
+        const gi = parseInt(el.dataset.gi, 10);
+        state.selectedGameIndex = gi;
+        const g = getActiveGameObj();
+        state.viewPly = g ? (g.moves || []).length : 0;
+        if (g) ensureReplayForbidden(g, state.viewPly);
+        renderGameView();
+        renderSummaryAndGames();
+      });
+    });
+  }
+
+  function escapeHtml(s) {
+    return String(s || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function renderAll() {
+    renderHeaderAndLobby();
+    renderGameView();
+    renderSummaryAndGames();
+  }
+
+  // ------------------------------------------------------------------
+  // Live Room Polling
+  // ------------------------------------------------------------------
+  function startPolling() {
+    clearInterval(state.pollTimer);
+    state.pollTimer = setInterval(async () => {
+      if (!state.roomCode) return;
+      try {
+        const fresh = await api('GET', `/api/rooms/${state.roomCode}`);
+        const prevSeq = state.room ? state.room.seq : -1;
+        state.room = fresh;
+        if (fresh.seq !== prevSeq) {
+          renderAll();
+        }
+      } catch (_) {}
+    }, 350);
+  }
+
+  // Boot
+  loadLocalBots();
+  setMode('human_vs_bot');
+  renderAll();
+})();
+</script>
+</body>
+</html>

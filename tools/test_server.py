@@ -1,0 +1,667 @@
+"""Integration tests for Phase 5 Web Analysis UI, Match Server, and 0-install bridge.py.
+
+Uses an ephemeral localhost port (127.0.0.1:0) and inline temporary Python mock bots.
+Run with:
+    python -m unittest discover -s tools -p "test_server.py" -v
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.parse
+import urllib.request
+
+_TOOLS_DIR = Path(__file__).resolve().parent
+_REPO_ROOT = _TOOLS_DIR.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from tools.server.app import create_server
+
+
+MOCK_BOT_SOURCE = r'''
+import argparse
+import json
+import re
+import sys
+
+def parse_opening(spec):
+    moves = []
+    if not spec:
+        return moves
+    for part in spec.split(";"):
+        part = part.strip()
+        if not part:
+            continue
+        r, c = part.split(",")
+        moves.append((int(r), int(c)))
+    return moves
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--opening", default="")
+    p.add_argument("--debug", action="store_true")
+    p.add_argument("--strategy", default="")
+    p.add_argument("--row", type=int, default=-1)
+    p.add_argument("--format", default="comp")
+    p.add_argument("--blunder", action="store_true")
+    args, _ = p.parse_known_args()
+
+    board = [[0] * 15 for _ in range(15)]
+    move_count = 0
+    for r, c in parse_opening(args.opening):
+        board[r][c] = 1 if (move_count % 2 == 0) else 2
+        move_count += 1
+
+    role_line = sys.stdin.readline()
+    if not role_line:
+        return
+    role = int(role_line.strip())  # 0 = Black, 1 = White
+    my_stone = 1 if role == 0 else 2
+    opp_stone = 2 if my_stone == 1 else 1
+    pref_row = args.row if args.row >= 0 else (7 if role == 0 else 8)
+    my_turn_idx = 0
+
+    def choose_move():
+        # Prefer contiguous cells on pref_row starting from col 3 for quick deterministic 5-in-a-row
+        for c in range(3, 15):
+            if board[pref_row][c] == 0:
+                return (pref_row, c)
+        for r in range(15):
+            for c in range(15):
+                if board[r][c] == 0:
+                    return (r, c)
+        return (0, 0)
+
+    def play_my_move():
+        nonlocal move_count, my_turn_idx
+        r, c = choose_move()
+        board[r][c] = my_stone
+        move_count += 1
+        my_turn_idx += 1
+        if args.debug:
+            score = 500 if (not args.blunder or my_turn_idx == 1) else -250
+            metric = {
+                "type": "search_metrics",
+                "turn": move_count,
+                "color": "BLACK" if my_stone == 1 else "WHITE",
+                "move": [r, c],
+                "time_ms": 5,
+                "depth": 4,
+                "nodes": 1200,
+                "nps": 240000,
+                "candidates": 10,
+                "score": score,
+                "vcf": False,
+                "tt_hit_rate": 0.25,
+                "pv": [[r, c], [r, min(14, c + 1)]],
+                "top_moves": [[r, c, score], [min(14, r + 1), c, score - 50]],
+            }
+            sys.stderr.write(json.dumps(metric) + "\n")
+            sys.stderr.flush()
+        if args.format == "com":
+            sys.stdout.write(f"COM: {r}, {c}\n")
+        else:
+            sys.stdout.write(f"COMP, {r}, {c}\n")
+        sys.stdout.flush()
+
+    # Spec §4.2: turn starts at move_count % 2 (0=Black, 1=White)
+    if (move_count % 2) == role:
+        play_my_move()
+
+    coord_re = re.compile(r"^\s*PLAYER\s*[,:]\s*(\d+)\s*,\s*(\d+)\s*$", re.IGNORECASE)
+    for line in sys.stdin:
+        m = coord_re.match(line)
+        if not m:
+            continue
+        orow, ocol = int(m.group(1)), int(m.group(2))
+        board[orow][ocol] = opp_stone
+        move_count += 1
+        play_my_move()
+
+if __name__ == "__main__":
+    main()
+'''
+
+
+class MatchServerIntegrationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._tmpdir = tempfile.TemporaryDirectory()
+        cls.mock_bot_path = Path(cls._tmpdir.name) / "mock_bot.py"
+        cls.mock_bot_path.write_text(MOCK_BOT_SOURCE, encoding="utf-8")
+
+        cls.server = create_server(
+            host="127.0.0.1",
+            port=0,
+            quiet=True,
+            trusted_executables=[sys.executable],
+        )
+        cls.port = cls.server.server_address[1]
+        cls.base_url = f"http://127.0.0.1:{cls.port}"
+        cls._server_thread = threading.Thread(
+            target=cls.server.serve_forever,
+            kwargs={"poll_interval": 0.05},
+            daemon=True,
+        )
+        cls._server_thread.start()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.server.shutdown_rooms()
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls._server_thread.join(timeout=2.0)
+        cls._tmpdir.cleanup()
+
+    def _http_raw(
+        self,
+        method: str,
+        path: str,
+        payload: dict | None = None,
+        timeout: float = 15.0,
+    ) -> tuple[int, str, bytes]:
+        url = self.base_url + path
+        data = None
+        headers = {}
+        if payload is not None:
+            data = json.dumps(payload).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.status, resp.headers.get("Content-Type", ""), resp.read()
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.headers.get("Content-Type", ""), exc.read()
+
+    def _http_json(
+        self,
+        method: str,
+        path: str,
+        payload: dict | None = None,
+        timeout: float = 15.0,
+    ) -> tuple[int, dict]:
+        status, _ct, raw = self._http_raw(method, path, payload, timeout=timeout)
+        body = json.loads(raw.decode("utf-8")) if raw else {}
+        return status, body
+
+    def _wait_room_finished(self, code: str, timeout_s: float = 20.0) -> dict:
+        deadline = time.monotonic() + timeout_s
+        last = {}
+        while time.monotonic() < deadline:
+            st, snap = self._http_json("GET", f"/api/rooms/{code}")
+            self.assertEqual(st, 200)
+            last = snap
+            if snap["status"] in ("finished", "stopped", "error"):
+                return snap
+            time.sleep(0.08)
+        self.fail(f"Room {code} did not finish within {timeout_s}s; last status={last.get('status')}")
+
+    # ------------------------------------------------------------------
+    # 1. Static & Discovery Endpoints
+    # ------------------------------------------------------------------
+    def test_static_and_discovery_endpoints(self) -> None:
+        st, ct, body = self._http_raw("GET", "/")
+        self.assertEqual(st, 200)
+        self.assertIn("text/html", ct)
+        html = body.decode("utf-8")
+        self.assertIn("OOP Omok Lab", html)
+        self.assertIn("boardCanvas", html)
+        self.assertIn("evalCanvas", html)
+
+        st, ct, body = self._http_raw("GET", "/bridge.py")
+        self.assertEqual(st, 200)
+        script = body.decode("utf-8")
+        self.assertIn("RemoteBridge", script)
+        self.assertIn("urllib.request", script)
+
+        st, info = self._http_json("GET", "/api/local-bots")
+        self.assertEqual(st, 200)
+        self.assertIn("executables", info)
+        self.assertEqual(info["strategies"], ["best", "greedy", "alphabeta", "id_tt", "vcf"])
+
+    # ------------------------------------------------------------------
+    # 2. Human vs Bot: move, reply, forbidden points, undo
+    # ------------------------------------------------------------------
+    def test_human_vs_bot_move_undo_and_forbidden(self) -> None:
+        # Pre-populate a known Black 3-3 fork setup so forbidden_points is non-empty:
+        # Black at (7,5),(7,6) and (5,7),(6,7) -> (7,7) is DOUBLE_THREE for Black!
+        # Put White stones far away at (0,0), (0,1), (0,2), (0,3) to maintain alternating turns.
+        initial_moves = [
+            [7, 5], [0, 0],
+            [7, 6], [0, 1],
+            [5, 7], [0, 2],
+            [6, 7], [0, 3],
+        ]
+        st, created = self._http_json(
+            "POST",
+            "/api/rooms",
+            {
+                "mode": "human_vs_bot",
+                "human_color": "BLACK",
+                "time_limit_ms": 5000,
+                "initial_moves": initial_moves,
+                "bot_b": {
+                    "executable": sys.executable,
+                    "args": f'"{self.mock_bot_path}" --row 10 --debug',
+                    "name": "MockWhite",
+                },
+            },
+        )
+        self.assertEqual(st, 201)
+        code = created["code"]
+        room = created["room"]
+
+        # Verify Black forbidden point (7, 7) is reported right away!
+        self.assertIn([7, 7], room["current_game"]["forbidden_points"])
+        self.assertEqual(room["current_game"]["forbidden_map"]["7,7"], "DOUBLE_THREE")
+
+        st, room = self._http_json("POST", f"/api/rooms/{code}/start")
+        self.assertEqual(st, 200)
+        self.assertEqual(room["status"], "running")
+
+        # Play legal human move (7, 4) -> bot should reply on row 10 with X-Ray metrics
+        st, room = self._http_json("POST", f"/api/rooms/{code}/human-move", {"row": 7, "col": 4})
+        self.assertEqual(st, 200)
+        moves = room["current_game"]["moves"]
+        self.assertEqual(len(moves), 10)  # 8 initial + human + bot
+        self.assertEqual((moves[-2]["row"], moves[-2]["col"]), (7, 4))
+        self.assertEqual(moves[-1]["row"], 10)
+        self.assertIsNotNone(moves[-1]["metrics"])
+        self.assertEqual(moves[-1]["metrics"]["depth"], 4)
+
+        # Undo should revert the last pair (bot + human) back to 8 moves
+        st, room = self._http_json("POST", f"/api/rooms/{code}/undo")
+        self.assertEqual(st, 200)
+        self.assertEqual(len(room["current_game"]["moves"]), 8)
+        self.assertEqual(room["current_game"]["next_stone"], "BLACK")
+
+        # Playing a different move after undo works cleanly with respawned bot
+        st, room = self._http_json("POST", f"/api/rooms/{code}/human-move", {"row": 6, "col": 6})
+        self.assertEqual(st, 200)
+        self.assertEqual(len(room["current_game"]["moves"]), 10)
+        self.assertEqual((room["current_game"]["moves"][-2]["row"], room["current_game"]["moves"][-2]["col"]), (6, 6))
+
+        st, stopped = self._http_json("POST", f"/api/rooms/{code}/stop")
+        self.assertEqual(st, 200)
+        self.assertEqual(stopped["status"], "stopped")
+
+    # ------------------------------------------------------------------
+    # 3. Local Bot vs Bot: 2 swapped games, summary, blunders, branch-human
+    # ------------------------------------------------------------------
+    def test_local_bot_vs_bot_and_branch_human(self) -> None:
+        st, created = self._http_json(
+            "POST",
+            "/api/rooms",
+            {
+                "mode": "local_bot_vs_bot",
+                "games": 2,
+                "swap_colors": True,
+                "opening_mode": "none",
+                "time_limit_ms": 5000,
+                "delay_ms": 0,
+                "bot_a": {
+                    "executable": sys.executable,
+                    "args": f'"{self.mock_bot_path}" --row 5 --debug --blunder',
+                    "name": "LocalA",
+                },
+                "bot_b": {
+                    "executable": sys.executable,
+                    "args": f'"{self.mock_bot_path}" --row 9 --debug --format com',
+                    "name": "LocalB",
+                },
+            },
+        )
+        self.assertEqual(st, 201)
+        code = created["code"]
+
+        st, _ = self._http_json("POST", f"/api/rooms/{code}/start")
+        self.assertEqual(st, 200)
+
+        snap = self._wait_room_finished(code, timeout_s=20.0)
+        self.assertEqual(snap["status"], "finished")
+        self.assertEqual(len(snap["games"]), 2)
+
+        g1, g2 = snap["games"]
+        # Colors swapped across the 2 games
+        self.assertEqual(g1["black_side"], "A")
+        self.assertEqual(g1["white_side"], "B")
+        self.assertEqual(g2["black_side"], "B")
+        self.assertEqual(g2["white_side"], "A")
+        # In both games, Black goes first on unobstructed rows and wins 5-in-a-row on move 9
+        self.assertEqual(g1["winner"], "A")
+        self.assertEqual(g1["reason"], "FIVE_IN_A_ROW")
+        self.assertEqual(g2["winner"], "B")
+        self.assertEqual(g2["reason"], "FIVE_IN_A_ROW")
+
+        # Blunder detection triggered on LocalA's score drop (+500 -> -250)
+        self.assertGreaterEqual(len(g1["blunder_turns"]), 1)
+        self.assertEqual(g1["blunder_turns"][0]["side"], "A")
+
+        # Summary stats check
+        summary = snap["summary"]
+        self.assertEqual(summary["total_games"], 2)
+        self.assertEqual(summary["bot_a"]["wins"], 1)
+        self.assertEqual(summary["bot_a"]["losses"], 1)
+        self.assertEqual(summary["bot_a"]["black_win_rate"], 100.0)
+        self.assertEqual(summary["bot_a"]["white_win_rate"], 0.0)
+        self.assertEqual(summary["reason_counts"]["FIVE_IN_A_ROW"], 2)
+        self.assertIn("LocalA", summary["markdown"])
+        self.assertIn("LocalB", summary["markdown"])
+
+        # Branch-human from Game #1 at ply=3 (B, W, B -> next is WHITE)
+        st, branched = self._http_json(
+            "POST",
+            f"/api/rooms/{code}/branch-human",
+            {"game_index": 1, "ply": 3},
+        )
+        self.assertEqual(st, 201)
+        b_code = branched["code"]
+        b_room = branched["room"]
+        self.assertEqual(b_room["mode"], "human_vs_bot")
+        self.assertEqual(b_room["config"]["human_color"], "WHITE")
+        self.assertEqual(len(b_room["current_game"]["moves"]), 3)
+        self.assertEqual(b_room["current_game"]["next_stone"], "WHITE")
+
+        # Human plays move 4 (WHITE) -> bot replies as BLACK on move 5!
+        st, b_room = self._http_json("POST", f"/api/rooms/{b_code}/human-move", {"row": 12, "col": 12})
+        self.assertEqual(st, 200)
+        self.assertEqual(len(b_room["current_game"]["moves"]), 5)
+        self.assertEqual(b_room["current_game"]["moves"][3]["color"], "WHITE")
+        self.assertEqual(b_room["current_game"]["moves"][4]["color"], "BLACK")
+
+        self._http_json("POST", f"/api/rooms/{b_code}/stop")
+
+    # ------------------------------------------------------------------
+    # 4. Remote Bot vs Bot via TWO real tools/bridge.py subprocesses
+    # ------------------------------------------------------------------
+    def test_remote_bot_vs_bot_with_real_bridges(self) -> None:
+        st, created = self._http_json(
+            "POST",
+            "/api/rooms",
+            {
+                "mode": "remote_bot_vs_bot",
+                "games": 2,
+                "swap_colors": True,
+                "opening_mode": "none",
+                "time_limit_ms": 5000,
+                "delay_ms": 0,
+            },
+        )
+        self.assertEqual(st, 201)
+        code = created["code"]
+
+        bridge_script = str(_TOOLS_DIR / "bridge.py")
+        proc_a = subprocess.Popen(
+            [
+                sys.executable,
+                bridge_script,
+                "--server",
+                self.base_url,
+                "--room",
+                code,
+                "--bot",
+                sys.executable,
+                "--args",
+                f'"{self.mock_bot_path}" --row 4 --debug',
+                "--name",
+                "RemoteAlpha",
+                "--slot",
+                "A",
+                "--quiet",
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        proc_b = subprocess.Popen(
+            [
+                sys.executable,
+                bridge_script,
+                "--server",
+                self.base_url,
+                "--room",
+                code,
+                "--bot",
+                sys.executable,
+                "--args",
+                f'"{self.mock_bot_path}" --row 11 --debug --format com',
+                "--name",
+                "RemoteBeta",
+                "--slot",
+                "B",
+                "--quiet",
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+
+        try:
+            # Wait for both remote bridges to connect
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline:
+                _, snap = self._http_json("GET", f"/api/rooms/{code}")
+                if snap["slots"]["A"]["connected"] and snap["slots"]["B"]["connected"]:
+                    break
+                time.sleep(0.05)
+            else:
+                self.fail("Remote bridges failed to connect within 10s")
+
+            self.assertEqual(snap["slots"]["A"]["name"], "RemoteAlpha")
+            self.assertEqual(snap["slots"]["B"]["name"], "RemoteBeta")
+
+            st, _ = self._http_json("POST", f"/api/rooms/{code}/start")
+            self.assertEqual(st, 200)
+
+            snap = self._wait_room_finished(code, timeout_s=25.0)
+            self.assertEqual(snap["status"], "finished")
+            self.assertEqual(len(snap["games"]), 2)
+            self.assertEqual(snap["games"][0]["black_side"], "A")
+            self.assertEqual(snap["games"][1]["black_side"], "B")
+            self.assertEqual(snap["games"][0]["reason"], "FIVE_IN_A_ROW")
+            self.assertEqual(snap["games"][1]["reason"], "FIVE_IN_A_ROW")
+
+            # Verify metrics & pure local bot_time_ms were transmitted through bridge.py
+            first_move = snap["games"][0]["moves"][0]
+            self.assertIsNotNone(first_move["metrics"])
+            self.assertGreaterEqual(first_move["time_ms"], 0.0)
+
+            # Both bridge.py processes must exit cleanly with return code 0!
+            rc_a = proc_a.wait(timeout=10.0)
+            rc_b = proc_b.wait(timeout=10.0)
+            self.assertEqual(rc_a, 0, f"Bridge A stderr: {proc_a.stderr.read() if proc_a.stderr else ''}")
+            self.assertEqual(rc_b, 0, f"Bridge B stderr: {proc_b.stderr.read() if proc_b.stderr else ''}")
+        finally:
+            for p in (proc_a, proc_b):
+                if p.poll() is None:
+                    p.terminate()
+                    try:
+                        p.wait(timeout=2.0)
+                    except subprocess.TimeoutExpired:
+                        p.kill()
+                        p.wait(timeout=2.0)
+                if p.stdout:
+                    p.stdout.close()
+                if p.stderr:
+                    p.stderr.close()
+
+    # ------------------------------------------------------------------
+    # 5. Remote turn_id Idempotency
+    # ------------------------------------------------------------------
+    def test_remote_turn_id_idempotency(self) -> None:
+        st, created = self._http_json(
+            "POST",
+            "/api/rooms",
+            {"mode": "remote_bot_vs_bot", "games": 1, "time_limit_ms": 5000},
+        )
+        self.assertEqual(st, 201)
+        code = created["code"]
+
+        st, join_a = self._http_json("POST", f"/api/rooms/{code}/join", {"name": "IdemA", "slot": "A"})
+        self.assertEqual(st, 200)
+        st, join_b = self._http_json("POST", f"/api/rooms/{code}/join", {"name": "IdemB", "slot": "B"})
+        self.assertEqual(st, 200)
+
+        st, _ = self._http_json("POST", f"/api/rooms/{code}/start")
+        self.assertEqual(st, 200)
+
+        # Poll Slot A: first event = new_game, second event = your_turn
+        qs1 = urllib.parse.urlencode({"slot": "A", "token": join_a["token"], "after_seq": 0, "timeout": 5})
+        st, ev1 = self._http_json("GET", f"/api/rooms/{code}/poll?{qs1}")
+        self.assertEqual(st, 200)
+        self.assertEqual(ev1["type"], "new_game")
+
+        qs2 = urllib.parse.urlencode({"slot": "A", "token": join_a["token"], "after_seq": ev1["seq"], "timeout": 5})
+        st, ev2 = self._http_json("GET", f"/api/rooms/{code}/poll?{qs2}")
+        self.assertEqual(st, 200)
+        self.assertEqual(ev2["type"], "your_turn")
+        turn_id = ev2["turn_id"]
+
+        move_payload = {
+            "token": join_a["token"],
+            "turn_id": turn_id,
+            "row": 7,
+            "col": 7,
+            "bot_time_ms": 12.5,
+            "metrics": {"score": 100, "depth": 3},
+        }
+        # First submission -> accepted=True, duplicate=False
+        st1, res1 = self._http_json("POST", f"/api/rooms/{code}/move", move_payload)
+        self.assertEqual(st1, 200)
+        self.assertTrue(res1["accepted"])
+        self.assertFalse(res1["duplicate"])
+
+        # Duplicate retry with same turn_id -> 200 OK, duplicate=True, board NOT modified twice!
+        st2, res2 = self._http_json("POST", f"/api/rooms/{code}/move", move_payload)
+        self.assertEqual(st2, 200)
+        self.assertTrue(res2["accepted"])
+        self.assertTrue(res2["duplicate"])
+
+        # Give match worker a moment to apply move 1 and move to Slot B's turn
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            _, snap = self._http_json("GET", f"/api/rooms/{code}")
+            if len(snap["current_game"]["moves"]) == 1:
+                break
+            time.sleep(0.03)
+        self.assertEqual(len(snap["current_game"]["moves"]), 1)
+        self.assertEqual(snap["current_game"]["next_stone"], "WHITE")
+
+        # Cleanly stop room
+        st, stopped = self._http_json("POST", f"/api/rooms/{code}/stop")
+        self.assertEqual(st, 200)
+        self.assertEqual(stopped["status"], "stopped")
+
+    # ------------------------------------------------------------------
+    # 6. Remote Opening Suite & Local bot_time_ms Timeout Enforcement
+    # ------------------------------------------------------------------
+    def test_remote_opening_suite_and_timeout_enforcement(self) -> None:
+        # Part A: Remote match with opening_mode="suite" (White moves on turn 4)
+        st, created = self._http_json(
+            "POST",
+            "/api/rooms",
+            {
+                "mode": "remote_bot_vs_bot",
+                "games": 1,
+                "swap_colors": False,
+                "opening_mode": "suite",
+                "time_limit_ms": 5000,
+            },
+        )
+        self.assertEqual(st, 201)
+        code = created["code"]
+        bridge_script = str(_TOOLS_DIR / "bridge.py")
+
+        proc_a = subprocess.Popen(
+            [
+                sys.executable, bridge_script,
+                "--server", self.base_url, "--room", code,
+                "--bot", sys.executable, "--args", f'"{self.mock_bot_path}" --row 2 --debug',
+                "--name", "SuiteA", "--slot", "A", "--quiet",
+            ],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        proc_b = subprocess.Popen(
+            [
+                sys.executable, bridge_script,
+                "--server", self.base_url, "--room", code,
+                "--bot", sys.executable, "--args", f'"{self.mock_bot_path}" --row 12 --debug',
+                "--name", "SuiteB", "--slot", "B", "--quiet",
+            ],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        try:
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline:
+                _, snap = self._http_json("GET", f"/api/rooms/{code}")
+                if snap["slots"]["A"]["connected"] and snap["slots"]["B"]["connected"]:
+                    break
+                time.sleep(0.05)
+            self._http_json("POST", f"/api/rooms/{code}/start")
+            snap = self._wait_room_finished(code, timeout_s=20.0)
+            self.assertEqual(snap["status"], "finished")
+            g1 = snap["games"][0]
+            self.assertEqual(g1["opening_name"], "D1-Hwawol")
+            self.assertEqual(len(g1["opening_moves"]), 3)
+            # Turn 4 must be WHITE (Slot B)
+            self.assertEqual(g1["moves"][3]["color"], "WHITE")
+            self.assertEqual(g1["moves"][3]["side"], "B")
+            self.assertEqual(proc_a.wait(timeout=10.0), 0)
+            self.assertEqual(proc_b.wait(timeout=10.0), 0)
+        finally:
+            for p in (proc_a, proc_b):
+                if p.poll() is None:
+                    p.terminate()
+                    p.wait(timeout=2.0)
+                if p.stdout:
+                    p.stdout.close()
+                if p.stderr:
+                    p.stderr.close()
+
+        # Part B: Server enforces time_limit_ms using pure local bot_time_ms
+        st, created2 = self._http_json(
+            "POST",
+            "/api/rooms",
+            {"mode": "remote_bot_vs_bot", "games": 1, "time_limit_ms": 2000},
+        )
+        self.assertEqual(st, 201)
+        code2 = created2["code"]
+        _, ja = self._http_json("POST", f"/api/rooms/{code2}/join", {"name": "SlowA", "slot": "A"})
+        _, _jb = self._http_json("POST", f"/api/rooms/{code2}/join", {"name": "FastB", "slot": "B"})
+        self._http_json("POST", f"/api/rooms/{code2}/start")
+
+        qs1 = urllib.parse.urlencode({"slot": "A", "token": ja["token"], "after_seq": 0, "timeout": 5})
+        _, ev1 = self._http_json("GET", f"/api/rooms/{code2}/poll?{qs1}")
+        qs2 = urllib.parse.urlencode({"slot": "A", "token": ja["token"], "after_seq": ev1["seq"], "timeout": 5})
+        _, ev2 = self._http_json("GET", f"/api/rooms/{code2}/poll?{qs2}")
+
+        # Submit move with bot_time_ms = 2150.0 > 2000ms -> immediate TIMEOUT loss for A!
+        st, _ = self._http_json(
+            "POST",
+            f"/api/rooms/{code2}/move",
+            {
+                "token": ja["token"],
+                "turn_id": ev2["turn_id"],
+                "row": 7,
+                "col": 7,
+                "bot_time_ms": 2150.0,
+            },
+        )
+        self.assertEqual(st, 200)
+        snap2 = self._wait_room_finished(code2, timeout_s=5.0)
+        self.assertEqual(snap2["games"][0]["reason"], "TIMEOUT")
+        self.assertEqual(snap2["games"][0]["winner"], "B")
+        self.assertEqual(snap2["summary"]["bot_a"]["timeouts"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

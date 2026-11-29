@@ -1,0 +1,427 @@
+#!/usr/bin/env python3
+"""Web Analysis UI & Local/Remote Match Server (100% Python Standard Library).
+
+Runs a multi-threaded HTTP server (`ThreadingHTTPServer`) providing:
+- Single-file Web Analysis UI (`GET /`)
+- 0-install Remote Bridge download (`GET /bridge.py`)
+- Local bot auto-discovery (`GET /api/local-bots`)
+- Match rooms for human_vs_bot, local_bot_vs_bot, and remote_bot_vs_bot
+- HTTP Long Polling + turn_id-idempotent move submission for remote bridges
+"""
+
+from __future__ import annotations
+
+import argparse
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import ipaddress
+import json
+import math
+from pathlib import Path
+import sys
+from typing import Any, Iterable, Optional
+import urllib.parse
+
+_SERVER_DIR = Path(__file__).resolve().parent
+_TOOLS_DIR = _SERVER_DIR.parent
+_REPO_ROOT = _TOOLS_DIR.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from tools.renju_referee import MoveOutcome, RenjuBoard, in_bounds
+from tools.server.engine import RoomManager, discover_local_bots, parse_strict_int
+
+
+INDEX_HTML_PATH = _SERVER_DIR / "static" / "index.html"
+BRIDGE_PY_PATH = _TOOLS_DIR / "bridge.py"
+
+
+class OmokHTTPServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer holding shared RoomManager state."""
+
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        repo_root: Optional[Path] = None,
+        quiet: bool = False,
+        remote_only: bool = False,
+        allowed_executables: Optional[Iterable[str | Path]] = None,
+        trusted_executables: Optional[Iterable[str | Path]] = None,
+    ) -> None:
+        self.repo_root = repo_root or _REPO_ROOT
+        self.remote_only = bool(remote_only)
+        self.room_manager = RoomManager(
+            repo_root=self.repo_root,
+            remote_only=self.remote_only,
+            allowed_executables=allowed_executables,
+            trusted_executables=trusted_executables,
+        )
+        self.quiet = quiet
+        super().__init__(server_address, OmokRequestHandler)
+
+    def shutdown_rooms(self) -> None:
+        self.room_manager.shutdown_all()
+
+
+class OmokRequestHandler(BaseHTTPRequestHandler):
+    """REST + Long-Polling HTTP handler for Omok Match Server."""
+
+    protocol_version = "HTTP/1.1"
+
+    @property
+    def omok_server(self) -> OmokHTTPServer:
+        assert isinstance(self.server, OmokHTTPServer)
+        return self.server
+
+    def log_message(self, format: str, *args: Any) -> None:
+        if not self.omok_server.quiet:
+            super().log_message(format, *args)
+
+    def _is_direct_loopback_request(self) -> bool:
+        """Return True only for direct (unproxied) loopback client connections."""
+        for proxy_hdr in ("X-Forwarded-For", "Forwarded", "CF-Connecting-IP", "X-Real-IP"):
+            if self.headers.get(proxy_hdr):
+                return False
+        host = str(self.client_address[0]) if self.client_address else ""
+        try:
+            addr = ipaddress.ip_address(host)
+            if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+                return addr.ipv4_mapped.is_loopback
+            return addr.is_loopback
+        except ValueError:
+            return host in ("127.0.0.1", "::1")
+
+    def _send_bytes(
+        self,
+        status: int,
+        data: bytes,
+        content_type: str,
+        extra_headers: Optional[dict[str, str]] = None,
+    ) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        if extra_headers:
+            for k, v in extra_headers.items():
+                self.send_header(k, v)
+        self.end_headers()
+        try:
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            pass
+
+    def _send_json(self, status: int, payload: Any) -> None:
+        raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self._send_bytes(status, raw, "application/json; charset=utf-8")
+
+    def _read_json_body(self) -> tuple[Optional[dict[str, Any]], Optional[str]]:
+        raw_len = self.headers.get("Content-Length")
+        if not raw_len:
+            return {}, None
+        try:
+            length = int(raw_len)
+        except ValueError:
+            return None, "Invalid Content-Length header."
+        if length < 0 or length > 2 * 1024 * 1024:
+            return None, "Request body too large."
+        if length == 0:
+            return {}, None
+        raw = self.rfile.read(length).decode("utf-8", errors="replace")
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            return None, f"Invalid JSON body: {exc}"
+        if not isinstance(parsed, dict):
+            return None, "JSON body must be an object."
+        return parsed, None
+
+    def _parse_room_path(self, path: str) -> Optional[tuple[str, str]]:
+        """Parse /api/rooms/<code>[/<action>] -> (code, action)."""
+        prefix = "/api/rooms/"
+        if not path.startswith(prefix):
+            return None
+        rest = path[len(prefix) :].strip("/")
+        if not rest:
+            return None
+        parts = rest.split("/")
+        code = urllib.parse.unquote(parts[0]).strip().upper()
+        action = parts[1] if len(parts) > 1 else ""
+        if len(parts) > 2:
+            return None
+        return code, action
+
+    def do_GET(self) -> None:
+        parsed = urllib.parse.urlsplit(self.path)
+        path = parsed.path
+        qs = urllib.parse.parse_qs(parsed.query)
+
+        if path == "/" or path == "/index.html":
+            if not INDEX_HTML_PATH.is_file():
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "index.html not found"})
+                return
+            self._send_bytes(
+                HTTPStatus.OK,
+                INDEX_HTML_PATH.read_bytes(),
+                "text/html; charset=utf-8",
+            )
+            return
+
+        if path == "/bridge.py":
+            if not BRIDGE_PY_PATH.is_file():
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "bridge.py not found"})
+                return
+            self._send_bytes(
+                HTTPStatus.OK,
+                BRIDGE_PY_PATH.read_bytes(),
+                "text/x-python; charset=utf-8",
+                extra_headers={"Content-Disposition": 'attachment; filename="bridge.py"'},
+            )
+            return
+
+        if path == "/api/local-bots":
+            info = discover_local_bots(self.omok_server.repo_root)
+            local_allowed = (not self.omok_server.remote_only) and self._is_direct_loopback_request()
+            if not local_allowed:
+                info["executables"] = []
+            info["remote_only"] = self.omok_server.remote_only
+            self._send_json(HTTPStatus.OK, info)
+            return
+
+        room_route = self._parse_room_path(path)
+        if room_route is not None:
+            code, action = room_route
+            room = self.omok_server.room_manager.get_room(code)
+            if room is None:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Room {code!r} not found."})
+                return
+
+            if action == "":
+                self._send_json(HTTPStatus.OK, room.snapshot())
+                return
+
+            if action == "poll":
+                slot = (qs.get("slot") or [""])[0]
+                token = (qs.get("token") or [""])[0]
+                try:
+                    after_seq = parse_strict_int(
+                        (qs.get("after_seq") or ["0"])[0],
+                        "after_seq",
+                        min_value=0,
+                    )
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                try:
+                    timeout_s = float((qs.get("timeout") or ["15.0"])[0])
+                except ValueError:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid timeout."})
+                    return
+                if not math.isfinite(timeout_s):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "timeout must be finite."})
+                    return
+                timeout_s = max(0.1, min(20.0, timeout_s))
+                status, payload = room.poll_remote(slot, token, after_seq, timeout_s=timeout_s)
+                self._send_json(status, payload)
+                return
+
+        self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Not found: {path}"})
+
+    def do_POST(self) -> None:
+        parsed = urllib.parse.urlsplit(self.path)
+        path = parsed.path
+
+        body, err = self._read_json_body()
+        if err is not None or body is None:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": err or "Bad request"})
+            return
+
+        if path == "/api/rooms":
+            status, payload = self.omok_server.room_manager.create_room(
+                body,
+                is_local_client=self._is_direct_loopback_request(),
+            )
+            self._send_json(status, payload)
+            return
+
+        if path == "/api/forbidden":
+            raw_moves = body.get("moves") or []
+            if not isinstance(raw_moves, list):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "moves must be a list."})
+                return
+            board = RenjuBoard()
+            for item in raw_moves:
+                if not isinstance(item, (list, tuple)) or len(item) != 2:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": f"Invalid move entry: {item!r}"})
+                    return
+                try:
+                    r = parse_strict_int(item[0], "row")
+                    c = parse_strict_int(item[1], "col")
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                if not in_bounds(r, c):
+                    continue
+                res = board.play(r, c)
+                if res.outcome != MoveOutcome.ONGOING:
+                    break
+            fmap = board.list_forbidden_map()
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "forbidden_points": [[r, c] for (r, c) in sorted(fmap.keys())],
+                    "forbidden_map": {f"{r},{c}": ft.value for (r, c), ft in fmap.items()},
+                },
+            )
+            return
+
+        room_route = self._parse_room_path(path)
+        if room_route is not None:
+            code, action = room_route
+
+            if action == "branch-human":
+                status, payload = self.omok_server.room_manager.branch_human(
+                    code,
+                    body,
+                    is_local_client=self._is_direct_loopback_request(),
+                )
+                self._send_json(status, payload)
+                return
+
+            room = self.omok_server.room_manager.get_room(code)
+            if room is None:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Room {code!r} not found."})
+                return
+
+            if action == "start":
+                status, payload = room.start()
+                self._send_json(status, payload)
+                return
+
+            if action == "stop":
+                self._send_json(HTTPStatus.OK, room.stop())
+                return
+
+            if action == "human-move":
+                if "row" not in body or "col" not in body:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Missing integer row/col."})
+                    return
+                try:
+                    row = parse_strict_int(body["row"], "row")
+                    col = parse_strict_int(body["col"], "col")
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                status, payload = room.play_human_move(row, col)
+                self._send_json(status, payload)
+                return
+
+            if action == "undo":
+                status, payload = room.undo_human_move()
+                self._send_json(status, payload)
+                return
+
+            if action == "join":
+                name = str(body.get("name") or "")[:64]
+                slot = body.get("slot")
+                if slot is not None and not isinstance(slot, str):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "slot must be a string ('A' or 'B')."})
+                    return
+                status, payload = room.join_remote(name, slot if slot else None)
+                self._send_json(status, payload)
+                return
+
+            if action == "move":
+                status, payload = room.submit_remote_move(body)
+                self._send_json(status, payload)
+                return
+
+        self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Not found: {path}"})
+
+
+def create_server(
+    host: str = "127.0.0.1",
+    port: int = 8000,
+    repo_root: Optional[Path] = None,
+    quiet: bool = False,
+    remote_only: bool = False,
+    allowed_executables: Optional[Iterable[str | Path]] = None,
+    trusted_executables: Optional[Iterable[str | Path]] = None,
+) -> OmokHTTPServer:
+    """Create a configured OmokHTTPServer instance."""
+    return OmokHTTPServer(
+        (host, port),
+        repo_root=repo_root,
+        quiet=quiet,
+        remote_only=remote_only,
+        allowed_executables=allowed_executables,
+        trusted_executables=trusted_executables,
+    )
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Omok Web Analysis UI & Local/Remote Match Server."
+    )
+    parser.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="Bind host (default: 127.0.0.1)",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=8000,
+        help="Bind port (default: 8000)",
+    )
+    parser.add_argument(
+        "--remote-only",
+        action="store_true",
+        help="Disable local bot subprocess execution (recommended for public/tunnel hosting)",
+    )
+    parser.add_argument(
+        "--allow-exe",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="Explicitly allow an additional local bot executable path (repeatable)",
+    )
+    parser.add_argument(
+        "--quiet",
+        action="store_true",
+        help="Suppress per-request HTTP access logs",
+    )
+    return parser
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    parser = build_arg_parser()
+    ns = parser.parse_args(argv)
+
+    server = create_server(
+        host=ns.host,
+        port=ns.port,
+        quiet=ns.quiet,
+        remote_only=ns.remote_only,
+        allowed_executables=ns.allow_exe,
+    )
+    actual_host, actual_port = server.server_address[:2]
+    display_host = "localhost" if actual_host in ("0.0.0.0", "") else actual_host
+    mode_note = " [remote-only]" if ns.remote_only else ""
+    print(f"Omok Analysis & Match Server{mode_note} running at http://{display_host}:{actual_port}/", flush=True)
+    print(f"Remote Bridge download: http://{display_host}:{actual_port}/bridge.py", flush=True)
+    try:
+        server.serve_forever(poll_interval=0.25)
+    except KeyboardInterrupt:
+        print("\nShutting down server and cleaning up active bot processes...", flush=True)
+    finally:
+        server.shutdown_rooms()
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
