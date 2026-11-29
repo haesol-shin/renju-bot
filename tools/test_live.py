@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -138,6 +140,184 @@ class BridgeFormTests(unittest.TestCase):
             "str",
         ):
             self.assertIsNone(bridge.validate_form(bad)[0])
+
+
+_FAST_MOCK_BOT = """\
+import sys
+row = int(sys.argv[1])
+board = [[0]*15 for _ in range(15)]
+role = sys.stdin.readline().strip()
+def pick():
+    for c in range(15):
+        if board[row][c] == 0:
+            board[row][c] = 1
+            return row, c
+    for r in range(15):
+        for c in range(15):
+            if board[r][c] == 0:
+                board[r][c] = 1
+                return r, c
+    return 0, 0
+if role == "0":
+    r, c = pick()
+    print(f"COMP, {r}, {c}", flush=True)
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    parts = [p.strip() for p in line.replace(":", ",").split(",")]
+    if len(parts) >= 3 and parts[0].upper() == "PLAYER":
+        board[int(parts[1])][int(parts[2])] = 2
+        r, c = pick()
+        print(f"COMP, {r}, {c}", flush=True)
+"""
+
+
+class RemoteMultiRoundTests(unittest.TestCase):
+    def _serve(self):
+        srv = create_server(host="127.0.0.1", port=0, quiet=True, remote_only=True)
+        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+        self.addCleanup(lambda: (srv.shutdown(), srv.server_close()))
+        return f"http://127.0.0.1:{srv.server_address[1]}"
+
+    def _wait_status(self, base: str, code: str, want: str, timeout: float = 20.0) -> dict:
+        deadline = time.monotonic() + timeout
+        last = {}
+        while time.monotonic() < deadline:
+            _, body = _req(f"{base}/api/rooms/{code}")
+            last = json.loads(body)
+            if last.get("status") == want:
+                return last
+            time.sleep(0.05)
+        self.fail(f"Room {code} did not reach {want!r} within {timeout}s (last={last.get('status')})")
+
+    def test_multi_round_persistent_bridges_and_archive(self) -> None:
+        base = self._serve()
+        with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False, encoding="utf-8") as f:
+            f.write(_FAST_MOCK_BOT)
+            mock_bot = f.name
+        self.addCleanup(lambda: Path(mock_bot).unlink(missing_ok=True))
+
+        st, body = _req(
+            f"{base}/api/rooms",
+            {"mode": "remote_bot_vs_bot", "games": 1, "opening_mode": "none", "time_limit_ms": 5000, "delay_ms": 0},
+        )
+        self.assertEqual(st, 201)
+        code = json.loads(body)["code"]
+
+        bridge_script = str(_TOOLS_DIR / "bridge.py")
+        procs = []
+        for slot, row, name in (("A", 4, "PersistA"), ("B", 11, "PersistB")):
+            p = subprocess.Popen(
+                [
+                    sys.executable, bridge_script,
+                    "--server", base, "--room", code,
+                    "--bot", sys.executable, "--args", f'"{mock_bot}" {row}',
+                    "--name", name, "--slot", slot, "--no-opening-flag", "--quiet",
+                ],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            procs.append(p)
+        try:
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline:
+                _, body = _req(f"{base}/api/rooms/{code}")
+                snap = json.loads(body)
+                if snap["slots"]["A"]["connected"] and snap["slots"]["B"]["connected"]:
+                    break
+                time.sleep(0.05)
+            else:
+                self.fail("Persistent bridges did not connect")
+
+            # Round 1
+            st, _ = _req(f"{base}/api/rooms/{code}/start", {})
+            self.assertEqual(st, 200)
+            snap1 = self._wait_status(base, code, "finished")
+            self.assertEqual(len(snap1["games"]), 1)
+            self.assertEqual(snap1["rounds"], [])
+
+            # Both bridges must still be alive and connected after Round 1
+            for p in procs:
+                self.assertIsNone(p.poll(), "Bridge exited prematurely after Round 1")
+            self.assertTrue(snap1["slots"]["A"]["connected"])
+            self.assertTrue(snap1["slots"]["B"]["connected"])
+
+            # Invalid options on restart must fail 400 without mutating config
+            st, _ = _req(f"{base}/api/rooms/{code}/start", {"games": 999})
+            self.assertEqual(st, 400)
+            _, body = _req(f"{base}/api/rooms/{code}")
+            self.assertEqual(json.loads(body)["config"]["games"], 1)
+
+            # Round 2 with updated options
+            st, _ = _req(
+                f"{base}/api/rooms/{code}/start",
+                {"games": 2, "swap_colors": True, "opening_mode": "suite", "time_limit_ms": 4000, "delay_ms": 0},
+            )
+            self.assertEqual(st, 200)
+            snap2 = self._wait_status(base, code, "finished")
+            self.assertEqual(len(snap2["games"]), 2)
+            self.assertEqual(snap2["config"]["games"], 2)
+            self.assertEqual(snap2["config"]["opening_mode"], "suite")
+            self.assertEqual(snap2["config"]["time_limit_ms"], 4000)
+
+            # Round 1 must be archived and retrievable
+            self.assertEqual(len(snap2["rounds"]), 1)
+            self.assertEqual(snap2["rounds"][0]["round"], 1)
+            self.assertEqual(snap2["rounds"][0]["games"], 1)
+            st, rbody = _req(f"{base}/api/rooms/{code}/rounds/1")
+            self.assertEqual(st, 200)
+            r1 = json.loads(rbody)
+            self.assertEqual(r1["config"]["opening_mode"], "none")
+            self.assertEqual(len(r1["games"]), 1)
+            self.assertEqual(_req(f"{base}/api/rooms/{code}/rounds/99")[0], 404)
+        finally:
+            for p in procs:
+                if p.poll() is None:
+                    p.terminate()
+                    try:
+                        p.wait(timeout=3.0)
+                    except subprocess.TimeoutExpired:
+                        p.kill()
+                        p.wait(timeout=2.0)
+                if p.stdout:
+                    p.stdout.close()
+                if p.stderr:
+                    p.stderr.close()
+
+    def test_stop_keeps_slots_connected_and_leave_releases_slot(self) -> None:
+        base = self._serve()
+        st, body = _req(f"{base}/api/rooms", {"mode": "remote_bot_vs_bot", "games": 2, "time_limit_ms": 5000})
+        self.assertEqual(st, 201)
+        code = json.loads(body)["code"]
+
+        st, ba = _req(f"{base}/api/rooms/{code}/join", {"name": "BotA", "slot": "A"})
+        self.assertEqual(st, 200)
+        st, bb = _req(f"{base}/api/rooms/{code}/join", {"name": "BotB", "slot": "B"})
+        self.assertEqual(st, 200)
+        tok_b = json.loads(bb)["token"]
+
+        st, _ = _req(f"{base}/api/rooms/{code}/start", {})
+        self.assertEqual(st, 200)
+        st, stopped = _req(f"{base}/api/rooms/{code}/stop", {})
+        self.assertEqual(st, 200)
+        sdata = json.loads(stopped)
+        self.assertEqual(sdata["status"], "stopped")
+        self.assertTrue(sdata["slots"]["A"]["connected"])
+        self.assertTrue(sdata["slots"]["B"]["connected"])
+
+        # Can immediately start another round with updated options without re-joining
+        st, _ = _req(f"{base}/api/rooms/{code}/start", {"games": 1, "time_limit_ms": 3000})
+        self.assertEqual(st, 200)
+        st, _ = _req(f"{base}/api/rooms/{code}/stop", {})
+        self.assertEqual(st, 200)
+
+        # Leaving releases slot B so another bot can take it
+        st, _ = _req(f"{base}/api/rooms/{code}/leave", {"token": tok_b})
+        self.assertEqual(st, 200)
+        _, snap_b = _req(f"{base}/api/rooms/{code}")
+        self.assertFalse(json.loads(snap_b)["slots"]["B"]["connected"])
+        st, _ = _req(f"{base}/api/rooms/{code}/join", {"name": "BotB2", "slot": "B"})
+        self.assertEqual(st, 200)
 
 
 if __name__ == "__main__":

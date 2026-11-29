@@ -263,6 +263,16 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, info)
             return
 
+        round_route = re.fullmatch(r"/api/rooms/([A-Za-z0-9]{4,6})/rounds/(\d{1,3})", path)
+        if round_route:
+            room = self.omok_server.room_manager.get_room(round_route.group(1).upper())
+            detail = room.round_detail(int(round_route.group(2))) if room is not None else None
+            if detail is None:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Round not found."})
+                return
+            self._send_json(HTTPStatus.OK, detail)
+            return
+
         room_route = self._parse_room_path(path)
         if room_route is not None:
             code, action = room_route
@@ -382,7 +392,12 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
                 return
 
             if action == "start":
-                status, payload = room.start()
+                status, payload = room.start(body or None)
+                self._send_json(status, payload)
+                return
+
+            if action == "leave":
+                status, payload = room.leave_remote(str(body.get("token") or ""))
                 self._send_json(status, payload)
                 return
 

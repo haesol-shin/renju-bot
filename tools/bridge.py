@@ -373,6 +373,7 @@ class RemoteBridge:
         use_opening_flag: bool = True,
         poll_timeout_s: float = 25.0,
         quiet: bool = False,
+        exit_after_match: bool = False,
     ) -> None:
         self.client = HttpJsonClient(server_url)
         self.room_code = room_code.strip().upper()
@@ -386,6 +387,7 @@ class RemoteBridge:
 
         self.slot: str = ""
         self.token: str = ""
+        self.exit_after_match = exit_after_match
         self._stop_event = threading.Event()
         self._proc: Optional[LocalBotProcess] = None
         self._role_code: str = "0"
@@ -669,8 +671,11 @@ class RemoteBridge:
                     after_seq = max(after_seq, ev_seq)
                 elif ev_type == "match_over":
                     self._close_bot()
-                    self.log("Match finished. Exiting cleanly.")
-                    return 0
+                    if self.exit_after_match:
+                        self.log("Match finished. Exiting cleanly.")
+                        return 0
+                    self.log("Round finished. Staying connected for the next round (Ctrl+C to leave).")
+                    after_seq = max(after_seq, ev_seq)
                 else:
                     after_seq = max(after_seq, ev_seq)
 
@@ -683,6 +688,21 @@ class RemoteBridge:
             return 0
         finally:
             self._close_bot()
+            self._leave_room()
+
+    def _leave_room(self) -> None:
+        """Best-effort: release our slot so the room can be re-joined immediately."""
+        if not getattr(self, "token", None):
+            return
+        try:
+            self.client.request_json(
+                "POST",
+                f"/api/rooms/{urllib.parse.quote(self.room_code)}/leave",
+                payload={"token": self.token},
+                timeout=3.0,
+            )
+        except Exception:  # noqa: BLE001 - shutting down anyway
+            pass
 
 
 CONFIG_PATH = Path(__file__).with_name("bridge_config.json")
@@ -925,6 +945,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Client HTTP timeout for long-polling requests in seconds (default: 25.0)",
     )
     parser.add_argument(
+        "--exit-after-match",
+        action="store_true",
+        help="Exit when the match ends instead of staying connected for the next round (for scripts)",
+    )
+    parser.add_argument(
         "--ui",
         action="store_true",
         help="Open a local web form (127.0.0.1) to enter server/room/bot/name instead of CLI flags",
@@ -965,6 +990,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         use_opening_flag=ns.opening_flag,
         poll_timeout_s=ns.poll_timeout,
         quiet=ns.quiet,
+        exit_after_match=ns.exit_after_match,
     )
 
     def _handle_sig(_signum: int, _frame: Any) -> None:

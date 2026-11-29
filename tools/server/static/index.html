@@ -672,6 +672,8 @@
       </div>
 
       <button id="btnStartRemote" class="btn btn-primary" style="width:100%;" disabled>원격 대전 시작</button>
+      <div class="muted" style="font-size: 11px; margin-top: 4px;">시작 시 위 설정(판 수·시간·오프닝)이 적용됩니다. 중단/종료 후에도 봇은 연결된 채로 설정을 바꿔 새 라운드를 시작할 수 있습니다.</div>
+      <div id="roundsList" class="muted" style="font-size: 12px; margin-top: 8px;"></div>
     </div>
   </section>
 
@@ -989,7 +991,13 @@
     try {
       state.selectedGameIndex = null;
       state.viewPly = null;
-      state.room = await api('POST', `/api/rooms/${state.roomCode}/start`);
+      state.room = await api('POST', `/api/rooms/${state.roomCode}/start`, {
+        games: Math.max(1, Math.min(100, parseInt($('gamesInput').value || '2', 10))),
+        swap_colors: $('swapColors').checked,
+        opening_mode: $('openingMode').value,
+        time_limit_ms: parseInt($('timeLimitMs').value, 10),
+        delay_ms: parseInt($('delayMs').value, 10),
+      });
       showToast('원격 대전을 시작했습니다!');
       renderAll();
     } catch (err) {
@@ -1749,6 +1757,15 @@
       $('slotBBadge').className = 'badge ' + (sB.connected ? 'badge-green' : 'badge-neutral');
 
       $('btnStartRemote').disabled = !(sA.connected && sB.connected && r.status !== 'running');
+      $('btnStartRemote').textContent = (r.rounds && r.rounds.length) || r.games.length ? '새 라운드 시작 (설정 적용)' : '원격 대전 시작';
+      const rl = $('roundsList');
+      rl.textContent = '';
+      (r.rounds || []).forEach(rd => {
+        const a = rd.summary.bot_a, b = rd.summary.bot_b;
+        const line = document.createElement('div');
+        line.textContent = `라운드 ${rd.round}: ${a.name} ${a.wins}승 / ${b.name} ${b.wins}승 / 무 ${a.draws} (${rd.games}판, ${rd.config.time_limit_ms}ms)`;
+        rl.appendChild(line);
+      });
     }
   }
 

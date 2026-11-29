@@ -417,6 +417,7 @@ class MatchServerIntegrationTests(unittest.TestCase):
                 "--slot",
                 "A",
                 "--quiet",
+                "--exit-after-match",
             ],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -439,6 +440,7 @@ class MatchServerIntegrationTests(unittest.TestCase):
                 "--slot",
                 "B",
                 "--quiet",
+                "--exit-after-match",
             ],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -586,7 +588,7 @@ class MatchServerIntegrationTests(unittest.TestCase):
                 sys.executable, bridge_script,
                 "--server", self.base_url, "--room", code,
                 "--bot", sys.executable, "--args", f'"{self.mock_bot_path}" --row 2 --debug',
-                "--name", "SuiteA", "--slot", "A", "--quiet",
+                "--name", "SuiteA", "--slot", "A", "--quiet", "--exit-after-match",
             ],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
@@ -595,7 +597,7 @@ class MatchServerIntegrationTests(unittest.TestCase):
                 sys.executable, bridge_script,
                 "--server", self.base_url, "--room", code,
                 "--bot", sys.executable, "--args", f'"{self.mock_bot_path}" --row 12 --debug',
-                "--name", "SuiteB", "--slot", "B", "--quiet",
+                "--name", "SuiteB", "--slot", "B", "--quiet", "--exit-after-match",
             ],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )

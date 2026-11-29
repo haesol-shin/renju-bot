@@ -68,6 +68,8 @@ _METRICS_INT_FIELDS: tuple[str, ...] = ("turn", "depth", "nodes", "candidates")
 _METRICS_FLOAT_FIELDS: tuple[str, ...] = ("time_ms", "nps", "score", "tt_hit_rate")
 _METRICS_BOOL_FIELDS: tuple[str, ...] = ("vcf",)
 _MAX_PV_LEN = 16
+SLOT_LEASE_S = 45.0  # a remote slot with no poll/move for this long is considered gone
+MAX_ROUNDS = 20
 _MAX_TOP_MOVES_LEN = 10
 
 
@@ -497,6 +499,8 @@ class MatchRoom:
         # Remote long-polling state
         self._slot_events: dict[str, list[dict[str, Any]]] = {"A": [], "B": []}
         self._slot_next_seq: dict[str, int] = {"A": 0, "B": 0}
+        self.rounds: list[dict[str, Any]] = []
+        self._round_config: Optional[dict[str, Any]] = None
         self._pending_turn_id: Optional[str] = None
         self._pending_turn_slot: Optional[str] = None
         self._pending_turn_result: Optional[dict[str, Any]] = None
@@ -679,16 +683,110 @@ class MatchRoom:
         self._bump_seq()
         return rec
 
-    def _compute_summary(self) -> dict[str, Any]:
+    def _compute_summary(self, names: Optional[tuple[str, str]] = None) -> dict[str, Any]:
         report = aggregate_match(
-            bot_a_name=self.slots["A"].name,
-            bot_b_name=self.slots["B"].name,
+            bot_a_name=names[0] if names else self.slots["A"].name,
+            bot_b_name=names[1] if names else self.slots["B"].name,
             games=list(self.games),
             warn_ms=self.warn_ms,
             time_limit_ms=self.time_limit_ms,
             opening_mode=self.opening_mode,
         )
         return _report_to_dict(report)
+
+    def _slot_alive(self, slot: str) -> bool:
+        info = self.slots[slot]
+        return bool(info.connected and (time.time() - info.last_seen) < SLOT_LEASE_S)
+
+    def _slot_dict(self, slot: str, color: Optional[str]) -> dict[str, Any]:
+        d = self.slots[slot].to_dict(color)
+        if self.mode == "remote_bot_vs_bot":
+            d["connected"] = self._slot_alive(slot)
+        return d
+
+    def leave_remote(self, token: str) -> tuple[int, dict[str, Any]]:
+        """Release the slot owned by `token` (called by the bridge on clean exit)."""
+        if self.mode != "remote_bot_vs_bot":
+            return 400, {"error": "Room is not in remote_bot_vs_bot mode."}
+        with self._cond:
+            for s_key in ("A", "B"):
+                info = self.slots[s_key]
+                if token and info.connected and info.token == token:
+                    info.connected = False
+                    info.token = ""
+                    self._bump_seq()
+                    self._cond.notify_all()
+                    return 200, {"ok": True}
+        return 401, {"error": "Invalid token."}
+
+    def _config_dict(self) -> dict[str, Any]:
+        return {
+            "games": self.total_games,
+            "swap_colors": self.swap_colors,
+            "opening_mode": self.opening_mode,
+            "time_limit_ms": self.time_limit_ms,
+            "warn_ms": self.warn_ms,
+            "delay_ms": self.delay_ms,
+        }
+
+    def _apply_options(self, options: dict[str, Any]) -> Optional[str]:
+        """Validate and apply new match options. Returns an error message or None.
+
+        All values are validated before any is applied (no partial updates).
+        """
+        updates: dict[str, Any] = {}
+        try:
+            if "games" in options:
+                updates["total_games"] = parse_strict_int(options["games"], "games", min_value=1, max_value=100)
+            if "time_limit_ms" in options:
+                updates["time_limit_ms"] = parse_strict_int(
+                    options["time_limit_ms"], "time_limit_ms", min_value=0, max_value=600000
+                )
+            if "warn_ms" in options:
+                updates["warn_ms"] = parse_strict_int(options["warn_ms"], "warn_ms", min_value=0, max_value=600000)
+            if "delay_ms" in options:
+                updates["delay_ms"] = parse_strict_int(options["delay_ms"], "delay_ms", min_value=0, max_value=2000)
+        except ValueError as exc:
+            return str(exc)
+        if "swap_colors" in options:
+            if not isinstance(options["swap_colors"], bool):
+                return "swap_colors must be a boolean."
+            updates["swap_colors"] = options["swap_colors"]
+        if "opening_mode" in options:
+            if options["opening_mode"] not in ("none", "suite"):
+                return "opening_mode must be 'none' or 'suite'."
+            updates["opening_mode"] = options["opening_mode"]
+        for key, val in updates.items():
+            setattr(self, key, val)
+        return None
+
+    def _games_side_names(self) -> tuple[str, str]:
+        """Bot A/B names as they were during the recorded games (slots may have been re-joined)."""
+        g = self.games[0]
+        if g.black_side == "A":
+            return g.black_name, g.white_name
+        return g.white_name, g.black_name
+
+    def _archive_round(self) -> None:
+        """Move finished/stopped games into `rounds` before a restart (caller holds the lock)."""
+        if not self.games:
+            return
+        self.rounds.append(
+            {
+                "round": (self.rounds[-1]["round"] + 1) if self.rounds else 1,
+                "config": self._round_config or self._config_dict(),
+                "summary": self._compute_summary(self._games_side_names()),
+                "games": [g.to_dict() for g in self.games],
+            }
+        )
+        del self.rounds[:-MAX_ROUNDS]
+
+    def round_detail(self, number: int) -> Optional[dict[str, Any]]:
+        with self._lock:
+            for rd in self.rounds:
+                if rd["round"] == number:
+                    return dict(rd)
+        return None
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
@@ -705,18 +803,14 @@ class MatchRoom:
                 "error": self.error_message,
                 "bot_thinking": self.bot_thinking,
                 "seq": self.seq,
-                "config": {
-                    "games": self.total_games,
-                    "swap_colors": self.swap_colors,
-                    "opening_mode": self.opening_mode,
-                    "time_limit_ms": self.time_limit_ms,
-                    "warn_ms": self.warn_ms,
-                    "delay_ms": self.delay_ms,
-                    "human_color": self.human_color,
-                },
+                "config": {**self._config_dict(), "human_color": self.human_color},
+                "rounds": [
+                    {"round": rd["round"], "config": rd["config"], "summary": rd["summary"], "games": len(rd["games"])}
+                    for rd in self.rounds
+                ],
                 "slots": {
-                    "A": self.slots["A"].to_dict(color_a),
-                    "B": self.slots["B"].to_dict(color_b),
+                    "A": self._slot_dict("A", color_a),
+                    "B": self._slot_dict("B", color_b),
                 },
                 "current_game_index": self.current_game.game_index if self.current_game else len(self.games),
                 "total_games": self.total_games,
@@ -728,12 +822,17 @@ class MatchRoom:
     # ------------------------------------------------------------------
     # Start / Stop Controls
     # ------------------------------------------------------------------
-    def start(self) -> tuple[int, dict[str, Any]]:
+    def start(self, options: Optional[dict[str, Any]] = None) -> tuple[int, dict[str, Any]]:
         proc_to_close: Optional[BotProcess] = None
         need_bot_move = False
         with self._lock:
             if self.status == "running":
                 return 200, self.snapshot()
+
+            if options and self.mode != "human_vs_bot":
+                err = self._apply_options(options)
+                if err is not None:
+                    return 400, {"error": err}
 
             if self.mode == "human_vs_bot":
                 bot_cfg = self.slots["B"].bot_config
@@ -762,6 +861,8 @@ class MatchRoom:
                     return 400, {"error": "Both Bot A and Bot B executables must be configured."}
                 self._stop_event.clear()
                 self.error_message = ""
+                self._archive_round()
+                self._round_config = self._config_dict()
                 self.games.clear()
                 self.current_game = None
                 self.status = "running"
@@ -775,10 +876,14 @@ class MatchRoom:
                 return 200, self.snapshot()
 
             elif self.mode == "remote_bot_vs_bot":
-                if not (self.slots["A"].connected and self.slots["B"].connected):
-                    return 400, {"error": "Both Slot A and Slot B remote bots must connect before starting."}
+                if not (self._slot_alive("A") and self._slot_alive("B")):
+                    return 400, {"error": "Both Slot A and Slot B remote bots must be connected before starting."}
                 self._stop_event.clear()
                 self.error_message = ""
+                self._archive_round()
+                self._round_config = self._config_dict()
+                for s_key in ("A", "B"):
+                    self._slot_events[s_key].clear()  # drop stale events; seq keeps increasing
                 self.games.clear()
                 self.current_game = None
                 self._processed_turns.clear()
@@ -822,10 +927,10 @@ class MatchRoom:
                 self._human_bot_proc = None
 
             if self.mode == "remote_bot_vs_bot":
+                # Keep bots connected so the next round can start without reconnecting.
                 for slot in ("A", "B"):
                     if self.slots[slot].connected:
                         self._push_remote_event(slot, {"type": "match_over", "reason": "stopped"})
-                        self.slots[slot].connected = False
 
             self._bump_seq()
             self._cond.notify_all()
@@ -1348,13 +1453,13 @@ class MatchRoom:
                 pref = preferred_slot.upper()
                 if pref not in ("A", "B"):
                     return 400, {"error": "Invalid slot. Must be 'A' or 'B'."}
-                if not self.slots[pref].connected:
+                if not self._slot_alive(pref):
                     target = pref
                 else:
                     return 409, {"error": f"Slot {pref} is already occupied."}
             else:
                 for candidate in ("A", "B"):
-                    if not self.slots[candidate].connected:
+                    if not self._slot_alive(candidate):
                         target = candidate
                         break
 
@@ -1406,8 +1511,8 @@ class MatchRoom:
                             slot_info.last_seen = time.time()
                         return 200, dict(ev)
 
-                if self.status in ("finished", "stopped", "error") or not slot_info.connected:
-                    return 200, {"type": "match_over", "seq": self._slot_next_seq[slot]}
+                if not slot_info.connected:
+                    return 410, {"error": "Slot was released by the server."}
 
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
@@ -1521,7 +1626,6 @@ class MatchRoom:
                 for slot in ("A", "B"):
                     if self.slots[slot].connected:
                         self._push_remote_event(slot, {"type": "match_over"})
-                        self.slots[slot].connected = False
                 self._bump_seq()
                 self._cond.notify_all()
 
