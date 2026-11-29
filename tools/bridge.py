@@ -721,6 +721,16 @@ async function poll() {
 </script></body></html>"""
 
 
+def discover_repo_bot() -> str:
+    """Best-effort: find a built omok_bot next to this repo (only when run from the repo)."""
+    root = Path(__file__).resolve().parent.parent
+    for rel in ("build/release/omok_bot.exe", "build/Release/omok_bot.exe", "build/debug/omok_bot.exe", "omok_bot.exe"):
+        cand = root / rel
+        if cand.is_file():
+            return str(cand)
+    return ""
+
+
 def load_saved_config() -> dict[str, str]:
     try:
         raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
@@ -763,6 +773,10 @@ def run_ui(defaults: dict[str, str], port: int = 0, open_browser: bool = True) -
     token = secrets.token_urlsafe(16)
     state: dict[str, Any] = {"bridge": None, "thread": None, "exit_code": None}
     form_defaults = {**{k: "" for k in _FORM_FIELDS}, **load_saved_config(), **{k: v for k, v in defaults.items() if v}}
+    if not form_defaults["bot"]:
+        form_defaults["bot"] = discover_repo_bot()
+    if not form_defaults["name"] and form_defaults["bot"]:
+        form_defaults["name"] = Path(form_defaults["bot"]).stem
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_args: Any) -> None:
