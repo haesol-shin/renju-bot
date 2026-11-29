@@ -291,12 +291,85 @@
   .board-wrap {
     display: flex;
     justify-content: center;
-    align-items: center;
+    align-items: stretch;
+    gap: 10px;
     position: relative;
+  }
+  .eval-bar {
+    width: 28px;
+    flex-shrink: 0;
+    border-radius: 6px;
+    overflow: hidden;
+    background: #eef2f7;
+    border: 1px solid var(--border);
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+    user-select: none;
+  }
+  .eval-bar-black {
+    width: 100%;
+    height: 50%;
+    background: linear-gradient(180deg, #11161f, #222a38);
+    transition: height 0.25s ease;
+  }
+  .eval-bar-mid {
+    position: absolute;
+    left: 0; right: 0; top: 50%;
+    height: 1px;
+    background: rgba(79, 140, 255, 0.55);
+    pointer-events: none;
+  }
+  .eval-bar-label {
+    position: absolute;
+    left: 0; right: 0;
+    text-align: center;
+    font-family: var(--mono);
+    font-size: 9px;
+    font-weight: 800;
+    line-height: 1.1;
+    padding: 3px 1px;
+    pointer-events: none;
+  }
+  .eval-bar-label.top { top: 2px; color: #e2e8f0; }
+  .eval-bar-label.bottom { bottom: 2px; color: #0f172a; }
+  details.adv-details {
+    margin-top: 6px;
+    border-top: 1px dashed var(--border);
+    padding-top: 6px;
+  }
+  details.adv-details > summary {
+    cursor: pointer;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--muted);
+    user-select: none;
+    list-style: none;
+  }
+  details.adv-details > summary::before {
+    content: "▸ ";
+  }
+  details.adv-details[open] > summary::before {
+    content: "▾ ";
+  }
+  details.adv-details > summary:hover { color: var(--text); }
+  .adv-body { margin-top: 8px; }
+  .invite-banner {
+    padding: 9px 12px;
+    border-radius: 8px;
+    margin-bottom: 10px;
+    background: linear-gradient(135deg, rgba(79,140,255,0.16), rgba(34,197,94,0.12));
+    border: 1px solid rgba(79,140,255,0.5);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
   }
   canvas#boardCanvas {
     width: 100%;
-    max-width: 560px;
+    max-width: 530px;
     aspect-ratio: 1 / 1;
     border-radius: 8px;
     box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
@@ -502,25 +575,30 @@
         </label>
         <div class="sub-box">
           <h4>상대 로컬 봇</h4>
-          <label class="field">
-            <span class="lbl">실행 파일</span>
-            <select id="hBotSelect"></select>
-          </label>
-          <label class="field">
-            <span class="lbl">직접 경로 (선택 시 우선)</span>
-            <input id="hBotPath" type="text" placeholder="예: build/release/omok_bot.exe" />
-          </label>
           <div class="row-2">
+            <label class="field">
+              <span class="lbl">실행 파일</span>
+              <select id="hBotSelect"></select>
+            </label>
             <label class="field">
               <span class="lbl">전략</span>
               <select id="hBotStrat"></select>
             </label>
-            <label class="field">
-              <span class="lbl">추가 인자</span>
-              <input id="hBotArgs" type="text" placeholder="--tt-mb 32" />
-            </label>
           </div>
-          <label class="chk"><input id="hBotDebug" type="checkbox" checked /> X-Ray 텔레메트리 (--debug)</label>
+          <details class="adv-details">
+            <summary>고급 설정 (직접 경로 · 인자 · X-Ray)</summary>
+            <div class="adv-body">
+              <label class="field">
+                <span class="lbl">직접 경로 (선택 시 우선)</span>
+                <input id="hBotPath" type="text" placeholder="예: build/release/omok_bot.exe" />
+              </label>
+              <label class="field">
+                <span class="lbl">추가 인자</span>
+                <input id="hBotArgs" type="text" placeholder="--tt-mb 32" />
+              </label>
+              <label class="chk"><input id="hBotDebug" type="checkbox" checked /> X-Ray 텔레메트리 (--debug)</label>
+            </div>
+          </details>
         </div>
       </div>
 
@@ -542,17 +620,22 @@
             <span class="lbl">실행 파일</span>
             <select id="aSelect"></select>
           </label>
-          <div class="row-2">
-            <label class="field">
-              <span class="lbl">직접 경로</span>
-              <input id="aPath" type="text" placeholder="직접 입력 시 우선" />
-            </label>
-            <label class="field">
-              <span class="lbl">추가 인자</span>
-              <input id="aArgs" type="text" placeholder="" />
-            </label>
-          </div>
-          <label class="chk"><input id="aDebug" type="checkbox" checked /> --debug</label>
+          <details class="adv-details">
+            <summary>고급 설정</summary>
+            <div class="adv-body">
+              <div class="row-2">
+                <label class="field">
+                  <span class="lbl">직접 경로</span>
+                  <input id="aPath" type="text" placeholder="직접 입력 시 우선" />
+                </label>
+                <label class="field">
+                  <span class="lbl">추가 인자</span>
+                  <input id="aArgs" type="text" placeholder="" />
+                </label>
+              </div>
+              <label class="chk"><input id="aDebug" type="checkbox" checked /> --debug</label>
+            </div>
+          </details>
         </div>
 
         <div class="sub-box">
@@ -571,17 +654,22 @@
             <span class="lbl">실행 파일</span>
             <select id="bSelect"></select>
           </label>
-          <div class="row-2">
-            <label class="field">
-              <span class="lbl">직접 경로</span>
-              <input id="bPath" type="text" placeholder="직접 입력 시 우선" />
-            </label>
-            <label class="field">
-              <span class="lbl">추가 인자</span>
-              <input id="bArgs" type="text" placeholder="" />
-            </label>
-          </div>
-          <label class="chk"><input id="bDebug" type="checkbox" checked /> --debug</label>
+          <details class="adv-details">
+            <summary>고급 설정</summary>
+            <div class="adv-body">
+              <div class="row-2">
+                <label class="field">
+                  <span class="lbl">직접 경로</span>
+                  <input id="bPath" type="text" placeholder="직접 입력 시 우선" />
+                </label>
+                <label class="field">
+                  <span class="lbl">추가 인자</span>
+                  <input id="bArgs" type="text" placeholder="" />
+                </label>
+              </div>
+              <label class="chk"><input id="bDebug" type="checkbox" checked /> --debug</label>
+            </div>
+          </details>
         </div>
       </div>
 
@@ -692,12 +780,29 @@
         </div>
       </div>
 
+      <div id="inviteGuideBanner" class="invite-banner hidden">
+        <div>
+          <div style="font-weight:700; font-size:12px;">원격 대전에 초대되었습니다 (<span id="inviteBannerCode" class="mono">----</span>)</div>
+          <div class="muted" style="font-size:11px;">런처(.bat)를 받은 뒤 내 봇(.exe)을 드래그하면 이 화면에서 바로 연결·관전이 시작됩니다.</div>
+        </div>
+        <div class="row-flex">
+          <a id="inviteBannerBat" class="btn btn-primary btn-sm" href="#">런처(.bat) 받기</a>
+          <button id="btnDismissInvite" class="btn btn-sm" type="button">닫기</button>
+        </div>
+      </div>
+
       <div id="resultBanner" class="result-banner hidden">
         <span id="resultBannerText"></span>
         <span id="resultBannerReason" class="badge badge-neutral"></span>
       </div>
 
       <div class="board-wrap">
+        <div id="evalBar" class="eval-bar" title="형세 바 (위: 흑 유리 / 아래: 백 유리)">
+          <div id="evalBarBlack" class="eval-bar-black"></div>
+          <div class="eval-bar-mid"></div>
+          <span id="evalBarTopLbl" class="eval-bar-label top"></span>
+          <span id="evalBarBotLbl" class="eval-bar-label bottom">0</span>
+        </div>
         <canvas id="boardCanvas" width="600" height="600"></canvas>
       </div>
 
@@ -756,8 +861,11 @@
 
     <div class="card">
       <div class="card-title">
-        <span>형세 그래프 (클릭하여 이동)</span>
-        <span id="blunderBadge" class="badge badge-neutral">Blunder 0</span>
+        <span>형세 그래프 (클릭 이동 · 마우스 오버 수치)</span>
+        <div class="row-flex">
+          <span id="evalScoreBadge" class="badge badge-neutral">점수 -</span>
+          <span id="blunderBadge" class="badge badge-neutral">Blunder 0</span>
+        </div>
       </div>
       <canvas id="evalCanvas" width="440" height="150"></canvas>
       <div class="muted" style="font-size: 10px; margin-top: 4px; display:flex; justify-content:space-between;">
@@ -1465,6 +1573,64 @@
     return Math.tanh(score / 800.0);
   }
 
+  function formatEvalText(blackScore) {
+    if (blackScore === null || blackScore === undefined) return { short: '-', full: '점수 -', blackPct: 50 };
+    const norm = normScore(blackScore);
+    const blackPct = Math.round(Math.max(4, Math.min(96, 50 + norm * 46)));
+    const absVal = Math.abs(blackScore);
+    if (absVal >= 50000) {
+      const side = blackScore > 0 ? '흑' : '백';
+      return { short: '필승', full: `${side} 필승 (${blackPct}%)`, blackPct };
+    }
+    if (absVal < 15) {
+      return { short: '0', full: `균형 0 (50%)`, blackPct: 50 };
+    }
+    const side = blackScore > 0 ? '흑' : '백';
+    const pct = blackScore > 0 ? blackPct : (100 - blackPct);
+    const mag = absVal >= 1000 ? `${(absVal / 1000).toFixed(1)}k` : `${Math.round(absVal)}`;
+    return { short: `+${mag}`, full: `${side} +${Math.round(absVal)} (${pct}%)`, blackPct };
+  }
+
+  function updateEvalBar(blackScore, turnHint) {
+    const info = formatEvalText(blackScore);
+    const fill = $('evalBarBlack');
+    const topLbl = $('evalBarTopLbl');
+    const botLbl = $('evalBarBotLbl');
+    const badge = $('evalScoreBadge');
+    fill.style.height = `${info.blackPct}%`;
+    if (blackScore === null || blackScore === undefined) {
+      topLbl.textContent = '';
+      botLbl.textContent = '-';
+      badge.textContent = '점수 -';
+      badge.className = 'badge badge-neutral';
+      return;
+    }
+    if (blackScore >= 0) {
+      topLbl.textContent = info.short;
+      botLbl.textContent = '';
+      badge.className = 'badge badge-blue';
+    } else {
+      topLbl.textContent = '';
+      botLbl.textContent = info.short;
+      badge.className = 'badge badge-neutral';
+    }
+    badge.textContent = turnHint ? `#${turnHint} · ${info.full}` : info.full;
+  }
+
+  function getScoreAtPly(game, ply) {
+    if (!game || !game.moves || !game.moves.length || ply <= 0) return null;
+    for (let i = Math.min(ply, game.moves.length) - 1; i >= 0; i--) {
+      const m = game.moves[i];
+      if (m.metrics && typeof m.metrics.score === 'number') {
+        return {
+          blackScore: m.color === 'BLACK' ? m.metrics.score : -m.metrics.score,
+          turn: m.turn,
+        };
+      }
+    }
+    return null;
+  }
+
   function drawEvalGraph() {
     const w = evalCanvas.width;
     const h = evalCanvas.height;
@@ -1486,6 +1652,7 @@
     const game = getActiveGameObj();
     if (!game || !game.moves || !game.moves.length) {
       lastEvalPoints = [];
+      updateEvalBar(null, null);
       ectx.fillStyle = '#64748b';
       ectx.font = '12px sans-serif';
       ectx.textAlign = 'center';
@@ -1511,6 +1678,7 @@
     lastEvalPoints = pts;
 
     if (!pts.length) {
+      updateEvalBar(null, null);
       ectx.fillStyle = '#64748b';
       ectx.font = '12px sans-serif';
       ectx.textAlign = 'center';
@@ -1530,6 +1698,8 @@
 
     // Active ply cursor
     const activePly = getDisplayedPly(game);
+    const curEval = getScoreAtPly(game, activePly);
+    updateEvalBar(curEval ? curEval.blackScore : null, curEval ? curEval.turn : null);
     if (activePly > 0) {
       const cx = padL + (total === 1 ? plotW / 2 : ((activePly - 1) / (total - 1)) * plotW);
       ectx.strokeStyle = 'rgba(255, 255, 255, 0.5)';
@@ -1559,6 +1729,25 @@
       }
     }
   }
+
+  evalCanvas.addEventListener('mousemove', (ev) => {
+    if (!lastEvalPoints.length) return;
+    const rect = evalCanvas.getBoundingClientRect();
+    const x = (ev.clientX - rect.left) * (evalCanvas.width / rect.width);
+    let best = lastEvalPoints[0];
+    let bestDist = Math.abs(best.x - x);
+    for (const p of lastEvalPoints) {
+      const d = Math.abs(p.x - x);
+      if (d < bestDist) { best = p; bestDist = d; }
+    }
+    updateEvalBar(best.blackScore, best.turn);
+  });
+
+  evalCanvas.addEventListener('mouseleave', () => {
+    const game = getActiveGameObj();
+    const curEval = game ? getScoreAtPly(game, getDisplayedPly(game)) : null;
+    updateEvalBar(curEval ? curEval.blackScore : null, curEval ? curEval.turn : null);
+  });
 
   evalCanvas.addEventListener('click', (ev) => {
     const game = getActiveGameObj();
@@ -1766,6 +1955,15 @@
         line.textContent = `라운드 ${rd.round}: ${a.name} ${a.wins}승 / ${b.name} ${b.wins}승 / 무 ${a.draws} (${rd.games}판, ${rd.config.time_limit_ms}ms)`;
         rl.appendChild(line);
       });
+
+      const showInvite = Boolean(state.joinedViaInvite && !state.inviteDismissed && r.status !== 'running' && !(sA.connected && sB.connected));
+      $('inviteGuideBanner').classList.toggle('hidden', !showInvite);
+      if (showInvite) {
+        $('inviteBannerCode').textContent = r.code;
+        $('inviteBannerBat').href = `/launch/${r.code}.bat`;
+      }
+    } else {
+      $('inviteGuideBanner').classList.add('hidden');
     }
   }
 
@@ -2008,9 +2206,15 @@
   setMode('human_vs_bot');
   renderAll();
 
+  $('btnDismissInvite').addEventListener('click', () => {
+    state.inviteDismissed = true;
+    $('inviteGuideBanner').classList.add('hidden');
+  });
+
   // /join/<CODE> invite links: auto-fill the room code and enter the room.
   const joinMatch = window.location.pathname.match(/^\/join\/([A-Za-z0-9]{1,6})\/?$/);
   if (joinMatch) {
+    state.joinedViaInvite = true;
     $('joinCodeInput').value = joinMatch[1].toUpperCase();
     $('btnLoadRoom').click();
   }
