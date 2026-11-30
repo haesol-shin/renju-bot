@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -18,6 +19,11 @@ try:
         REASON_INVALID_MOVE,
         REASON_TIMEOUT,
         BotConfig,
+        SprtConfig,
+        build_match_schedule,
+        compute_pentanomial_from_counts,
+        compute_sprt_llr,
+        evaluate_sprt,
         format_markdown_summary,
         format_text_summary,
         parse_bot_move,
@@ -27,6 +33,7 @@ try:
     from tools.renju_referee import (
         BOARD_SIZE,
         OPENING_SUITE_10,
+        OPENING_SUITE_26,
         ForbiddenType,
         MoveOutcome,
         RenjuBoard,
@@ -43,6 +50,11 @@ except ImportError:
         REASON_INVALID_MOVE,
         REASON_TIMEOUT,
         BotConfig,
+        SprtConfig,
+        build_match_schedule,
+        compute_pentanomial_from_counts,
+        compute_sprt_llr,
+        evaluate_sprt,
         format_markdown_summary,
         format_text_summary,
         parse_bot_move,
@@ -52,6 +64,7 @@ except ImportError:
     from renju_referee import (  # type: ignore[no-redef]
         BOARD_SIZE,
         OPENING_SUITE_10,
+        OPENING_SUITE_26,
         ForbiddenType,
         MoveOutcome,
         RenjuBoard,
@@ -284,6 +297,44 @@ class TestRenjuReferee(unittest.TestCase):
             b.apply_opening(op.moves)
             self.assertEqual(len(b.moves), 3)
             self.assertEqual(b.next_stone, Stone.WHITE)
+
+    def test_opening_suite_26_all_canonical_rif_openings(self) -> None:
+        self.assertEqual(len(OPENING_SUITE_26), 26)
+        seen_moves: set[tuple[tuple[int, int], ...]] = set()
+        seen_names: set[str] = set()
+        direct_move3: set[tuple[int, int]] = set()
+        indirect_move3: set[tuple[int, int]] = set()
+
+        for op in OPENING_SUITE_26:
+            self.assertEqual(len(op.moves), 3)
+            self.assertEqual(op.moves[0], (7, 7))
+            self.assertEqual(len(set(op.moves)), 3)
+            for r, c in op.moves:
+                self.assertTrue(0 <= r < BOARD_SIZE and 0 <= c < BOARD_SIZE)
+            self.assertNotIn(op.moves, seen_moves)
+            self.assertNotIn(op.name, seen_names)
+            seen_moves.add(op.moves)
+            seen_names.add(op.name)
+
+            if op.moves[1] == (6, 7):
+                direct_move3.add(op.moves[2])
+            elif op.moves[1] == (6, 6):
+                indirect_move3.add(op.moves[2])
+            else:
+                self.fail(f"Unexpected Move 2 in {op.name}: {op.moves[1]}")
+
+            b = RenjuBoard()
+            b.apply_opening(op.moves)
+            self.assertEqual(len(b.moves), 3)
+            self.assertEqual(b.next_stone, Stone.WHITE)
+
+        self.assertEqual(len(direct_move3), 13)
+        self.assertEqual(len(indirect_move3), 13)
+        # Verify canonical symmetry representatives (no mirror duplicates)
+        for r, c in direct_move3:
+            self.assertTrue(5 <= r <= 9 and 7 <= c <= 9)
+        for r, c in indirect_move3:
+            self.assertTrue(5 <= r <= c <= 9)
 
 
 # ---------------------------------------------------------------------------
@@ -622,6 +673,133 @@ class TestArena(unittest.TestCase):
             self.assertIn("Avg NPS", proc.stdout)
             lines = out_jsonl.read_text(encoding="utf-8").strip().splitlines()
             self.assertEqual(len(lines), 2)
+
+    def test_pentanomial_elo_ci_and_sprt_helpers(self) -> None:
+        # 30 pairs: LL=2, LD=1, WL/DD=10, WD=2, WW=15 -> mean = 21.75 / 30 = 0.725
+        penta = compute_pentanomial_from_counts(ll=2, ld=1, wl_dd=10, wd=2, ww=15)
+        self.assertIsNotNone(penta)
+        assert penta is not None
+        self.assertEqual(penta.pairs, 30)
+        self.assertEqual(penta.counts, (2, 1, 10, 2, 15))
+        self.assertAlmostEqual(penta.mean, 0.725, places=6)
+        self.assertGreater(penta.variance, 0.0)
+        self.assertGreater(penta.se, 0.0)
+        self.assertGreater(penta.elo, 150.0)
+        self.assertLess(penta.elo_low_95, penta.elo)
+        self.assertGreater(penta.elo_high_95, penta.elo)
+        self.assertGreater(penta.los, 0.99)
+
+        # Degenerate 100% wins should not raise and should report +inf Elo & LOS=1.0
+        perfect = compute_pentanomial_from_counts(ll=0, ld=0, wl_dd=0, wd=0, ww=4)
+        self.assertIsNotNone(perfect)
+        assert perfect is not None
+        self.assertTrue(math.isinf(perfect.elo) and perfect.elo > 0)
+        self.assertEqual(perfect.los, 1.0)
+
+        # SPRT boundary decisions (H1 accepted, H0 accepted, inconclusive)
+        cfg = SprtConfig(elo0=0.0, elo1=35.0, alpha=0.05, beta=0.10)
+        strong_win = compute_pentanomial_from_counts(ll=0, ld=0, wl_dd=20, wd=0, ww=20)
+        assert strong_win is not None
+        res_h1 = evaluate_sprt(strong_win, cfg)
+        self.assertGreaterEqual(res_h1.llr, cfg.upper_bound)
+        self.assertEqual(res_h1.decision, "H1 accepted")
+
+        strong_loss = compute_pentanomial_from_counts(ll=20, ld=0, wl_dd=20, wd=0, ww=0)
+        assert strong_loss is not None
+        res_h0 = evaluate_sprt(strong_loss, cfg)
+        self.assertLessEqual(res_h0.llr, cfg.lower_bound)
+        self.assertEqual(res_h0.decision, "H0 accepted")
+
+        tiny = compute_pentanomial_from_counts(ll=0, ld=0, wl_dd=2, wd=0, ww=0)
+        assert tiny is not None
+        res_inc = evaluate_sprt(tiny, cfg)
+        self.assertEqual(res_inc.decision, "inconclusive")
+        self.assertAlmostEqual(
+            compute_sprt_llr(0, 0, 2, 0, 0, elo0=0.0, elo1=35.0),
+            res_inc.llr,
+            places=9,
+        )
+
+    def test_rif26_schedule_default_and_parallel_workers(self) -> None:
+        # Default rif26 schedule without explicit --games has 52 games (26 swapped pairs)
+        sched = build_match_schedule(num_games=None, swap=True, opening_mode="rif26")
+        self.assertEqual(len(sched), 52)
+        for pair_idx in range(26):
+            a_blk_0, op_0 = sched[2 * pair_idx]
+            a_blk_1, op_1 = sched[2 * pair_idx + 1]
+            self.assertTrue(a_blk_0)
+            self.assertFalse(a_blk_1)
+            self.assertEqual(op_0, OPENING_SUITE_26[pair_idx])
+            self.assertEqual(op_1, OPENING_SUITE_26[pair_idx])
+
+        # Run 4 games (2 pairs) with opening_mode="rif26" and workers=2
+        bot_a = _mock_bot("BotA", "--row", "0")
+        bot_b = _mock_bot("BotB", "--row", "14")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_path = Path(tmpdir) / "rif26_parallel.jsonl"
+            report = run_match(
+                bot_a=bot_a,
+                bot_b=bot_b,
+                num_games=4,
+                swap=True,
+                opening_mode="rif26",
+                time_limit_ms=3000,
+                out_jsonl=str(out_path),
+                quiet=True,
+                workers=2,
+            )
+            self.assertEqual(len(report.games), 4)
+            self.assertEqual([g.game_index for g in report.games], [1, 2, 3, 4])
+            self.assertEqual(report.games[0].opening_name, OPENING_SUITE_26[0].name)
+            self.assertEqual(report.games[1].opening_name, OPENING_SUITE_26[0].name)
+            self.assertEqual(report.games[2].opening_name, OPENING_SUITE_26[1].name)
+            self.assertEqual(report.games[3].opening_name, OPENING_SUITE_26[1].name)
+
+            self.assertIsNotNone(report.pentanomial)
+            assert report.pentanomial is not None
+            self.assertEqual(report.pentanomial.pairs, 2)
+            self.assertEqual(report.pentanomial.wl_dd, 2)
+
+            text_out = format_text_summary(report)
+            md_out = format_markdown_summary(report)
+            self.assertIn("Pentanomial", text_out)
+            self.assertIn("LOS:", text_out)
+            self.assertIn("**Pentanomial**", md_out)
+            self.assertIn("**LOS**", md_out)
+
+            lines = out_path.read_text(encoding="utf-8").strip().splitlines()
+            self.assertEqual(len(lines), 4)
+            self.assertEqual([json.loads(ln)["game_index"] for ln in lines], [1, 2, 3, 4])
+
+    def test_sprt_early_stopping_with_parallel_workers(self) -> None:
+        # Bot A always plays legally; Bot B always returns out-of-bounds -> A wins every pair (WW).
+        # Use tight SPRT bounds (alpha=0.25, beta=0.25, elo1=200) so it stops well before max_games=40.
+        winner_bot = _mock_bot("WinnerA", "--row", "0")
+        loser_bot = _mock_bot("LoserB", "--mode", "oob")
+        cfg = SprtConfig(elo0=0.0, elo1=200.0, alpha=0.25, beta=0.25)
+
+        report = run_match(
+            bot_a=winner_bot,
+            bot_b=loser_bot,
+            swap=True,
+            opening_mode="rif26",
+            time_limit_ms=3000,
+            quiet=True,
+            workers=2,
+            sprt=cfg,
+            max_games=40,
+        )
+        self.assertIsNotNone(report.sprt)
+        assert report.sprt is not None
+        self.assertEqual(report.sprt.decision, "H1 accepted")
+        self.assertLess(len(report.games), 40)
+        self.assertEqual(len(report.games) % 2, 0)
+        text_out = format_text_summary(report)
+        md_out = format_markdown_summary(report)
+        self.assertIn("SPRT", text_out)
+        self.assertIn("H1 accepted", text_out)
+        self.assertIn("**SPRT**", md_out)
+        self.assertIn("**H1 accepted**", md_out)
 
 
 if __name__ == "__main__":

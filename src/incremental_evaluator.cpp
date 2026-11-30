@@ -54,16 +54,6 @@ constexpr std::array<LineDesc, IncrementalPatternEvaluator::kLineCount> buildLin
 
 inline constexpr auto kLines = buildLineTable();
 
-void subtractCounts(PatternCounts& total, const PatternCounts& delta) noexcept {
-    total.five -= delta.five;
-    total.openFour -= delta.openFour;
-    total.closedFour -= delta.closedFour;
-    total.openThree -= delta.openThree;
-    total.closedThree -= delta.closedThree;
-    total.openTwo -= delta.openTwo;
-    total.closedTwo -= delta.closedTwo;
-}
-
 void addCounts(PatternCounts& total, const PatternCounts& delta) noexcept {
     total.five += delta.five;
     total.openFour += delta.openFour;
@@ -89,8 +79,23 @@ void IncrementalPatternEvaluator::updateLine(const Board& board, int lineId) noe
     const std::size_t idx = static_cast<std::size_t>(lineId);
     const LineDesc& desc = kLines[idx];
 
-    subtractCounts(totalBlack_, lineBlack_[idx]);
-    subtractCounts(totalWhite_, lineWhite_[idx]);
+    const PackedCounts& oldB = lineBlack_[idx];
+    totalBlack_.five -= static_cast<int>(oldB.five);
+    totalBlack_.openFour -= static_cast<int>(oldB.openFour);
+    totalBlack_.closedFour -= static_cast<int>(oldB.closedFour);
+    totalBlack_.openThree -= static_cast<int>(oldB.openThree);
+    totalBlack_.closedThree -= static_cast<int>(oldB.closedThree);
+    totalBlack_.openTwo -= static_cast<int>(oldB.openTwo);
+    totalBlack_.closedTwo -= static_cast<int>(oldB.closedTwo);
+
+    const PackedCounts& oldW = lineWhite_[idx];
+    totalWhite_.five -= static_cast<int>(oldW.five);
+    totalWhite_.openFour -= static_cast<int>(oldW.openFour);
+    totalWhite_.closedFour -= static_cast<int>(oldW.closedFour);
+    totalWhite_.openThree -= static_cast<int>(oldW.openThree);
+    totalWhite_.closedThree -= static_cast<int>(oldW.closedThree);
+    totalWhite_.openTwo -= static_cast<int>(oldW.openTwo);
+    totalWhite_.closedTwo -= static_cast<int>(oldW.closedTwo);
 
     std::uint64_t raw = 0ULL;
     if (lineId < 15) {
@@ -130,8 +135,26 @@ void IncrementalPatternEvaluator::updateLine(const Board& board, int lineId) noe
                                    newWhite);
     }
 
-    lineBlack_[idx] = newBlack;
-    lineWhite_[idx] = newWhite;
+    lineBlack_[idx] = PackedCounts{
+        static_cast<std::uint8_t>(newBlack.five),
+        static_cast<std::uint8_t>(newBlack.openFour),
+        static_cast<std::uint8_t>(newBlack.closedFour),
+        static_cast<std::uint8_t>(newBlack.openThree),
+        static_cast<std::uint8_t>(newBlack.closedThree),
+        static_cast<std::uint8_t>(newBlack.openTwo),
+        static_cast<std::uint8_t>(newBlack.closedTwo),
+        0U,
+    };
+    lineWhite_[idx] = PackedCounts{
+        static_cast<std::uint8_t>(newWhite.five),
+        static_cast<std::uint8_t>(newWhite.openFour),
+        static_cast<std::uint8_t>(newWhite.closedFour),
+        static_cast<std::uint8_t>(newWhite.openThree),
+        static_cast<std::uint8_t>(newWhite.closedThree),
+        static_cast<std::uint8_t>(newWhite.openTwo),
+        static_cast<std::uint8_t>(newWhite.closedTwo),
+        0U,
+    };
     addCounts(totalBlack_, newBlack);
     addCounts(totalWhite_, newWhite);
 }
@@ -161,8 +184,9 @@ void IncrementalPatternEvaluator::updateLinesThrough(const Board& board, Move m)
 }
 
 void IncrementalPatternEvaluator::reset(const Board& board) {
-    lineBlack_.fill(PatternCounts{});
-    lineWhite_.fill(PatternCounts{});
+    undoTop_ = 0;
+    lineBlack_.fill(PackedCounts{});
+    lineWhite_.fill(PackedCounts{});
     totalBlack_ = PatternCounts{};
     totalWhite_ = PatternCounts{};
     blackCenter_ = 0;
@@ -189,6 +213,39 @@ void IncrementalPatternEvaluator::onMakeMove(const Board& board, Move m, Stone s
     } else if (s == Stone::White) {
         whiteCenter_ += bonus;
     }
+
+    if (undoTop_ < kMaxUndoDepth) {
+        EvalUndo& u = undoStack_[static_cast<std::size_t>(undoTop_++)];
+        u.prevTotalBlack = totalBlack_;
+        u.prevTotalWhite = totalWhite_;
+        u.lineCount = 0;
+
+        if (m.isValid()) {
+            auto saveAndUpdate = [&](int lineId) noexcept {
+                const std::size_t idx = static_cast<std::size_t>(lineId);
+                const std::size_t slot = static_cast<std::size_t>(u.lineCount++);
+                u.lineIds[slot] = static_cast<std::uint8_t>(lineId);
+                u.oldBlack[slot] = lineBlack_[idx];
+                u.oldWhite[slot] = lineWhite_[idx];
+                updateLine(board, lineId);
+            };
+
+            saveAndUpdate(m.r);
+            saveAndUpdate(15 + m.c);
+
+            const int diff = m.c - m.r;
+            if (diff >= -10 && diff <= 10) {
+                saveAndUpdate(30 + (diff + 10));
+            }
+
+            const int sum = m.r + m.c;
+            if (sum >= 4 && sum <= 24) {
+                saveAndUpdate(51 + (sum - 4));
+            }
+        }
+        return;
+    }
+
     updateLinesThrough(board, m);
 }
 
@@ -199,6 +256,19 @@ void IncrementalPatternEvaluator::onUnmakeMove(const Board& board, Move m, Stone
     } else if (s == Stone::White) {
         whiteCenter_ -= bonus;
     }
+
+    if (undoTop_ > 0) {
+        const EvalUndo& u = undoStack_[static_cast<std::size_t>(--undoTop_)];
+        for (std::uint8_t i = 0; i < u.lineCount; ++i) {
+            const std::size_t idx = static_cast<std::size_t>(u.lineIds[static_cast<std::size_t>(i)]);
+            lineBlack_[idx] = u.oldBlack[static_cast<std::size_t>(i)];
+            lineWhite_[idx] = u.oldWhite[static_cast<std::size_t>(i)];
+        }
+        totalBlack_ = u.prevTotalBlack;
+        totalWhite_ = u.prevTotalWhite;
+        return;
+    }
+
     updateLinesThrough(board, m);
 }
 
@@ -207,9 +277,13 @@ int IncrementalPatternEvaluator::evaluateCurrent(Stone perspective) const {
         return 0;
     }
     if (perspective == Stone::Black) {
-        return PatternEvaluator::scoreSide(totalBlack_, totalWhite_, blackCenter_, whiteCenter_);
+        return PatternEvaluator::scoreSideForColor(totalBlack_, totalWhite_, blackCenter_,
+                                                   whiteCenter_, Stone::Black,
+                                                   config_.forbiddenStone);
     }
-    return PatternEvaluator::scoreSide(totalWhite_, totalBlack_, whiteCenter_, blackCenter_);
+    return PatternEvaluator::scoreSideForColor(totalWhite_, totalBlack_, whiteCenter_,
+                                               blackCenter_, Stone::White,
+                                               config_.forbiddenStone);
 }
 
 }  // namespace omok

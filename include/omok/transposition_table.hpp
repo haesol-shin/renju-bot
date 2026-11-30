@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -38,6 +39,12 @@ struct alignas(16) TTEntry {
 
 static_assert(sizeof(TTEntry) == 16, "TTEntry must be exactly 16 bytes");
 
+struct alignas(64) TTBucket {
+    std::array<TTEntry, 4> entries{};
+};
+
+static_assert(sizeof(TTBucket) == 64, "TTBucket must be exactly 64 bytes");
+
 class TranspositionTable {
 public:
     static constexpr std::size_t kDefaultSizeMb = 32U;
@@ -45,7 +52,7 @@ public:
     static constexpr int kMateScore = 1000000;
     static constexpr int kMateThreshold = 900000;
 
-    // Allocates power-of-two table sized <= sizeMb MB and pre-touches every page once.
+    // Allocates power-of-two bucket table sized <= sizeMb MB and pre-touches every page once.
     explicit TranspositionTable(std::size_t sizeMb = kDefaultSizeMb);
 
     void newGeneration() noexcept;
@@ -63,15 +70,15 @@ public:
     static int scoreToTT(int score, int ply) noexcept;
     static int scoreFromTT(int score, int ply) noexcept;
 
-    std::size_t entryCount() const noexcept { return table_.size(); }
-    std::size_t bytesAllocated() const noexcept { return table_.size() * sizeof(TTEntry); }
+    std::size_t entryCount() const noexcept { return table_.size() * 4U; }
+    std::size_t bytesAllocated() const noexcept { return table_.size() * sizeof(TTBucket); }
     std::uint8_t generation() const noexcept { return generation_; }
     std::uint64_t probes() const noexcept { return probes_; }
     std::uint64_t hits() const noexcept { return hits_; }
     double hitRate() const noexcept;
 
 private:
-    std::vector<TTEntry> table_;
+    std::vector<TTBucket> table_;
     std::size_t mask_ = 0;
     std::uint8_t generation_ = 0;
     std::uint64_t probes_ = 0;

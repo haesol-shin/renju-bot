@@ -23,6 +23,7 @@ add_library(omok_core STATIC
     src/incremental_evaluator.cpp
     src/transposition_table.cpp
     src/move_generator.cpp
+    src/time_manager.cpp
     src/greedy_strategy.cpp
     src/alphabeta_strategy.cpp
     src/id_tt_strategy.cpp
@@ -40,6 +41,12 @@ apply_project_warnings(omok_core)
 add_executable(omok_bot src/main.cpp)
 target_link_libraries(omok_bot PRIVATE omok_core)
 apply_project_warnings(omok_bot)
+
+include(CheckIPOSupported)
+check_ipo_supported(RESULT ipo_supported OUTPUT ipo_error)
+if(ipo_supported)
+    set_property(TARGET omok_core omok_bot PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+endif()
 
 # Unit tests
 enable_testing()

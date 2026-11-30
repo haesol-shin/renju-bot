@@ -25,6 +25,9 @@ public:
                          PatternCounts& counts) noexcept;
     static int scoreSide(const PatternCounts& own, const PatternCounts& opp, int ownCenterBonus,
                          int oppCenterBonus) noexcept;
+    static int scoreSideForColor(const PatternCounts& own, const PatternCounts& opp,
+                                 int ownCenterBonus, int oppCenterBonus, Stone ownStone,
+                                 Stone forbiddenStone) noexcept;
     static int centerBonus(int r, int c) noexcept;
 
     const RuleConfig& ruleConfig() const noexcept { return config_; }

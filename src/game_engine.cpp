@@ -229,6 +229,7 @@ int GameEngine::run(const BotConfig& config) {
             ctx.softTimeMs = config.softTimeMs;
             ctx.softDeadline = turnStart + std::chrono::milliseconds(config.softTimeMs);
             ctx.deadline = turnStart + std::chrono::milliseconds(config.hardTimeMs);
+            ctx.maxNodes = config.maxNodes;
             ctx.turnNumber = board_.moveCount() + 1;
 
             SearchResult searchResult = strategy_->chooseMove(board_, botStone, ctx);

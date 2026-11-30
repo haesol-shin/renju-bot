@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -23,46 +24,6 @@ void appendUniqueLegal(const Board& board, const RenjuRuleChecker& renju, Stone 
     }
     if (std::find(out.begin(), out.end(), m) == out.end()) {
         out.push_back(m);
-    }
-}
-
-void buildStoneMask(const Board& board, Stone target, int radius,
-                    std::array<std::uint8_t, kBoardCells>& mask, int& minR, int& maxR, int& minC,
-                    int& maxC) noexcept {
-    mask.fill(0U);
-    minR = kBoardSize;
-    maxR = -1;
-    minC = kBoardSize;
-    maxC = -1;
-
-    for (const MoveRecord& rec : board.history()) {
-        if (rec.stone != target) {
-            continue;
-        }
-        const int r0 = std::max(0, rec.move.r - radius);
-        const int r1 = std::min(kBoardSize - 1, rec.move.r + radius);
-        const int c0 = std::max(0, rec.move.c - radius);
-        const int c1 = std::min(kBoardSize - 1, rec.move.c + radius);
-
-        if (r0 < minR) {
-            minR = r0;
-        }
-        if (r1 > maxR) {
-            maxR = r1;
-        }
-        if (c0 < minC) {
-            minC = c0;
-        }
-        if (c1 > maxC) {
-            maxC = c1;
-        }
-
-        for (int r = r0; r <= r1; ++r) {
-            const int base = r * kBoardSize;
-            for (int c = c0; c <= c1; ++c) {
-                mask[static_cast<std::size_t>(base + c)] = 1U;
-            }
-        }
     }
 }
 
@@ -307,26 +268,13 @@ bool VcfSearcher::hasImmediateWin(const Board& board, Stone side, Move& outWinMo
         return false;
     }
 
-    std::array<std::uint8_t, kBoardCells> mask{};
-    int minR = 0;
-    int maxR = -1;
-    int minC = 0;
-    int maxC = -1;
-    buildStoneMask(board, side, 1, mask, minR, maxR, minC, maxC);
-    if (maxR < minR) {
-        return false;
-    }
-
-    for (int r = minR; r <= maxR; ++r) {
-        const int base = r * kBoardSize;
-        for (int c = minC; c <= maxC; ++c) {
-            if (mask[static_cast<std::size_t>(base + c)] == 0U) {
-                continue;
-            }
+    for (int r = 0; r < kBoardSize; ++r) {
+        unsigned int mask =
+            static_cast<unsigned int>(board.emptyRowMask(r) & board.adjRowMask(side, r));
+        while (mask != 0U) {
+            const int c = std::countr_zero(mask);
+            mask &= (mask - 1U);
             const Move m{r, c};
-            if (!board.isEmpty(m)) {
-                continue;
-            }
             if (winChecker_.wouldWin(board, m, side)) {
                 outWinMove = m;
                 return true;
@@ -338,30 +286,17 @@ bool VcfSearcher::hasImmediateWin(const Board& board, Stone side, Move& outWinMo
 
 int VcfSearcher::generateFourCandidates(
     const Board& board, Stone attacker, Move lastAttackerMove,
-    std::array<VcfCandidate, kBoardCells>& outCands) const noexcept {
-    std::array<std::uint8_t, kBoardCells> mask{};
-    int minR = 0;
-    int maxR = -1;
-    int minC = 0;
-    int maxC = -1;
-    buildStoneMask(board, attacker, 2, mask, minR, maxR, minC, maxC);
-    if (maxR < minR) {
-        return 0;
-    }
-
+    std::array<VcfCandidate, kMaxFourCands>& outCands) const noexcept {
     const bool forbidOverline = (attacker == renjuChecker_.ruleConfig().forbiddenStone);
     int count = 0;
 
-    for (int r = minR; r <= maxR; ++r) {
-        const int base = r * kBoardSize;
-        for (int c = minC; c <= maxC; ++c) {
-            if (mask[static_cast<std::size_t>(base + c)] == 0U) {
-                continue;
-            }
+    for (int r = 0; r < kBoardSize; ++r) {
+        unsigned int mask =
+            static_cast<unsigned int>(board.emptyRowMask(r) & board.dist2RowMask(r));
+        while (mask != 0U) {
+            const int c = std::countr_zero(mask);
+            mask &= (mask - 1U);
             const Move m{r, c};
-            if (!board.isEmpty(m)) {
-                continue;
-            }
 
             const MoveThreatInfo info = analyzeMoveThreats(board, m, attacker, forbidOverline);
             if (!info.isImmediateWin && info.threatCount == 0) {
@@ -384,6 +319,9 @@ int VcfSearcher::generateFourCandidates(
                 priority += (7 - centerDist) * 10;
             }
 
+            if (count >= static_cast<int>(kMaxFourCands)) {
+                return count;
+            }
             outCands[static_cast<std::size_t>(count++)] = VcfCandidate{m, info, priority};
         }
     }
@@ -397,7 +335,7 @@ std::vector<Move> VcfSearcher::collectFourCreatingMoves(const Board& board, Ston
         return moves;
     }
 
-    std::array<VcfCandidate, kBoardCells> cands{};
+    std::array<VcfCandidate, kMaxFourCands> cands{};
     const int count = generateFourCandidates(board, side, kInvalidMove, cands);
     moves.reserve(static_cast<std::size_t>(count));
 
@@ -411,8 +349,9 @@ std::vector<Move> VcfSearcher::collectFourCreatingMoves(const Board& board, Ston
 }
 
 bool VcfSearcher::searchRecursive(Board& board, Stone attacker, int ply, int maxPlies,
-                                  Move lastAttackerMove, std::vector<Move>& outPv,
-                                  std::array<Move, 2>& outFinalThreats, int& outFinalThreatCount) {
+                                  Move lastAttackerMove, std::array<Move, kMaxVcfPlies>& outPv,
+                                  int& outPvLen, std::array<Move, 2>& outFinalThreats,
+                                  int& outFinalThreatCount) {
     ++nodes_;
     if (ply + 1 > maxDepthReached_) {
         maxDepthReached_ = ply + 1;
@@ -422,7 +361,7 @@ bool VcfSearcher::searchRecursive(Board& board, Stone attacker, int ply, int max
     }
 
     const int remaining = maxPlies - ply;
-    if (remaining <= 0 || board.isFull()) {
+    if (remaining <= 0 || ply >= kMaxVcfPlies || board.isFull()) {
         return false;
     }
 
@@ -431,7 +370,7 @@ bool VcfSearcher::searchRecursive(Board& board, Stone attacker, int ply, int max
         return false;
     }
 
-    std::array<VcfCandidate, kBoardCells> cands{};
+    auto& cands = candBuf_[static_cast<std::size_t>(ply)];
     const int candCount = generateFourCandidates(board, attacker, lastAttackerMove, cands);
     if (candCount == 0) {
         storeFailCache(hashKey, remaining);
@@ -456,8 +395,8 @@ bool VcfSearcher::searchRecursive(Board& board, Stone attacker, int ply, int max
 
         // 1. Immediate 5-in-a-row win (exact-5 priority beats forbidden rules).
         if (cand.info.isImmediateWin) {
-            outPv.clear();
-            outPv.push_back(cand.move);
+            outPv[static_cast<std::size_t>(ply)] = cand.move;
+            outPvLen = ply + 1;
             outFinalThreats = {kInvalidMove, kInvalidMove};
             outFinalThreatCount = 0;
             return true;
@@ -470,8 +409,8 @@ bool VcfSearcher::searchRecursive(Board& board, Stone attacker, int ply, int max
 
         // 3. Legal open four or White double four -> unstoppable win!
         if (cand.info.threatCount >= 2) {
-            outPv.clear();
-            outPv.push_back(cand.move);
+            outPv[static_cast<std::size_t>(ply)] = cand.move;
+            outPvLen = ply + 1;
             outFinalThreats = cand.info.threats;
             outFinalThreatCount = 2;
             return true;
@@ -492,15 +431,15 @@ bool VcfSearcher::searchRecursive(Board& board, Stone attacker, int ply, int max
         // guarantees Black cannot win on `def` AND cannot legally block it.
         if (defenderIsForbiddenColor && renjuChecker_.isForbidden(board, def, defender)) {
             board.unmakeMove();
-            outPv.clear();
-            outPv.push_back(cand.move);
+            outPv[static_cast<std::size_t>(ply)] = cand.move;
+            outPvLen = ply + 1;
             outFinalThreats = {def, kInvalidMove};
             outFinalThreatCount = 1;
             return true;
         }
 
         // If no further attacker ply remains after defender's forced block, this branch cannot win.
-        if (ply + 2 >= maxPlies) {
+        if (ply + 2 >= maxPlies || ply + 2 >= kMaxVcfPlies) {
             board.unmakeMove();
             continue;
         }
@@ -519,16 +458,12 @@ bool VcfSearcher::searchRecursive(Board& board, Stone attacker, int ply, int max
             continue;
         }
 
-        std::vector<Move> subPv;
-        if (searchRecursive(board, attacker, ply + 2, maxPlies, cand.move, subPv, outFinalThreats,
-                            outFinalThreatCount)) {
+        if (searchRecursive(board, attacker, ply + 2, maxPlies, cand.move, outPv, outPvLen,
+                            outFinalThreats, outFinalThreatCount)) {
             board.unmakeMove();
             board.unmakeMove();
-            outPv.clear();
-            outPv.reserve(subPv.size() + 2U);
-            outPv.push_back(cand.move);
-            outPv.push_back(def);
-            outPv.insert(outPv.end(), subPv.begin(), subPv.end());
+            outPv[static_cast<std::size_t>(ply)] = cand.move;
+            outPv[static_cast<std::size_t>(ply + 1)] = def;
             return true;
         }
 
@@ -604,15 +539,16 @@ VcfResult VcfSearcher::findWinningVcfInPlace(Board& board, Stone attacker,
         }
         prevStage = stage;
 
-        std::vector<Move> pv;
+        std::array<Move, kMaxVcfPlies> pvBuf{};
+        int pvLen = 0;
         std::array<Move, 2> finalThreats = {kInvalidMove, kInvalidMove};
         int finalThreatCount = 0;
 
-        if (searchRecursive(board, attacker, 0, stage, kInvalidMove, pv, finalThreats,
+        if (searchRecursive(board, attacker, 0, stage, kInvalidMove, pvBuf, pvLen, finalThreats,
                             finalThreatCount)) {
             res.found = true;
-            res.firstMove = pv.empty() ? kInvalidMove : pv.front();
-            res.pv = std::move(pv);
+            res.firstMove = (pvLen > 0) ? pvBuf[0] : kInvalidMove;
+            res.pv.assign(pvBuf.begin(), pvBuf.begin() + pvLen);
             res.finalThreats = finalThreats;
             res.finalThreatCount = finalThreatCount;
             res.nodes = nodes_;
@@ -666,6 +602,57 @@ OpponentVcfAnalysis VcfSearcher::analyzeOpponentVcf(const Board& board, Stone de
     }
 
     // 3. Defender's own legal counter-four moves (can preempt opponent's VCF with tempo).
+    const std::vector<Move> counterFours = collectFourCreatingMoves(board, defender);
+    for (const Move m : counterFours) {
+        appendUniqueLegal(board, renjuChecker_, defender, m, analysis.urgentDefenseMoves);
+    }
+
+    return analysis;
+}
+
+OpponentVcfAnalysis VcfSearcher::analyzeOpponentVct(Board& board, Stone defender,
+                                                    const std::vector<Move>& oppCandidates,
+                                                    const VcfLimits& limits) {
+    OpponentVcfAnalysis analysis{};
+    if (defender == Stone::Empty || board.isFull() || board.moveCount() < 5) {
+        return analysis;
+    }
+
+    const Stone attacker = opposite(defender);
+    VcfResult vct = findWinningVctInPlace(board, attacker, oppCandidates, limits);
+    analysis.nodes = vct.nodes;
+    analysis.timedOut = vct.timedOut;
+
+    if (!vct.found) {
+        return analysis;
+    }
+
+    analysis.opponentHasVcf = true;
+    analysis.opponentPv = vct.pv;
+
+    // 1. All squares in opponent's VCT PV (open-3 move, sample defense, follow-up VCF squares).
+    for (const Move m : vct.pv) {
+        appendUniqueLegal(board, renjuChecker_, defender, m, analysis.urgentDefenseMoves);
+    }
+
+    // 2. All legal empty cells within +/-2 of vct.firstMove on the 4 axes through vct.firstMove.
+    if (vct.firstMove.isValid()) {
+        for (const auto& [dr, dc] : kDirections) {
+            for (int off = -2; off <= 2; ++off) {
+                if (off == 0) {
+                    continue;
+                }
+                const int nr = vct.firstMove.r + off * dr;
+                const int nc = vct.firstMove.c + off * dc;
+                if (Board::isInBounds(nr, nc) && board.isEmpty(nr, nc)) {
+                    appendUniqueLegal(board, renjuChecker_, defender, Move{nr, nc},
+                                      analysis.urgentDefenseMoves);
+                }
+            }
+        }
+    }
+
+    // 3. Defender's own legal counter-four moves (can preempt opponent's VCT with tempo).
     const std::vector<Move> counterFours = collectFourCreatingMoves(board, defender);
     for (const Move m : counterFours) {
         appendUniqueLegal(board, renjuChecker_, defender, m, analysis.urgentDefenseMoves);
@@ -793,6 +780,11 @@ VcfResult VcfSearcher::findWinningVctInPlace(Board& board, Stone attacker,
                 allDefensesRefuted = false;
                 break;
             }
+            if (limits.maxNodes > 0ULL && totalNodes >= limits.maxNodes) {
+                res.nodeLimitHit = true;
+                allDefensesRefuted = false;
+                break;
+            }
             const MoveThreatInfo cfInfo = analyzeMoveThreats(board, cf, opp, oppForbidOverline);
             if (cfInfo.isImmediateWin || cfInfo.threatCount >= 2) {
                 allDefensesRefuted = false;
@@ -823,7 +815,10 @@ VcfResult VcfSearcher::findWinningVctInPlace(Board& board, Stone attacker,
                     VcfLimits sub{};
                     sub.maxPlies = std::min(limits.maxPlies, 10);
                     sub.deadline = limits.deadline;
-                    sub.maxNodes = 2500ULL;
+                    sub.maxNodes =
+                        (limits.maxNodes > 0ULL)
+                            ? std::min<std::uint64_t>(2500ULL, limits.maxNodes - totalNodes)
+                            : 2500ULL;
                     const VcfResult subRes = findWinningVcfInPlace(board, attacker, sub);
                     totalNodes += subRes.nodes;
                     won = subRes.found;
@@ -862,7 +857,10 @@ VcfResult VcfSearcher::findWinningVctInPlace(Board& board, Stone attacker,
                 VcfLimits sub{};
                 sub.maxPlies = std::min(limits.maxPlies, 10);
                 sub.deadline = limits.deadline;
-                sub.maxNodes = 2500ULL;
+                sub.maxNodes =
+                    (limits.maxNodes > 0ULL)
+                        ? std::min<std::uint64_t>(2500ULL, limits.maxNodes - totalNodes)
+                        : 2500ULL;
                 const VcfResult subRes = findWinningVcfInPlace(board, attacker, sub);
                 totalNodes += subRes.nodes;
                 board.unmakeMove();

@@ -7,29 +7,29 @@ namespace omok {
 
 namespace {
 
-std::size_t computePowerOfTwoEntries(std::size_t sizeMb) noexcept {
-    constexpr std::size_t kMinEntries = 1024U;
+std::size_t computePowerOfTwoBuckets(std::size_t sizeMb) noexcept {
+    constexpr std::size_t kMinBuckets = 256U;
     const std::size_t clampedMb = (sizeMb == 0U) ? 1U : sizeMb;
     const std::size_t targetBytes = clampedMb * 1024U * 1024U;
-    const std::size_t maxEntries = targetBytes / sizeof(TTEntry);
+    const std::size_t maxBuckets = targetBytes / sizeof(TTBucket);
 
-    std::size_t entries = kMinEntries;
-    while ((entries << 1U) <= maxEntries && (entries << 1U) > entries) {
-        entries <<= 1U;
+    std::size_t buckets = kMinBuckets;
+    while ((buckets << 1U) <= maxBuckets && (buckets << 1U) > buckets) {
+        buckets <<= 1U;
     }
-    return entries;
+    return buckets;
 }
 
 }  // namespace
 
 TranspositionTable::TranspositionTable(std::size_t sizeMb) {
-    const std::size_t count = computePowerOfTwoEntries(sizeMb);
+    const std::size_t count = computePowerOfTwoBuckets(sizeMb);
     table_.resize(count);
     mask_ = count - 1U;
 
-    // Pre-touch every entry once at construction to eliminate Windows lazy page-fault spikes.
+    // Pre-touch every bucket once at construction to eliminate Windows lazy page-fault spikes.
     for (std::size_t i = 0; i < count; ++i) {
-        table_[i] = TTEntry{};
+        table_[i] = TTBucket{};
     }
 }
 
@@ -38,7 +38,7 @@ void TranspositionTable::newGeneration() noexcept {
 }
 
 void TranspositionTable::clear() noexcept {
-    std::fill(table_.begin(), table_.end(), TTEntry{});
+    std::fill(table_.begin(), table_.end(), TTBucket{});
     generation_ = 0;
     resetStats();
 }
@@ -52,15 +52,19 @@ std::uint16_t TranspositionTable::packMove(Move m) noexcept {
     if (!m.isValid()) {
         return kNoMove;
     }
-    return static_cast<std::uint16_t>(m.r * kBoardSize + m.c);
+    return static_cast<std::uint16_t>((m.r << 4) | m.c);
 }
 
 Move TranspositionTable::unpackMove(std::uint16_t packed) noexcept {
-    if (packed >= static_cast<std::uint16_t>(kBoardCells)) {
+    if (packed == kNoMove) {
         return kInvalidMove;
     }
-    const int idx = static_cast<int>(packed);
-    return Move{idx / kBoardSize, idx % kBoardSize};
+    const int r = static_cast<int>(packed >> 4U);
+    const int c = static_cast<int>(packed & 0x0FU);
+    if (r >= kBoardSize || c >= kBoardSize) {
+        return kInvalidMove;
+    }
+    return Move{r, c};
 }
 
 int TranspositionTable::scoreToTT(int score, int ply) noexcept {
@@ -88,67 +92,97 @@ bool TranspositionTable::probe(std::uint64_t key, int depth, int alpha, int beta
     ++probes_;
     outBestMove = kInvalidMove;
 
-    const TTEntry& entry = table_[static_cast<std::size_t>(key) & mask_];
-    const TTBound bound = entry.bound();
-    if (bound == TTBound::None || entry.key != key) {
+    const TTBucket& bucket = table_[static_cast<std::size_t>(key) & mask_];
+    for (const TTEntry& entry : bucket.entries) {
+        const TTBound bound = entry.bound();
+        if (bound == TTBound::None || entry.key != key) {
+            continue;
+        }
+
+        ++hits_;
+        outBestMove = unpackMove(entry.bestMove);
+
+        if (static_cast<int>(entry.depth) < depth) {
+            return false;
+        }
+
+        const int ttScore = scoreFromTT(static_cast<int>(entry.score), ply);
+        if (bound == TTBound::Exact) {
+            outScore = ttScore;
+            return true;
+        }
+        if (bound == TTBound::Lower && ttScore >= beta) {
+            outScore = ttScore;
+            return true;
+        }
+        if (bound == TTBound::Upper && ttScore <= alpha) {
+            outScore = ttScore;
+            return true;
+        }
         return false;
-    }
-
-    ++hits_;
-    outBestMove = unpackMove(entry.bestMove);
-
-    if (static_cast<int>(entry.depth) < depth) {
-        return false;
-    }
-
-    const int ttScore = scoreFromTT(static_cast<int>(entry.score), ply);
-    if (bound == TTBound::Exact) {
-        outScore = ttScore;
-        return true;
-    }
-    if (bound == TTBound::Lower && ttScore >= beta) {
-        outScore = ttScore;
-        return true;
-    }
-    if (bound == TTBound::Upper && ttScore <= alpha) {
-        outScore = ttScore;
-        return true;
     }
     return false;
 }
 
 void TranspositionTable::store(std::uint64_t key, int score, int depth, TTBound bound,
                                Move bestMove, int ply) noexcept {
-    TTEntry& entry = table_[static_cast<std::size_t>(key) & mask_];
+    TTBucket& bucket = table_[static_cast<std::size_t>(key) & mask_];
     const std::uint8_t clampedDepth =
         static_cast<std::uint8_t>(std::clamp(depth, 0, 255));
     const std::uint16_t packedMove = packMove(bestMove);
 
-    const TTBound existingBound = entry.bound();
-    const bool sameKey = (existingBound != TTBound::None && entry.key == key);
-    const bool oldGen = (existingBound != TTBound::None && entry.generation() != generation_);
+    int emptyIdx = -1;
+    int victimIdx = 0;
+    int lowestPriority = 1000000;
 
-    const bool shouldReplace =
-        (existingBound == TTBound::None) || oldGen ||
-        (sameKey && (clampedDepth >= entry.depth || bound == TTBound::Exact)) ||
-        (!sameKey && clampedDepth >= entry.depth);
-
-    if (!shouldReplace) {
-        if (sameKey && entry.bestMove == kNoMove && packedMove != kNoMove) {
-            entry.bestMove = packedMove;
+    for (int i = 0; i < 4; ++i) {
+        TTEntry& entry = bucket.entries[static_cast<std::size_t>(i)];
+        const TTBound existingBound = entry.bound();
+        if (existingBound == TTBound::None) {
+            if (emptyIdx < 0) {
+                emptyIdx = i;
+            }
+            continue;
         }
-        return;
+
+        if (entry.key == key) {
+            const bool shouldReplace =
+                (clampedDepth >= entry.depth) || (bound == TTBound::Exact) ||
+                (entry.generation() != generation_);
+            if (!shouldReplace) {
+                if (entry.bestMove == kNoMove && packedMove != kNoMove) {
+                    entry.bestMove = packedMove;
+                }
+                return;
+            }
+
+            // Preserve previous best move on same key if the new store has no best move (e.g., fail-low).
+            const std::uint16_t finalMove =
+                (packedMove != kNoMove) ? packedMove : entry.bestMove;
+            entry.key = key;
+            entry.score = static_cast<std::int32_t>(scoreToTT(score, ply));
+            entry.bestMove = finalMove;
+            entry.depth = clampedDepth;
+            entry.boundAndGen = TTEntry::packBoundAndGen(bound, generation_);
+            return;
+        }
+
+        const int priority = (entry.generation() == generation_)
+                                 ? static_cast<int>(entry.depth)
+                                 : (static_cast<int>(entry.depth) - 64);
+        if (priority < lowestPriority) {
+            lowestPriority = priority;
+            victimIdx = i;
+        }
     }
 
-    // Preserve previous best move on same key if the new store has no best move (e.g., fail-low).
-    const std::uint16_t finalMove =
-        (packedMove != kNoMove) ? packedMove : (sameKey ? entry.bestMove : kNoMove);
-
-    entry.key = key;
-    entry.score = static_cast<std::int32_t>(scoreToTT(score, ply));
-    entry.bestMove = finalMove;
-    entry.depth = clampedDepth;
-    entry.boundAndGen = TTEntry::packBoundAndGen(bound, generation_);
+    const int targetIdx = (emptyIdx >= 0) ? emptyIdx : victimIdx;
+    TTEntry& target = bucket.entries[static_cast<std::size_t>(targetIdx)];
+    target.key = key;
+    target.score = static_cast<std::int32_t>(scoreToTT(score, ply));
+    target.bestMove = packedMove;
+    target.depth = clampedDepth;
+    target.boundAndGen = TTEntry::packBoundAndGen(bound, generation_);
 }
 
 double TranspositionTable::hitRate() const noexcept {

@@ -78,6 +78,9 @@ class Opening:
         return ";".join(f"{r},{c}" for r, c in self.moves)
 
 
+OpeningSpec = Opening
+
+
 # 10 curated, distinct, balanced 3-move Renju openings (5 Direct + 5 Indirect).
 # Move 1 = Black (7, 7); Move 2 = White (6, 7) [Direct] or (6, 8) [Indirect]; Move 3 = Black.
 OPENING_SUITE_10: tuple[Opening, ...] = (
@@ -93,6 +96,43 @@ OPENING_SUITE_10: tuple[Opening, ...] = (
     Opening("I3-Indirect-Knight", ((7, 7), (6, 8), (5, 7))),
     Opening("I4-Indirect-Opp", ((7, 7), (6, 8), (8, 6))),
     Opening("I5-Indirect-Wide", ((7, 7), (6, 8), (7, 5))),
+)
+
+
+# All 26 official RIF standard 3-move openings (13 Direct + 13 Indirect).
+# - Direct (D1..D13): Move 1 = (7, 7), Move 2 = (6, 7), Move 3 at all 13 canonical
+#   cells in the 5x5 central box [5..9] x [7..9] (modulo reflection across col=7).
+# - Indirect (I1..I13): Move 1 = (7, 7), Move 2 = (6, 6), Move 3 at all 13 canonical
+#   cells in the 5x5 central box with 5 <= r <= c <= 9 (modulo reflection across r=c).
+OPENING_SUITE_26: tuple[OpeningSpec, ...] = (
+    # 13 Direct openings
+    Opening("D1-Chosei", ((7, 7), (6, 7), (5, 7))),
+    Opening("D2-Kyogetsu", ((7, 7), (6, 7), (5, 8))),
+    Opening("D3-Kosei", ((7, 7), (6, 7), (5, 9))),
+    Opening("D4-Suigetsu", ((7, 7), (6, 7), (6, 8))),
+    Opening("D5-Ryusei", ((7, 7), (6, 7), (6, 9))),
+    Opening("D6-Ungetsu", ((7, 7), (6, 7), (7, 8))),
+    Opening("D7-Ugetsu", ((7, 7), (6, 7), (7, 9))),
+    Opening("D8-Zangetsu", ((7, 7), (6, 7), (8, 7))),
+    Opening("D9-Kagetsu", ((7, 7), (6, 7), (8, 8))),
+    Opening("D10-Hogetsu", ((7, 7), (6, 7), (8, 9))),
+    Opening("D11-Kangetsu", ((7, 7), (6, 7), (9, 7))),
+    Opening("D12-Keigetsu", ((7, 7), (6, 7), (9, 8))),
+    Opening("D13-Shingetsu", ((7, 7), (6, 7), (9, 9))),
+    # 13 Indirect openings
+    Opening("I1-Suisei", ((7, 7), (6, 6), (5, 5))),
+    Opening("I2-Rangetsu", ((7, 7), (6, 6), (5, 6))),
+    Opening("I3-Shogetsu", ((7, 7), (6, 6), (5, 7))),
+    Opening("I4-Meigetsu", ((7, 7), (6, 6), (5, 8))),
+    Opening("I5-Yusei", ((7, 7), (6, 6), (5, 9))),
+    Opening("I6-Kogetsu", ((7, 7), (6, 6), (6, 7))),
+    Opening("I7-Shagetsu", ((7, 7), (6, 6), (6, 8))),
+    Opening("I8-Myojo", ((7, 7), (6, 6), (6, 9))),
+    Opening("I9-Sogetsu", ((7, 7), (6, 6), (7, 8))),
+    Opening("I10-Gyogetsu", ((7, 7), (6, 6), (7, 9))),
+    Opening("I11-Ginsei", ((7, 7), (6, 6), (8, 8))),
+    Opening("I12-Sangetsu", ((7, 7), (6, 6), (8, 9))),
+    Opening("I13-Sosei", ((7, 7), (6, 6), (9, 9))),
 )
 
 

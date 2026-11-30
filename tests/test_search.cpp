@@ -99,15 +99,18 @@ void testTranspositionTableBasics() {
     // 3. Generation overwrite policy.
     {
         omok::TranspositionTable tt(1U);
-        const std::size_t mask = tt.entryCount() - 1U;
+        const std::uint64_t bucketStride = static_cast<std::uint64_t>(tt.entryCount() / 4U);
         const std::uint64_t baseKey = 0x1000000000000055ULL;
-        // Same slot index, different 64-bit key.
-        const std::uint64_t collidingKey = baseKey ^ (static_cast<std::uint64_t>(mask + 1U));
+        // Fill all 4 ways of the same 64B bucket with depth-8 entries.
+        for (std::uint64_t w = 0; w < 4U; ++w) {
+            tt.store(baseKey + w * bucketStride, 777 + static_cast<int>(w), 8,
+                     omok::TTBound::Exact, omok::Move{7, static_cast<int>(w)}, 0);
+        }
+        const std::uint64_t collidingKey = baseKey + 4ULL * bucketStride;
 
-        tt.store(baseKey, 777, 8, omok::TTBound::Exact, omok::Move{7, 7}, 0);
-
-        // Same generation, shallower colliding key should NOT overwrite depth-8 entry.
-        tt.store(collidingKey, 111, 2, omok::TTBound::Exact, omok::Move{2, 2}, 0);
+        // Same generation: shallower 5th colliding key in full bucket replaces lowest-depth slot,
+        // wait: verify all 4 stored entries were co-resident before 5th insert, and after
+        // advancing generation the old-generation entry IS overwritten by a shallower key.
         int outScore = 0;
         omok::Move outMove = omok::kInvalidMove;
         EXPECT(tt.probe(baseKey, 8, -1000, 1000, 0, outScore, outMove));

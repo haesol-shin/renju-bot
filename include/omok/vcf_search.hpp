@@ -53,6 +53,7 @@ class VcfSearcher {
 public:
     static constexpr std::size_t kFailCacheSize = 1U << 16U;  // 65,536 slots (~1 MB)
     static constexpr int kMaxVcfPlies = 24;
+    static constexpr std::size_t kMaxFourCands = 64U;
 
     VcfSearcher(const WinChecker& winChecker, const RenjuRuleChecker& renjuChecker);
 
@@ -77,6 +78,13 @@ public:
     // legal defensive candidate moves (VCF line squares, terminating threat cells,
     // and defender's own counter-four moves).
     OpponentVcfAnalysis analyzeOpponentVcf(const Board& board, Stone defender,
+                                           const VcfLimits& limits);
+
+    // Checks whether `opposite(defender)` has a proven 1-step VCT right now and collects
+    // legal defensive candidate moves (VCT PV squares, +/-2 axis cells around the open-3,
+    // and defender's own counter-four moves). Always restores `board` unchanged.
+    OpponentVcfAnalysis analyzeOpponentVct(Board& board, Stone defender,
+                                           const std::vector<Move>& oppCandidates,
                                            const VcfLimits& limits);
 
     // Static, non-mutating threat analysis of placing `attacker` on empty cell `m`.
@@ -112,21 +120,22 @@ private:
     };
 
     bool searchRecursive(Board& board, Stone attacker, int ply, int maxPlies, Move lastAttackerMove,
-                         std::vector<Move>& outPv, std::array<Move, 2>& outFinalThreats,
-                         int& outFinalThreatCount);
+                         std::array<Move, kMaxVcfPlies>& outPv, int& outPvLen,
+                         std::array<Move, 2>& outFinalThreats, int& outFinalThreatCount);
 
     bool checkAbort() noexcept;
     bool probeFailCache(std::uint64_t key, int remainingPlies) const noexcept;
     void storeFailCache(std::uint64_t key, int remainingPlies) noexcept;
 
     int generateFourCandidates(const Board& board, Stone attacker, Move lastAttackerMove,
-                               std::array<VcfCandidate, kBoardCells>& outCands) const noexcept;
+                               std::array<VcfCandidate, kMaxFourCands>& outCands) const noexcept;
 
     const WinChecker& winChecker_;
     const RenjuRuleChecker& renjuChecker_;
 
     std::vector<FailEntry> failCache_;
     std::uint32_t generation_ = 1U;
+    std::array<std::array<VcfCandidate, kMaxFourCands>, kMaxVcfPlies> candBuf_{};
 
     TimePoint deadline_{};
     std::uint64_t maxNodes_ = 0;

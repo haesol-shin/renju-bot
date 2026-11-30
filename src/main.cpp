@@ -1,4 +1,5 @@
 #include <charconv>
+#include <cstdint>
 #include <exception>
 #include <iostream>
 #include <memory>
@@ -20,6 +21,25 @@ bool parseCliInt(std::string_view text, int minVal, int maxVal, int& outVal) noe
         return false;
     }
     int parsed = 0;
+    const char* begin = text.data();
+    const char* end = text.data() + text.size();
+    const auto [ptr, ec] = std::from_chars(begin, end, parsed);
+    if (ec != std::errc{} || ptr != end) {
+        return false;
+    }
+    if (parsed < minVal || parsed > maxVal) {
+        return false;
+    }
+    outVal = parsed;
+    return true;
+}
+
+bool parseCliUint64(std::string_view text, std::uint64_t minVal, std::uint64_t maxVal,
+                    std::uint64_t& outVal) noexcept {
+    if (text.empty()) {
+        return false;
+    }
+    std::uint64_t parsed = 0ULL;
     const char* begin = text.data();
     const char* end = text.data() + text.size();
     const auto [ptr, ec] = std::from_chars(begin, end, parsed);
@@ -59,6 +79,12 @@ bool parseArgs(int argc, char* argv[], omok::BotConfig& config, std::string& err
         } else if (arg == "--tt-mb") {
             if (i + 1 >= argc || !parseCliInt(argv[++i], 1, 1024, config.ttMb)) {
                 errMsg = "invalid value for --tt-mb (expected 1..1024)";
+                return false;
+            }
+        } else if (arg == "--nodes") {
+            if (i + 1 >= argc ||
+                !parseCliUint64(argv[++i], 0ULL, 1000000000ULL, config.maxNodes)) {
+                errMsg = "invalid value for --nodes (expected 0..1000000000)";
                 return false;
             }
         } else if (arg == "--opening") {

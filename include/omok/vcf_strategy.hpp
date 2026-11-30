@@ -11,6 +11,7 @@
 #include "omok/move_generator.hpp"
 #include "omok/move_strategy.hpp"
 #include "omok/renju_rule_checker.hpp"
+#include "omok/time_manager.hpp"
 #include "omok/transposition_table.hpp"
 #include "omok/types.hpp"
 #include "omok/vcf_search.hpp"
@@ -59,9 +60,11 @@ private:
                                  const std::vector<Move>& rootOrder);
     int negamax(Board& board, Stone sideToMove, int depth, int alpha, int beta, int ply,
                 int extensions);
+    int qsearch(Board& board, Stone sideToMove, int alpha, int beta, int ply, int qDepth);
     bool checkTimeout() noexcept;
     void recordKiller(int ply, Move m) noexcept;
     void recordHistory(Stone sideToMove, Move m, int depth) noexcept;
+    void penalizeHistory(Stone sideToMove, Move m, int depth) noexcept;
     void ageHistory() noexcept;
     bool isLegalMove(const Board& board, Move m, Stone sideToMove) const noexcept;
 
@@ -71,15 +74,18 @@ private:
     VcfSearcher vcfSearcher_;
     std::unique_ptr<ISearchEvaluator> evaluator_;
     TranspositionTable tt_;
+    TimeManager timeManager_{};
     int maxDepth_ = kMaxIterDepth;
 
     TimePoint hardDeadline_{};
     TimePoint softDeadline_{};
+    std::uint64_t maxNodes_ = 0ULL;
     bool timeUp_ = false;
     std::uint64_t nodes_ = 0;
 
     std::array<std::array<Move, 2>, kMaxPly> killers_{};
     std::array<std::array<int, kBoardCells>, 2> history_{};
+    std::array<std::array<Move, kBoardCells>, 2> countermoves_{};
     std::array<std::array<ScoredMove, kBoardCells>, kMaxPly> moveBuf_{};
     std::array<std::array<Move, kMaxPly>, kMaxPly> pvTable_{};
     std::array<int, kMaxPly> pvLength_{};

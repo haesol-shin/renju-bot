@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import argparse
 from collections import deque
+import concurrent.futures
 from dataclasses import dataclass, field
 import json
+import math
 import os
 from pathlib import Path
 import queue
@@ -30,6 +32,7 @@ import urllib.request
 try:
     from tools.renju_referee import (
         OPENING_SUITE_10,
+        OPENING_SUITE_26,
         MoveOutcome,
         Opening,
         RenjuBoard,
@@ -38,6 +41,7 @@ try:
 except ImportError:
     from renju_referee import (  # type: ignore[no-redef]
         OPENING_SUITE_10,
+        OPENING_SUITE_26,
         MoveOutcome,
         Opening,
         RenjuBoard,
@@ -767,6 +771,255 @@ class BotMatchSummary:
         return (sum(self.nps_values) / len(self.nps_values)) if self.nps_values else None
 
 
+# Two-sided 95% Student-t critical values for degrees of freedom 1..30 (N > 30 uses 1.96)
+_T_CRIT_95: tuple[float, ...] = (
+    0.0,
+    12.706, 4.303, 3.182, 2.776, 2.571,
+    2.447, 2.365, 2.306, 2.262, 2.228,
+    2.201, 2.179, 2.160, 2.145, 2.131,
+    2.120, 2.110, 2.101, 2.093, 2.086,
+    2.080, 2.074, 2.069, 2.064, 2.060,
+    2.056, 2.052, 2.048, 2.045, 2.042,
+)
+_PENTANOMIAL_SCORES: tuple[float, ...] = (0.0, 0.25, 0.5, 0.75, 1.0)
+
+
+def elo_to_score(elo: float) -> float:
+    """Convert a logistic Elo difference to expected score in (0, 1)."""
+    return 1.0 / (1.0 + 10.0 ** (-elo / 400.0))
+
+
+def score_to_elo(score: float) -> float:
+    """Convert a win/expected score in [0, 1] to logistic Elo."""
+    if score <= 0.0:
+        return -math.inf
+    if score >= 1.0:
+        return math.inf
+    return 400.0 * math.log10(score / (1.0 - score))
+
+
+def _t_multiplier_95(n_pairs: int) -> float:
+    if n_pairs > 30:
+        return 1.96
+    df = max(1, n_pairs - 1)
+    return _T_CRIT_95[df] if df < len(_T_CRIT_95) else 1.96
+
+
+@dataclass(frozen=True)
+class PentanomialStats:
+    """Pentanomial pair statistics from Bot A's perspective."""
+
+    pairs: int
+    ll: int
+    ld: int
+    wl_dd: int
+    wd: int
+    ww: int
+    mean: float
+    variance: float
+    se: float
+    elo: float
+    elo_low_95: float
+    elo_high_95: float
+    los: float  # Likelihood of Superiority in [0.0, 1.0]
+
+    @property
+    def counts(self) -> tuple[int, int, int, int, int]:
+        return (self.ll, self.ld, self.wl_dd, self.wd, self.ww)
+
+
+@dataclass(frozen=True)
+class SprtConfig:
+    """Fishtest pentanomial SPRT configuration."""
+
+    elo0: float = 0.0
+    elo1: float = 35.0
+    alpha: float = 0.05
+    beta: float = 0.10
+
+    @property
+    def lower_bound(self) -> float:
+        return math.log(self.beta / (1.0 - self.alpha))
+
+    @property
+    def upper_bound(self) -> float:
+        return math.log((1.0 - self.beta) / self.alpha)
+
+
+@dataclass(frozen=True)
+class SprtResult:
+    """Result of evaluating a Fishtest pentanomial SPRT."""
+
+    elo0: float
+    elo1: float
+    alpha: float
+    beta: float
+    llr: float
+    lower_bound: float
+    upper_bound: float
+    decision: str  # "H1 accepted", "H0 accepted", or "inconclusive"
+    pairs_evaluated: int
+
+
+def compute_pentanomial_from_counts(
+    ll: int,
+    ld: int,
+    wl_dd: int,
+    wd: int,
+    ww: int,
+) -> Optional[PentanomialStats]:
+    """Compute pentanomial mean, variance, SE, Elo ± 95% CI, and LOS from bucket counts."""
+    counts = (ll, ld, wl_dd, wd, ww)
+    n_pairs = sum(counts)
+    if n_pairs <= 0:
+        return None
+
+    mu = sum(v * c for v, c in zip(_PENTANOMIAL_SCORES, counts)) / n_pairs
+    if n_pairs > 1:
+        variance = (
+            sum(c * ((v - mu) ** 2) for v, c in zip(_PENTANOMIAL_SCORES, counts))
+            / (n_pairs - 1)
+        )
+        se = math.sqrt(variance / n_pairs)
+    else:
+        variance = 0.0
+        se = 0.0
+
+    t_mult = _t_multiplier_95(n_pairs)
+    score_low = max(0.0, mu - t_mult * se)
+    score_high = min(1.0, mu + t_mult * se)
+
+    elo = score_to_elo(mu)
+    elo_low = score_to_elo(score_low)
+    elo_high = score_to_elo(score_high)
+
+    if se > 0.0:
+        z = (mu - 0.5) / se
+        los = 0.5 * (1.0 + math.erf(z / math.sqrt(2.0)))
+    elif mu > 0.5:
+        los = 1.0
+    elif mu < 0.5:
+        los = 0.0
+    else:
+        los = 0.5
+
+    return PentanomialStats(
+        pairs=n_pairs,
+        ll=ll,
+        ld=ld,
+        wl_dd=wl_dd,
+        wd=wd,
+        ww=ww,
+        mean=mu,
+        variance=variance,
+        se=se,
+        elo=elo,
+        elo_low_95=elo_low,
+        elo_high_95=elo_high,
+        los=los,
+    )
+
+
+def _game_score_a(game: GameRecord) -> float:
+    if game.winner == "A":
+        return 1.0
+    if game.winner == "B":
+        return 0.0
+    return 0.5
+
+
+def compute_pentanomial(games: list[GameRecord]) -> Optional[PentanomialStats]:
+    """Compute pentanomial stats over consecutive color-swapped pairs (2k, 2k+1)."""
+    ordered = sorted(games, key=lambda g: g.game_index)
+    ll = ld = wl_dd = wd = ww = 0
+    for idx in range(0, len(ordered) - 1, 2):
+        g1 = ordered[idx]
+        g2 = ordered[idx + 1]
+        if g1.black_side == g2.black_side:
+            continue
+        if g1.opening_name != g2.opening_name:
+            continue
+        pair_score = _game_score_a(g1) + _game_score_a(g2)
+        if pair_score == 0.0:
+            ll += 1
+        elif pair_score == 0.5:
+            ld += 1
+        elif pair_score == 1.0:
+            wl_dd += 1
+        elif pair_score == 1.5:
+            wd += 1
+        else:
+            ww += 1
+    return compute_pentanomial_from_counts(ll, ld, wl_dd, wd, ww)
+
+
+def compute_sprt_llr(
+    ll: int,
+    ld: int,
+    wl_dd: int,
+    wd: int,
+    ww: int,
+    elo0: float = 0.0,
+    elo1: float = 35.0,
+) -> float:
+    """Compute Fishtest-style pentanomial log-likelihood ratio (LLR)."""
+    counts = (ll, ld, wl_dd, wd, ww)
+    n_pairs = sum(counts)
+    if n_pairs <= 0:
+        return 0.0
+
+    # Regularize zero buckets with 0.5 pseudo-count to avoid degenerate zero variance.
+    reg = [float(c) if c > 0 else 0.5 for c in counts]
+    reg_total = sum(reg)
+    probs = [r / reg_total for r in reg]
+
+    mu_hat = sum(p * v for p, v in zip(probs, _PENTANOMIAL_SCORES))
+    var_hat = sum(p * ((v - mu_hat) ** 2) for p, v in zip(probs, _PENTANOMIAL_SCORES))
+    if var_hat <= 0.0:
+        return 0.0
+
+    mu0 = elo_to_score(elo0)
+    mu1 = elo_to_score(elo1)
+    num = var_hat + (mu_hat - mu0) ** 2
+    den = var_hat + (mu_hat - mu1) ** 2
+    return 0.5 * n_pairs * math.log(num / den)
+
+
+def evaluate_sprt(
+    penta: PentanomialStats,
+    config: SprtConfig,
+) -> SprtResult:
+    """Evaluate SPRT LLR and decision against [A, B] bounds."""
+    llr = compute_sprt_llr(
+        penta.ll,
+        penta.ld,
+        penta.wl_dd,
+        penta.wd,
+        penta.ww,
+        elo0=config.elo0,
+        elo1=config.elo1,
+    )
+    a_bound = config.lower_bound
+    b_bound = config.upper_bound
+    if llr >= b_bound:
+        decision = "H1 accepted"
+    elif llr <= a_bound:
+        decision = "H0 accepted"
+    else:
+        decision = "inconclusive"
+    return SprtResult(
+        elo0=config.elo0,
+        elo1=config.elo1,
+        alpha=config.alpha,
+        beta=config.beta,
+        llr=llr,
+        lower_bound=a_bound,
+        upper_bound=b_bound,
+        decision=decision,
+        pairs_evaluated=penta.pairs,
+    )
+
+
 @dataclass
 class MatchReport:
     bot_a: BotMatchSummary
@@ -776,6 +1029,8 @@ class MatchReport:
     warn_ms: int
     time_limit_ms: int
     opening_mode: str
+    pentanomial: Optional[PentanomialStats] = None
+    sprt: Optional[SprtResult] = None
 
 
 def aggregate_match(
@@ -785,6 +1040,7 @@ def aggregate_match(
     warn_ms: int = 1800,
     time_limit_ms: int = 2000,
     opening_mode: str = "none",
+    sprt_config: Optional[SprtConfig] = None,
 ) -> MatchReport:
     """Aggregate game records into comprehensive per-bot and overall statistics."""
     summaries = {
@@ -849,6 +1105,13 @@ def aggregate_match(
                 if isinstance(nps, (int, float)) and not isinstance(nps, bool):
                     s.nps_values.append(float(nps))
 
+    penta = compute_pentanomial(games)
+    sprt_result = (
+        evaluate_sprt(penta, sprt_config)
+        if (sprt_config is not None and penta is not None)
+        else None
+    )
+
     return MatchReport(
         bot_a=summaries["A"],
         bot_b=summaries["B"],
@@ -857,6 +1120,8 @@ def aggregate_match(
         warn_ms=warn_ms,
         time_limit_ms=time_limit_ms,
         opening_mode=opening_mode,
+        pentanomial=penta,
+        sprt=sprt_result,
     )
 
 
@@ -867,14 +1132,15 @@ def build_match_schedule(
 ) -> list[tuple[bool, Optional[Opening]]]:
     """Return a list of (a_is_black, opening_or_none) tuples for the match."""
     schedule: list[tuple[bool, Optional[Opening]]] = []
-    if opening_mode == "suite":
-        total = (2 * len(OPENING_SUITE_10)) if num_games is None else num_games
+    if opening_mode in ("suite", "rif26"):
+        suite = OPENING_SUITE_26 if opening_mode == "rif26" else OPENING_SUITE_10
+        total = (2 * len(suite)) if num_games is None else num_games
         for idx in range(total):
             if swap:
-                opening = OPENING_SUITE_10[(idx // 2) % len(OPENING_SUITE_10)]
+                opening = suite[(idx // 2) % len(suite)]
                 a_is_black = (idx % 2) == 0
             else:
-                opening = OPENING_SUITE_10[idx % len(OPENING_SUITE_10)]
+                opening = suite[idx % len(suite)]
                 a_is_black = True
             schedule.append((a_is_black, opening))
     else:
@@ -889,6 +1155,25 @@ def _fmt_opt_float(val: Optional[float], decimals: int = 1) -> str:
     if val is None:
         return "-"
     return f"{val:,.{decimals}f}"
+
+
+def _fmt_elo(val: float) -> str:
+    if math.isinf(val):
+        return "+inf" if val > 0 else "-inf"
+    return f"{val:+.1f}"
+
+
+def _fmt_elo_ci(penta: PentanomialStats) -> str:
+    if math.isfinite(penta.elo_low_95) and math.isfinite(penta.elo_high_95):
+        half_width = 0.5 * (penta.elo_high_95 - penta.elo_low_95)
+        return (
+            f"{_fmt_elo(penta.elo)} +/- {half_width:.1f} "
+            f"(95% CI: [{_fmt_elo(penta.elo_low_95)}, {_fmt_elo(penta.elo_high_95)}])"
+        )
+    return (
+        f"{_fmt_elo(penta.elo)} "
+        f"(95% CI: [{_fmt_elo(penta.elo_low_95)}, {_fmt_elo(penta.elo_high_95)}])"
+    )
 
 
 def format_text_summary(report: MatchReport) -> str:
@@ -923,6 +1208,25 @@ def format_text_summary(report: MatchReport) -> str:
                 f"avg_nps={_fmt_opt_float(s.avg_nps, 0)}"
             )
         lines.append(telemetry)
+
+    if report.pentanomial is not None:
+        p = report.pentanomial
+        lines.append(
+            f"Pentanomial (A vs B, N={p.pairs} pairs): "
+            f"LL={p.ll}, LD={p.ld}, WL/DD={p.wl_dd}, WD={p.wd}, WW={p.ww}"
+        )
+        lines.append(
+            f"Elo (A vs B): {_fmt_elo_ci(p)} | LOS: {p.los * 100.0:.1f}%"
+        )
+
+    if report.sprt is not None:
+        sp = report.sprt
+        lines.append(
+            f"SPRT (Elo0={sp.elo0:.1f}, Elo1={sp.elo1:.1f}, "
+            f"alpha={sp.alpha:.2f}, beta={sp.beta:.2f}): "
+            f"LLR={sp.llr:+.2f} [{sp.lower_bound:+.2f}, {sp.upper_bound:+.2f}] "
+            f"-> {sp.decision}"
+        )
 
     reason_parts = [f"{r}={report.reason_counts.get(r, 0)}" for r in ALL_END_REASONS]
     lines.append("End Reasons: " + ", ".join(reason_parts))
@@ -982,6 +1286,25 @@ def format_markdown_summary(report: MatchReport) -> str:
                 ]
             )
         lines.append("| " + " | ".join(row) + " |")
+
+    if report.pentanomial is not None:
+        p = report.pentanomial
+        lines.append("")
+        lines.append(
+            f"- **Pentanomial** (`{a.name}` vs `{b.name}`, {p.pairs} pairs): "
+            f"`LL={p.ll}, LD={p.ld}, WL/DD={p.wl_dd}, WD={p.wd}, WW={p.ww}`"
+        )
+        lines.append(
+            f"- **Elo**: `{_fmt_elo_ci(p)}` | **LOS**: `{p.los * 100.0:.1f}%`"
+        )
+    if report.sprt is not None:
+        sp = report.sprt
+        lines.append(
+            f"- **SPRT** (`Elo0={sp.elo0:.1f}`, `Elo1={sp.elo1:.1f}`, "
+            f"`alpha={sp.alpha:.2f}`, `beta={sp.beta:.2f}`): "
+            f"`LLR={sp.llr:+.2f}` in `[{sp.lower_bound:+.2f}, {sp.upper_bound:+.2f}]` "
+            f"-> **{sp.decision}**"
+        )
 
     lines.append("")
     lines.append("| End Reason | Count |")
@@ -1054,9 +1377,21 @@ def run_match(
     out_jsonl: Optional[str] = None,
     quiet: bool = False,
     publisher: Optional["ExperimentPublisher"] = None,
+    workers: int = 1,
+    sprt: Optional[SprtConfig] = None,
+    max_games: int = 0,
 ) -> MatchReport:
     """Execute a full match and return the aggregated MatchReport."""
-    schedule = build_match_schedule(num_games, swap, opening_mode)
+    worker_count = max(1, int(workers))
+    if sprt is not None:
+        effective_games: Optional[int] = (
+            max_games if max_games > 0 else (num_games if num_games is not None else 208)
+        )
+    else:
+        effective_games = num_games
+
+    schedule = build_match_schedule(effective_games, swap, opening_mode)
+    total_scheduled = len(schedule)
     games: list[GameRecord] = []
 
     if publisher is not None:
@@ -1065,44 +1400,119 @@ def run_match(
                 "type": "start",
                 "name_a": bot_a.display_name,
                 "name_b": bot_b.display_name,
-                "total_games": len(schedule),
+                "total_games": total_scheduled,
                 "time_limit_ms": time_limit_ms,
             }
         )
 
-    for idx, (a_is_black, opening) in enumerate(schedule, start=1):
-        rec = play_game(
-            game_index=idx,
-            bot_a=bot_a,
-            bot_b=bot_b,
-            a_is_black=a_is_black,
-            time_limit_ms=time_limit_ms,
-            opening=opening,
-            on_event=publisher.publish if publisher is not None else None,
-        )
-        games.append(rec)
-        if publisher is not None:
-            publisher.publish(
-                {
-                    "type": "game_end",
-                    "game_index": idx,
-                    "winner_name": rec.winner_name,
-                    "reason": str(rec.reason),
-                }
+    indexed = [
+        (idx, a_is_black, opening)
+        for idx, (a_is_black, opening) in enumerate(schedule, start=1)
+    ]
+    work_units: list[list[tuple[int, bool, Optional[Opening]]]] = []
+    if swap:
+        for i in range(0, len(indexed), 2):
+            work_units.append(indexed[i : i + 2])
+    else:
+        for item in indexed:
+            work_units.append([item])
+
+    state_lock = threading.Lock()
+    on_event = publisher.publish if publisher is not None else None
+
+    def _run_unit(
+        unit: list[tuple[int, bool, Optional[Opening]]],
+    ) -> list[GameRecord]:
+        unit_records: list[GameRecord] = []
+        for idx, a_is_black, opening in unit:
+            rec = play_game(
+                game_index=idx,
+                bot_a=bot_a,
+                bot_b=bot_b,
+                a_is_black=a_is_black,
+                time_limit_ms=time_limit_ms,
+                opening=opening,
+                on_event=on_event,
             )
-        if not quiet:
-            op_label = f" [{rec.opening_name}]" if rec.opening_name else ""
-            win_label = (
-                f"{rec.winner_name} ({rec.winner_color})"
-                if rec.winner_name
-                else "DRAW"
-            )
-            print(
-                f"Game {idx:02d}/{len(schedule):02d}{op_label}: "
-                f"B={rec.black_name} vs W={rec.white_name} -> "
-                f"{win_label} [{rec.reason}] ({len(rec.moves)} moves)",
-                flush=True,
-            )
+            unit_records.append(rec)
+            if publisher is not None:
+                publisher.publish(
+                    {
+                        "type": "game_end",
+                        "game_index": idx,
+                        "winner_name": rec.winner_name,
+                        "reason": str(rec.reason),
+                    }
+                )
+            if not quiet:
+                op_label = f" [{rec.opening_name}]" if rec.opening_name else ""
+                win_label = (
+                    f"{rec.winner_name} ({rec.winner_color})"
+                    if rec.winner_name
+                    else "DRAW"
+                )
+                with state_lock:
+                    print(
+                        f"Game {idx:02d}/{total_scheduled:02d}{op_label}: "
+                        f"B={rec.black_name} vs W={rec.white_name} -> "
+                        f"{win_label} [{rec.reason}] ({len(rec.moves)} moves)",
+                        flush=True,
+                    )
+        return unit_records
+
+    def _check_sprt_stop() -> bool:
+        if sprt is None:
+            return False
+        penta = compute_pentanomial(games)
+        if penta is None:
+            return False
+        sp = evaluate_sprt(penta, sprt)
+        if sp.decision != "inconclusive":
+            if not quiet:
+                print(
+                    f"[SPRT] Early stop after {penta.pairs} pairs: "
+                    f"LLR={sp.llr:+.2f} [{sp.lower_bound:+.2f}, {sp.upper_bound:+.2f}] "
+                    f"-> {sp.decision}",
+                    flush=True,
+                )
+            return True
+        return False
+
+    if worker_count == 1:
+        for unit in work_units:
+            unit_records = _run_unit(unit)
+            games.extend(unit_records)
+            if _check_sprt_stop():
+                break
+    else:
+        unit_iter = iter(work_units)
+        stop_submitting = False
+        with concurrent.futures.ThreadPoolExecutor(max_workers=worker_count) as pool:
+            in_flight: set[concurrent.futures.Future[list[GameRecord]]] = set()
+            for _ in range(worker_count):
+                nxt = next(unit_iter, None)
+                if nxt is None:
+                    break
+                in_flight.add(pool.submit(_run_unit, nxt))
+
+            while in_flight:
+                done, in_flight = concurrent.futures.wait(
+                    in_flight,
+                    return_when=concurrent.futures.FIRST_COMPLETED,
+                )
+                for fut in done:
+                    unit_records = fut.result()
+                    with state_lock:
+                        games.extend(unit_records)
+                        if not stop_submitting and _check_sprt_stop():
+                            stop_submitting = True
+                while not stop_submitting and len(in_flight) < worker_count:
+                    nxt = next(unit_iter, None)
+                    if nxt is None:
+                        break
+                    in_flight.add(pool.submit(_run_unit, nxt))
+
+    games.sort(key=lambda g: g.game_index)
 
     if publisher is not None:
         publisher.publish({"type": "end"})
@@ -1118,6 +1528,7 @@ def run_match(
         warn_ms=warn_ms,
         time_limit_ms=time_limit_ms,
         opening_mode=opening_mode,
+        sprt_config=sprt,
     )
 
 
@@ -1143,7 +1554,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--games",
         type=int,
         default=None,
-        help="Number of games (default: 2, or 20 with --opening-suite)",
+        help="Number of games (default: 2, 20 with suite, 52 with rif26)",
     )
     parser.add_argument(
         "--swap",
@@ -1158,9 +1569,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--opening-mode",
-        choices=("none", "suite"),
+        choices=("none", "suite", "rif26"),
         default=None,
-        help="Opening mode: 'none' (empty board) or 'suite' (OPENING_SUITE_10)",
+        help="Opening mode: 'none' (empty), 'suite' (OPENING_SUITE_10), or 'rif26' (all 26 RIF openings)",
     )
     parser.add_argument(
         "--time-limit-ms",
@@ -1173,6 +1584,47 @@ def build_arg_parser() -> argparse.ArgumentParser:
         type=int,
         default=1800,
         help="Warn threshold for slow turns in ms (default: 1800)",
+    )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=1,
+        help="Number of concurrent pair workers (default: 1, clamped to >= 1)",
+    )
+    parser.add_argument(
+        "--sprt",
+        action="store_true",
+        help="Enable Fishtest pentanomial SPRT early stopping",
+    )
+    parser.add_argument(
+        "--elo0",
+        type=float,
+        default=0.0,
+        help="SPRT H0 Elo bound (default: 0.0)",
+    )
+    parser.add_argument(
+        "--elo1",
+        type=float,
+        default=35.0,
+        help="SPRT H1 Elo bound (default: 35.0)",
+    )
+    parser.add_argument(
+        "--alpha",
+        type=float,
+        default=0.05,
+        help="SPRT Type I error rate alpha (default: 0.05)",
+    )
+    parser.add_argument(
+        "--beta",
+        type=float,
+        default=0.10,
+        help="SPRT Type II error rate beta (default: 0.10)",
+    )
+    parser.add_argument(
+        "--max-games",
+        type=int,
+        default=0,
+        help="Maximum games for SPRT (0 = use --games, or 208 if --sprt without --games)",
     )
     parser.add_argument(
         "--out",
@@ -1221,8 +1673,29 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     if ns.games is not None and ns.games <= 0:
         parser.error("--games must be a positive integer")
+    if ns.max_games < 0:
+        parser.error("--max-games must be >= 0")
     if ns.time_limit_ms < 0:
         parser.error("--time-limit-ms must be >= 0")
+
+    sprt_config: Optional[SprtConfig] = None
+    if ns.sprt:
+        if not ns.swap:
+            parser.error("--sprt requires --swap")
+        if ns.elo1 <= ns.elo0:
+            parser.error("--elo1 must be greater than --elo0")
+        if not (0.0 < ns.alpha < 1.0):
+            parser.error("--alpha must be in (0, 1)")
+        if not (0.0 < ns.beta < 1.0):
+            parser.error("--beta must be in (0, 1)")
+        sprt_config = SprtConfig(
+            elo0=ns.elo0,
+            elo1=ns.elo1,
+            alpha=ns.alpha,
+            beta=ns.beta,
+        )
+
+    workers = max(1, ns.workers)
 
     bot_a = BotConfig(
         executable=ns.bot_a,
@@ -1252,6 +1725,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         out_jsonl=ns.out,
         quiet=ns.quiet,
         publisher=publisher,
+        workers=workers,
+        sprt=sprt_config,
+        max_games=ns.max_games,
     )
 
     print(format_text_summary(report))

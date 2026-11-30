@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 
 namespace omok {
 
@@ -60,6 +61,64 @@ ForbiddenType RenjuRuleChecker::checkForbidden(const Board& board, Move m,
     if (!Board::isInBounds(m) || !board.isEmpty(m)) {
         return ForbiddenType::None;
     }
+
+    // Zero-copy bitline 1st-pass filter before copying the 225-byte grid.
+    const std::uint64_t sc = static_cast<std::uint64_t>(stone);
+    bool hasExactFive = false;
+    bool hasOverline = false;
+    int threatAxes = 0;
+    bool hasSingleAxisFourPotential = false;
+
+    for (int dir = 0; dir < 4; ++dir) {
+        const std::uint64_t w11 = board.window11(m.r, m.c, dir);
+
+        int pos = 0;
+        for (int off = 1; off <= 5; ++off) {
+            if (((w11 >> ((off + 5) * 2)) & 0x3ULL) != sc) {
+                break;
+            }
+            ++pos;
+        }
+
+        int neg = 0;
+        for (int off = 1; off <= 5; ++off) {
+            if (((w11 >> ((5 - off) * 2)) & 0x3ULL) != sc) {
+                break;
+            }
+            ++neg;
+        }
+
+        const int runLen = 1 + pos + neg;
+        if (runLen == 5) {
+            hasExactFive = true;
+        } else if (runLen >= 6) {
+            hasOverline = true;
+        }
+
+        int axisCount = 0;
+        for (int off = -4; off <= 4; ++off) {
+            if (off != 0 && ((w11 >> ((off + 5) * 2)) & 0x3ULL) == sc) {
+                ++axisCount;
+            }
+        }
+        if (axisCount >= 2) {
+            ++threatAxes;
+        }
+        if (axisCount >= 3) {
+            hasSingleAxisFourPotential = true;
+        }
+    }
+
+    if (hasExactFive) {
+        return ForbiddenType::None;
+    }
+    if (hasOverline) {
+        return ForbiddenType::Overline;
+    }
+    if (threatAxes < 2 && !hasSingleAxisFourPotential) {
+        return ForbiddenType::None;
+    }
+
     Grid work = board.grid();
     return checkForbiddenImpl(work, m, 0);
 }

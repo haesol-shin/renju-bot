@@ -209,6 +209,27 @@ void PatternEvaluator::scanLine(const Stone* line, int len, Stone stone, bool fo
             }
         }
     }
+
+    // 5. Check 2-gap open twos (B..B) from remaining unused singletons.
+    for (int r = 0; r + 1 < runCount; ++r) {
+        const std::size_t idxA = static_cast<std::size_t>(r);
+        const std::size_t idxB = static_cast<std::size_t>(r + 1);
+        if (used[idxA] || used[idxB]) {
+            continue;
+        }
+        const StoneRun& a = runs[idxA];
+        const StoneRun& b = runs[idxB];
+        if (a.len == 1 && b.len == 1 && b.start == a.end + 3 &&
+            line[a.end + 1] == Stone::Empty && line[a.end + 2] == Stone::Empty) {
+            const int freeLeft = countFreeSpaceLeft(line, a.start, opp);
+            const int freeRight = countFreeSpaceRight(line, len, b.end, opp);
+            if (freeLeft >= 1 && freeRight >= 1 && (freeLeft + 4 + freeRight >= 6)) {
+                ++counts.closedTwo;
+                used[idxA] = true;
+                used[idxB] = true;
+            }
+        }
+    }
 }
 
 int PatternEvaluator::scoreSide(const PatternCounts& own, const PatternCounts& opp,
@@ -282,6 +303,42 @@ int PatternEvaluator::scoreSide(const PatternCounts& own, const PatternCounts& o
     }
     if (opp.openTwo >= 2) {
         score -= 500;
+    }
+
+    return score;
+}
+
+int PatternEvaluator::scoreSideForColor(const PatternCounts& own, const PatternCounts& opp,
+                                        int ownCenterBonus, int oppCenterBonus, Stone ownStone,
+                                        Stone forbiddenStone) noexcept {
+    if (ownCenterBonus == 0 && oppCenterBonus == 0 && own.five == 0 && opp.five == 0 &&
+        own.openFour == 0 && opp.openFour == 0 && own.closedFour == 0 && opp.closedFour == 0 &&
+        own.openThree == 0 && opp.openThree == 0 && own.closedThree == 0 && opp.closedThree == 0 &&
+        own.openTwo == 0 && opp.openTwo == 0 && own.closedTwo == 0 && opp.closedTwo == 0) {
+        return 0;
+    }
+    const int base = scoreSide(own, opp, ownCenterBonus, oppCenterBonus);
+    if (std::abs(base) >= 150000) {
+        return base;
+    }
+
+    int score = base + 300;  // Side-to-move tempo bonus.
+    if (forbiddenStone != Stone::Empty && ownStone != Stone::Empty) {
+        if (ownStone == forbiddenStone) {
+            if (own.openThree >= 2) {
+                score -= 1500;
+            }
+            if (opp.openThree >= 2) {
+                score -= 2000;
+            }
+        } else {
+            if (own.openThree >= 2) {
+                score += 2000;
+            }
+            if (opp.openThree >= 2) {
+                score += 1200;
+            }
+        }
     }
 
     return score;
@@ -372,9 +429,11 @@ int PatternEvaluator::evaluate(const Board& board, Stone perspective) const {
     }
 
     if (perspective == Stone::Black) {
-        return scoreSide(blackCounts, whiteCounts, blackCenter, whiteCenter);
+        return scoreSideForColor(blackCounts, whiteCounts, blackCenter, whiteCenter, Stone::Black,
+                                 config_.forbiddenStone);
     }
-    return scoreSide(whiteCounts, blackCounts, whiteCenter, blackCenter);
+    return scoreSideForColor(whiteCounts, blackCounts, whiteCenter, blackCenter, Stone::White,
+                             config_.forbiddenStone);
 }
 
 }  // namespace omok

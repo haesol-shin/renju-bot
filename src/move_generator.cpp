@@ -96,17 +96,32 @@ inline int evalWindow11Exact(std::uint64_t w11, std::uint64_t sc, bool forbidOve
     return total;
 }
 
-// 8-neighbor 16-bit LUT (65,536 entries * 8 bytes = 512 KB, L2/L3 resident).
-// All directional potential weights are exact multiples of 5, so dividing by 5 fits in uint16_t.
-struct alignas(8) DirLutEntry {
-    std::uint16_t blackForbid5;
-    std::uint16_t blackAllow5;
-    std::uint16_t whiteForbid5;
-    std::uint16_t whiteAllow5;
+// Compact 8-neighbor 16-bit LUT (65,536 entries * 2 bytes = 128 KB, L2 resident).
+// Unique directional potential values are interned into a 64-entry score table (256 bytes, L1D).
+struct DirLutEntry {
+    std::uint8_t blackForbidIdx;
+    std::uint8_t whiteAllowIdx;
 };
+static_assert(sizeof(DirLutEntry) == 2, "DirLutEntry must be 2 bytes");
 
 struct DirPotentialLut {
+    alignas(64) std::array<int, 64> scoreTable_{};
     std::array<DirLutEntry, 65536> entries{};
+    int uniqueCount = 0;
+
+    std::uint8_t internScore(int val) noexcept {
+        for (int i = 0; i < uniqueCount; ++i) {
+            if (scoreTable_[static_cast<std::size_t>(i)] == val) {
+                return static_cast<std::uint8_t>(i);
+            }
+        }
+        if (uniqueCount < static_cast<int>(scoreTable_.size())) {
+            const int idx = uniqueCount++;
+            scoreTable_[static_cast<std::size_t>(idx)] = val;
+            return static_cast<std::uint8_t>(idx);
+        }
+        return 0U;
+    }
 
     DirPotentialLut() {
         for (std::uint32_t key = 0; key < 65536U; ++key) {
@@ -116,10 +131,8 @@ struct DirPotentialLut {
             const std::uint64_t w11 = 0x3ULL | (neg4 << 2U) | (pos4 << 12U) | (0x3ULL << 20U);
 
             DirLutEntry e{};
-            e.blackForbid5 = static_cast<std::uint16_t>(evalWindow11Exact(w11, 1ULL, true) / 5);
-            e.blackAllow5 = static_cast<std::uint16_t>(evalWindow11Exact(w11, 1ULL, false) / 5);
-            e.whiteForbid5 = static_cast<std::uint16_t>(evalWindow11Exact(w11, 2ULL, true) / 5);
-            e.whiteAllow5 = static_cast<std::uint16_t>(evalWindow11Exact(w11, 2ULL, false) / 5);
+            e.blackForbidIdx = internScore(evalWindow11Exact(w11, 1ULL, true));
+            e.whiteAllowIdx = internScore(evalWindow11Exact(w11, 2ULL, false));
             entries[key] = e;
         }
     }
@@ -130,54 +143,80 @@ const DirPotentialLut& dirLut() noexcept {
     return kLut;
 }
 
-inline int lookupDirPotential(const std::array<DirLutEntry, 65536>& entries, std::uint64_t w11,
-                              std::uint16_t key, std::uint64_t sc, bool forbidOverline) noexcept {
-    // Only if offset -4 or +4 is our stone AND offset -5 or +5 is empty/our stone can cell ±5
-    // affect the result (overline or 5-cell gap). Handle that <0.5% case with exact w11 eval.
-    const std::uint64_t neg4 = key & 0x3U;
-    const std::uint64_t pos4 = (key >> 14U) & 0x3U;
-    if ((neg4 == sc && (w11 & 0x3ULL) != 0x3ULL) ||
-        (pos4 == sc && ((w11 >> 20U) & 0x3ULL) != 0x3ULL)) {
+inline int lookupDirPotential(const DirPotentialLut& lut, std::uint64_t w11, std::uint16_t key,
+                              std::uint64_t sc, bool forbidOverline) noexcept {
+    const bool isStandardBlack = (sc == 1ULL && forbidOverline);
+    const bool isStandardWhite = (sc == 2ULL && !forbidOverline);
+    if (!isStandardBlack && !isStandardWhite) {
         return evalWindow11Exact(w11, sc, forbidOverline);
     }
 
-    const DirLutEntry& e = entries[key];
-    if (sc == 1ULL) {
-        return static_cast<int>(forbidOverline ? e.blackForbid5 : e.blackAllow5) * 5;
+    // Only if offset -4 or +4 is our stone (with ±5 not wall), or offset -4/+4 is empty
+    // with ±5 == our stone (bridged 5-cell pattern), can cell ±5 affect the result.
+    const std::uint64_t neg4 = key & 0x3U;
+    const std::uint64_t pos4 = (key >> 14U) & 0x3U;
+    const std::uint64_t neg5 = w11 & 0x3ULL;
+    const std::uint64_t pos5 = (w11 >> 20U) & 0x3ULL;
+    if ((neg4 == sc && neg5 != 0x3ULL) || (pos4 == sc && pos5 != 0x3ULL) ||
+        (neg4 == 0ULL && neg5 == sc) || (pos4 == 0ULL && pos5 == sc)) {
+        return evalWindow11Exact(w11, sc, forbidOverline);
     }
-    return static_cast<int>(forbidOverline ? e.whiteForbid5 : e.whiteAllow5) * 5;
+
+    const DirLutEntry& e = lut.entries[key];
+    return lut.scoreTable_[isStandardBlack ? e.blackForbidIdx : e.whiteAllowIdx];
 }
 
-inline int scoreMoveFast(const Board& board, const std::array<DirLutEntry, 65536>& entries,
-                         int r, int c, std::uint64_t ownSc, std::uint64_t oppSc,
-                         bool ownForbidOverline, bool oppForbidOverline) noexcept {
+template <bool OwnIsBlack>
+inline int scoreMoveFast(const Board& board, const DirPotentialLut& lut, int r, int c) noexcept {
+    constexpr std::uint64_t kOwnSc = OwnIsBlack ? 1ULL : 2ULL;
+    constexpr std::uint64_t kOppSc = OwnIsBlack ? 2ULL : 1ULL;
+    constexpr bool kOwnForbid = OwnIsBlack;
+    constexpr bool kOppForbid = !OwnIsBlack;
+
     int attack = 0;
     int defend = 0;
     for (int dir = 0; dir < 4; ++dir) {
         const std::uint64_t w11 = board.window11(r, c, dir);
         const std::uint16_t key =
             static_cast<std::uint16_t>(((w11 >> 2U) & 0xFFULL) | ((w11 >> 4U) & 0xFF00ULL));
-        const DirLutEntry& e = entries[key];
+        const DirLutEntry& e = lut.entries[key];
         const std::uint64_t neg4 = key & 0x3U;
         const std::uint64_t pos4 = (key >> 14U) & 0x3U;
-        const bool extOpenNeg = (w11 & 0x3ULL) != 0x3ULL;
-        const bool extOpenPos = ((w11 >> 20U) & 0x3ULL) != 0x3ULL;
+        const std::uint64_t neg5 = w11 & 0x3ULL;
+        const std::uint64_t pos5 = (w11 >> 20U) & 0x3ULL;
 
-        if ((neg4 == ownSc && extOpenNeg) || (pos4 == ownSc && extOpenPos)) {
-            attack += evalWindow11Exact(w11, ownSc, ownForbidOverline);
-        } else if (ownSc == 1ULL) {
-            attack += static_cast<int>(ownForbidOverline ? e.blackForbid5 : e.blackAllow5) * 5;
+        if ((neg4 == kOwnSc && neg5 != 0x3ULL) || (pos4 == kOwnSc && pos5 != 0x3ULL) ||
+            (neg4 == 0ULL && neg5 == kOwnSc) || (pos4 == 0ULL && pos5 == kOwnSc)) {
+            attack += evalWindow11Exact(w11, kOwnSc, kOwnForbid);
+        } else if constexpr (OwnIsBlack) {
+            attack += lut.scoreTable_[e.blackForbidIdx];
         } else {
-            attack += static_cast<int>(ownForbidOverline ? e.whiteForbid5 : e.whiteAllow5) * 5;
+            attack += lut.scoreTable_[e.whiteAllowIdx];
         }
 
-        if ((neg4 == oppSc && extOpenNeg) || (pos4 == oppSc && extOpenPos)) {
-            defend += evalWindow11Exact(w11, oppSc, oppForbidOverline);
-        } else if (oppSc == 1ULL) {
-            defend += static_cast<int>(oppForbidOverline ? e.blackForbid5 : e.blackAllow5) * 5;
+        if ((neg4 == kOppSc && neg5 != 0x3ULL) || (pos4 == kOppSc && pos5 != 0x3ULL) ||
+            (neg4 == 0ULL && neg5 == kOppSc) || (pos4 == 0ULL && pos5 == kOppSc)) {
+            defend += evalWindow11Exact(w11, kOppSc, kOppForbid);
+        } else if constexpr (OwnIsBlack) {
+            defend += lut.scoreTable_[e.whiteAllowIdx];
         } else {
-            defend += static_cast<int>(oppForbidOverline ? e.whiteForbid5 : e.whiteAllow5) * 5;
+            defend += lut.scoreTable_[e.blackForbidIdx];
         }
+    }
+    const int dr = (r >= 7) ? (r - 7) : (7 - r);
+    const int dc = (c >= 7) ? (c - 7) : (7 - c);
+    return attack + (defend * 9) / 10 + (7 - (dr > dc ? dr : dc)) * 4;
+}
+
+inline int scoreMoveExact(const Board& board, int r, int c, std::uint64_t ownSc,
+                          std::uint64_t oppSc, bool ownForbidOverline,
+                          bool oppForbidOverline) noexcept {
+    int attack = 0;
+    int defend = 0;
+    for (int dir = 0; dir < 4; ++dir) {
+        const std::uint64_t w11 = board.window11(r, c, dir);
+        attack += evalWindow11Exact(w11, ownSc, ownForbidOverline);
+        defend += evalWindow11Exact(w11, oppSc, oppForbidOverline);
     }
     const int dr = (r >= 7) ? (r - 7) : (7 - r);
     const int dc = (c >= 7) ? (c - 7) : (7 - c);
@@ -188,25 +227,34 @@ inline int scoreMoveFast(const Board& board, const std::array<DirLutEntry, 65536
 
 int CandidateMoveGenerator::evaluateDirectionalPotential(const Board& board, Move m, Stone stone,
                                                          bool forbidOverline) noexcept {
-    const auto& entries = dirLut().entries;
+    const DirPotentialLut& lut = dirLut();
     const std::uint64_t sc = static_cast<std::uint64_t>(stone);
     int total = 0;
     for (int dir = 0; dir < 4; ++dir) {
         const std::uint64_t w11 = board.window11(m.r, m.c, dir);
         const std::uint16_t key =
             static_cast<std::uint16_t>(((w11 >> 2U) & 0xFFULL) | ((w11 >> 4U) & 0xFF00ULL));
-        total += lookupDirPotential(entries, w11, key, sc, forbidOverline);
+        total += lookupDirPotential(lut, w11, key, sc, forbidOverline);
     }
     return total;
 }
 
 int CandidateMoveGenerator::heuristicMoveScore(const Board& board, Move m,
                                                Stone sideToMove) const noexcept {
+    if (renjuChecker_.ruleConfig().forbiddenStone == Stone::Black) {
+        const DirPotentialLut& lut = dirLut();
+        if (sideToMove == Stone::Black) {
+            return scoreMoveFast<true>(board, lut, m.r, m.c);
+        }
+        if (sideToMove == Stone::White) {
+            return scoreMoveFast<false>(board, lut, m.r, m.c);
+        }
+    }
     const Stone opp = opposite(sideToMove);
-    return scoreMoveFast(board, dirLut().entries, m.r, m.c, static_cast<std::uint64_t>(sideToMove),
-                         static_cast<std::uint64_t>(opp),
-                         sideToMove == renjuChecker_.ruleConfig().forbiddenStone,
-                         opp == renjuChecker_.ruleConfig().forbiddenStone);
+    return scoreMoveExact(board, m.r, m.c, static_cast<std::uint64_t>(sideToMove),
+                          static_cast<std::uint64_t>(opp),
+                          sideToMove == renjuChecker_.ruleConfig().forbiddenStone,
+                          opp == renjuChecker_.ruleConfig().forbiddenStone);
 }
 
 TacticalStatus CandidateMoveGenerator::generateForSearch(
@@ -275,25 +323,40 @@ TacticalStatus CandidateMoveGenerator::generateForSearch(
     // Stage 4: Radius-2 empty cells via incremental dist2RowMask + 4-dir LUT scoring.
     const bool needForbiddenCheck =
         (!lazyForbiddenCheck) && (sideToMove == renjuChecker_.ruleConfig().forbiddenStone);
-    const auto& entries = dirLut().entries;
-    const std::uint64_t ownSc = static_cast<std::uint64_t>(sideToMove);
-    const std::uint64_t oppSc = static_cast<std::uint64_t>(opp);
-    const bool ownForbidOverline = (sideToMove == renjuChecker_.ruleConfig().forbiddenStone);
-    const bool oppForbidOverline = (opp == renjuChecker_.ruleConfig().forbiddenStone);
 
-    for (int r = 0; r < Board::kSize; ++r) {
-        std::uint16_t bits = static_cast<std::uint16_t>(board.emptyRowMask(r) & board.dist2RowMask(r));
-        while (bits != 0U) {
-            const int c = std::countr_zero(bits);
-            bits = static_cast<std::uint16_t>(bits & (bits - 1U));
-            const Move m{r, c};
-            if (needForbiddenCheck && renjuChecker_.isForbidden(board, m, sideToMove)) {
-                continue;
+    auto collectDist2 = [&](auto&& scorer) noexcept {
+        for (int r = 0; r < Board::kSize; ++r) {
+            std::uint16_t bits =
+                static_cast<std::uint16_t>(board.emptyRowMask(r) & board.dist2RowMask(r));
+            while (bits != 0U) {
+                const int c = std::countr_zero(bits);
+                bits = static_cast<std::uint16_t>(bits & (bits - 1U));
+                const Move m{r, c};
+                if (needForbiddenCheck && renjuChecker_.isForbidden(board, m, sideToMove)) {
+                    continue;
+                }
+                outMoves[static_cast<std::size_t>(outCount++)] = ScoredMove{m, scorer(r, c)};
             }
-            outMoves[static_cast<std::size_t>(outCount++)] =
-                ScoredMove{m, scoreMoveFast(board, entries, r, c, ownSc, oppSc,
-                                            ownForbidOverline, oppForbidOverline)};
         }
+    };
+
+    if (renjuChecker_.ruleConfig().forbiddenStone == Stone::Black) {
+        const DirPotentialLut& lut = dirLut();
+        if (sideToMove == Stone::Black) {
+            collectDist2(
+                [&](int r, int c) noexcept { return scoreMoveFast<true>(board, lut, r, c); });
+        } else {
+            collectDist2(
+                [&](int r, int c) noexcept { return scoreMoveFast<false>(board, lut, r, c); });
+        }
+    } else {
+        const std::uint64_t ownSc = static_cast<std::uint64_t>(sideToMove);
+        const std::uint64_t oppSc = static_cast<std::uint64_t>(opp);
+        const bool ownForbidOverline = (sideToMove == renjuChecker_.ruleConfig().forbiddenStone);
+        const bool oppForbidOverline = (opp == renjuChecker_.ruleConfig().forbiddenStone);
+        collectDist2([&](int r, int c) noexcept {
+            return scoreMoveExact(board, r, c, ownSc, oppSc, ownForbidOverline, oppForbidOverline);
+        });
     }
 
     // Stage 5: Full-board legal fallback if radius-2 yielded nothing.

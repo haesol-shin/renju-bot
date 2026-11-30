@@ -99,6 +99,7 @@ struct BotConfig {
     int hardTimeMs = 1650;
     int softTimeMs = 900;
     int ttMb = 32;
+    std::uint64_t maxNodes = 0ULL;
     std::string opening;
     bool debug = false;
     bool showBoard = false;
@@ -138,6 +139,7 @@ struct SearchContext {
     TimePoint deadline{};
     int hardTimeMs = 1650;
     int softTimeMs = 900;
+    std::uint64_t maxNodes = 0ULL;
     int turnNumber = 1;
 };
 
