@@ -101,7 +101,7 @@ void PatternEvaluator::scanLine(const Stone* line, int len, Stone stone, bool fo
         }
     }
 
-    // 2. Check 1-gap broken fours (B.BBB, BB.BB, BBB.B) and 1-gap threes (B.BB, BB.B).
+    // 2a. Check 1-gap broken fours (B.BBB, BB.BB, BBB.B) first.
     for (int r = 0; r + 1 < runCount; ++r) {
         const std::size_t idxA = static_cast<std::size_t>(r);
         const std::size_t idxB = static_cast<std::size_t>(r + 1);
@@ -117,20 +117,57 @@ void PatternEvaluator::scanLine(const Stone* line, int len, Stone stone, bool fo
             ++counts.closedFour;
             used[idxA] = true;
             used[idxB] = true;
-        } else if (combined == 3 && !used[idxA] && !used[idxB]) {
-            const bool leftOpen = canExtendWithoutOverline(line, len, a.start - 1, a.start - 2,
-                                                           stone, forbidOverline);
-            const bool rightOpen = canExtendWithoutOverline(line, len, b.end + 1, b.end + 2, stone,
-                                                            forbidOverline);
-            if (leftOpen && rightOpen) {
-                ++counts.openThree;
-                used[idxA] = true;
-                used[idxB] = true;
-            } else if (leftOpen || rightOpen) {
-                ++counts.closedThree;
-                used[idxA] = true;
-                used[idxB] = true;
-            }
+        }
+    }
+
+    // 2b. Check 1-gap OPEN threes (B.BB, BB.B) before closed threes so an overlapping
+    //     closed three (e.g., B W . W W . W .) cannot shadow a genuine open three.
+    for (int r = 0; r + 1 < runCount; ++r) {
+        const std::size_t idxA = static_cast<std::size_t>(r);
+        const std::size_t idxB = static_cast<std::size_t>(r + 1);
+        if (used[idxA] || used[idxB]) {
+            continue;
+        }
+        const StoneRun& a = runs[idxA];
+        const StoneRun& b = runs[idxB];
+
+        if (b.start != a.end + 2 || line[a.end + 1] != Stone::Empty || (a.len + b.len) != 3) {
+            continue;
+        }
+
+        const bool leftOpen =
+            canExtendWithoutOverline(line, len, a.start - 1, a.start - 2, stone, forbidOverline);
+        const bool rightOpen =
+            canExtendWithoutOverline(line, len, b.end + 1, b.end + 2, stone, forbidOverline);
+        if (leftOpen && rightOpen) {
+            ++counts.openThree;
+            used[idxA] = true;
+            used[idxB] = true;
+        }
+    }
+
+    // 2c. Check remaining 1-gap CLOSED threes.
+    for (int r = 0; r + 1 < runCount; ++r) {
+        const std::size_t idxA = static_cast<std::size_t>(r);
+        const std::size_t idxB = static_cast<std::size_t>(r + 1);
+        if (used[idxA] || used[idxB]) {
+            continue;
+        }
+        const StoneRun& a = runs[idxA];
+        const StoneRun& b = runs[idxB];
+
+        if (b.start != a.end + 2 || line[a.end + 1] != Stone::Empty || (a.len + b.len) != 3) {
+            continue;
+        }
+
+        const bool leftOpen =
+            canExtendWithoutOverline(line, len, a.start - 1, a.start - 2, stone, forbidOverline);
+        const bool rightOpen =
+            canExtendWithoutOverline(line, len, b.end + 1, b.end + 2, stone, forbidOverline);
+        if (leftOpen || rightOpen) {
+            ++counts.closedThree;
+            used[idxA] = true;
+            used[idxB] = true;
         }
     }
 

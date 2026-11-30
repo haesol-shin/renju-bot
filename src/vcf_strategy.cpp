@@ -14,6 +14,7 @@ static constexpr bool kEnableCountermoveAndMalus = true;
 static constexpr bool kEnableDynamicTime = true;
 static constexpr bool kEnableDefenseVct = true;
 static constexpr bool kEnableSafeRfp = true;
+static constexpr bool kEnableNullMove = false;
 static constexpr bool kEnableThreatAwarePruning = true;
 static constexpr bool kEnableDeferredTtMove = true;
 
@@ -23,7 +24,7 @@ constexpr int kInfScore = 10000000;
 constexpr int kMateScore = TranspositionTable::kMateScore;
 constexpr int kMateThreshold = TranspositionTable::kMateThreshold;
 constexpr std::uint64_t kTimeCheckMask = 511ULL;  // Check steady_clock every 512 nodes.
-constexpr int kHistoryMax = 30000;
+constexpr int kHistoryMax = 16384;
 constexpr int kFourThreatThreshold = 3200;
 constexpr int kOpenThreeThreshold = 2200;
 constexpr int kOpenFourCheckScore = 16200;
@@ -117,8 +118,8 @@ void VcfSearchStrategy::recordHistory(Stone sideToMove, Move m, int depth) noexc
         return;
     }
     int& h = history_[colorIndex(sideToMove)][cellIndex(m)];
-    const int bonus = depth * depth * 16;
-    h = std::min(h + bonus, kHistoryMax);
+    const int bonus = std::min(depth * depth * 32, 2048);
+    h += bonus - (h * bonus) / kHistoryMax;
 }
 
 void VcfSearchStrategy::penalizeHistory(Stone sideToMove, Move m, int depth) noexcept {
@@ -126,14 +127,14 @@ void VcfSearchStrategy::penalizeHistory(Stone sideToMove, Move m, int depth) noe
         return;
     }
     int& h = history_[colorIndex(sideToMove)][cellIndex(m)];
-    const int malus = depth * depth * 8;
-    h = std::max(0, h - malus);
+    const int malus = std::min(depth * depth * 16, 1024);
+    h += -malus - (h * malus) / kHistoryMax;
 }
 
 void VcfSearchStrategy::ageHistory() noexcept {
     for (auto& sideHist : history_) {
         for (int& h : sideHist) {
-            h >>= 1;
+            h /= 2;
         }
     }
 }
@@ -299,7 +300,7 @@ int VcfSearchStrategy::qsearch(Board& board, Stone sideToMove, int alpha, int be
 }
 
 int VcfSearchStrategy::negamax(Board& board, Stone sideToMove, int depth, int alpha, int beta,
-                               int ply, int extensions) {
+                               int ply, int extensions, bool allowNull) {
     const std::size_t p = static_cast<std::size_t>(ply);
     pvLength_[p] = 0;
 
@@ -359,6 +360,26 @@ int VcfSearchStrategy::negamax(Board& board, Stone sideToMove, int depth, int al
         const int staticEval = evaluator_->evaluateCurrent(sideToMove);
         if (staticEval - depth * kRfpMarginPerDepth >= beta) {
             return beta;
+        }
+    }
+
+    // Safe Null-Move Pruning (EXP-010): only in non-PV quiet nodes (no 5/4/open-3 for either side)
+    // and away from full-board zugzwang; never two null moves in a row.
+    if (kEnableNullMove && allowNull && !isPvNode && depth >= 3 && ply >= 1 &&
+        std::abs(beta) < kMateThreshold && noFiveFour && ts.oppOpenThree == 0 &&
+        ts.ownOpenThree == 0 && board.moveCount() < 180) {
+        const int staticEval = evaluator_->evaluateCurrent(sideToMove);
+        if (staticEval >= beta) {
+            const int r = (depth >= 6) ? 3 : 2;
+            const int nullDepth = std::max(0, depth - 1 - r);
+            const int nullScore = -negamax(board, opposite(sideToMove), nullDepth, -beta, -beta + 1,
+                                           ply + 1, extensions, false);
+            if (timeUp_) {
+                return 0;
+            }
+            if (nullScore >= beta && nullScore < kMateThreshold) {
+                return beta;
+            }
         }
     }
 

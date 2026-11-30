@@ -27,6 +27,7 @@ Quantitative record of pure C++ search algorithm and rule-based heuristic improv
 | **EXP-005** | 2026-11-30 | `v4_exp005`: 1-Step attack VCT proof searcher (<=90ms) + graduated LMR | `v4_exp004` | **60.0%** (12-8-0; Black 80.0% / White 40.0%) | 716.2 ms | 1669.6 ms | 0 / 0 | [005-vct-lmr.md](./005-vct-lmr.md) |
 | **EXP-006~008** | 2026-11-30 | `v5_exp008`: IPO/LTO + Undo evaluator + 128KB LUT + forbidden pre-filter (10.7x) + 4-Way TT + QSearch + `TimeManager` + defense VCT + Black/White asymmetric eval (`rif26` 52 games, **+182.1 Elo, LOS 100.0%**) | `v4_base` | **73.1%** (38-13-1, score 74.0%; Black 84.6% / White 61.5%) | 749.2 ms | 1737.9 ms | 0 / 0 | [006-v5-full-opt.md](./006-v5-full-opt.md) |
 | **EXP-009** | 2026-11-30 | `v6_exp009`: Counter-four bugfix + QSearch O(1) gating + Root PVS/Aspiration + safe RFP/Threat-Aware + Deferred TT-Move + line cache + branchless Proximity + D4 `OpeningBook` + `--level 1..5` (`rif26` 52 games Book OFF, **+125.4 Elo, LOS 99.9%**, 1.98x NPS) | `v5_exp008` | **67.3%** (35-17-0; Black 80.8% / White 53.8%) | 770.3 ms | 1725.3 ms | 0 / 0 | [007-exp009-search-hw-book.md](./007-exp009-search-hw-book.md) |
+| **EXP-010** | 2026-11-30 | A/B verification: rejected 2D combo (`-20.1`) & NMP (LTC `+0.0`); adopted `scanLine` 1-gap bugfix + History Gravity + D4 4-5 ply `OpeningBook` (d12-14 verified, 88 positions) + Web UI slider/review upgrade | `v6_exp009` | 50.0% (LTC 25-25-2; NMP disabled) | 834.9 ms | 1789.5 ms | 0 / 0 | [008-exp010-eval-search-book.md](./008-exp010-eval-search-book.md) |
 
 ---
 

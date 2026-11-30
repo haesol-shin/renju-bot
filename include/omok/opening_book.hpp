@@ -17,7 +17,7 @@ class OpeningBook {
 public:
     static constexpr int kCenter = kBoardSize / 2;  // (7, 7)
     static constexpr int kSymmetryCount = 8;        // 4 rotations x 2 reflections
-    static constexpr int kMaxBookMoves = 3;         // book answers when moveCount() < 3
+    static constexpr int kMaxBookMoves = 5;         // book answers when moveCount() < 5 (plies 1..5)
 
     // D4 transform `t` (0..7) of `m` around the board centre. t = rot + 4 * reflect.
     static Move transform(Move m, int t) noexcept;

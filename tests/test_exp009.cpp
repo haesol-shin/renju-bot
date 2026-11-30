@@ -93,6 +93,15 @@ void testTacticalSummaryBasics() {
         ev.reset(board);
         EXPECT(ev.tacticalSummary(Stone::Black).ownFour >= 1);
     }
+
+    {  // Overlapping 1-gap pairs: B W . W W . W . must count the open three (W W . W),
+       // not lose it to the preceding blocked closed three (B W . W W).
+        Board board;
+        place(board, {{7, 1}, {0, 0}, {0, 2}, {0, 4}}, {{7, 2}, {7, 4}, {7, 5}, {7, 7}});
+        ev.reset(board);
+        EXPECT(ev.tacticalSummary(Stone::White).ownOpenThree >= 1);
+        EXPECT(ev.tacticalSummary(Stone::Black).oppOpenThree >= 1);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -291,11 +300,17 @@ void testOpeningBook() {
         EXPECT(book.choose(board, Stone::Black, renju) == (Move{7, 7}));
     }
 
-    // Every D4 image of every book position (plies 1..2) answers with the image of the reply.
+    // Every D4 image of every book position (plies 1..4) answers with the image of the reply.
     const std::vector<std::vector<Move>> baseLines = {
         {{7, 7}},
         {{7, 7}, {6, 6}},
         {{7, 7}, {7, 8}},
+        {{7, 7}, {6, 6}, {7, 5}},
+        {{7, 7}, {7, 8}, {9, 8}},
+        {{7, 7}, {7, 8}, {6, 8}},
+        {{7, 7}, {7, 8}, {6, 9}},
+        {{7, 7}, {6, 6}, {7, 5}, {7, 6}},
+        {{7, 7}, {7, 8}, {9, 8}, {8, 9}},
     };
     for (const auto& line : baseLines) {
         Board base;
@@ -348,11 +363,11 @@ void testOpeningBook() {
         EXPECT(book.choose(b2, Stone::White, renju) == (Move{11, 4}));
     }
 
-    // Beyond the book range: no answer.
+    // Beyond the book range (5 moves played): no answer.
     {
         Board board;
-        place(board, {{7, 7}, {7, 9}}, {{6, 6}, {8, 8}});
-        EXPECT(!book.choose(board, Stone::Black, renju).isValid());
+        place(board, {{7, 7}, {7, 9}, {5, 5}}, {{6, 6}, {8, 8}});
+        EXPECT(!book.choose(board, Stone::White, renju).isValid());
     }
 
     // Unknown ply-2 line: no answer (search takes over).

@@ -62,7 +62,7 @@ private:
     RootSearchOutcome searchRoot(Board& board, Stone sideToMove, int depth, int alpha, int beta,
                                  const std::vector<Move>& rootOrder);
     int negamax(Board& board, Stone sideToMove, int depth, int alpha, int beta, int ply,
-                int extensions);
+                int extensions, bool allowNull = true);
     int qsearch(Board& board, Stone sideToMove, int alpha, int beta, int ply, int qDepth);
     bool checkTimeout() noexcept;
     void recordKiller(int ply, Move m) noexcept;

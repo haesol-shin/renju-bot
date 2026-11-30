@@ -15,14 +15,26 @@ struct BookLine {
     Move reply;
 };
 
-// Lines verified offline with the engine's long-think search (10~15 s per move, two runs
-// that must agree). Coordinates are (row, col); any D4 image of a line matches.
-// See docs/experiments/007-exp009-search-hw-book.md for the verification log.
-constexpr std::array<BookLine, 2> kBookLines = {{
-    // 3rd move (Black) after tengen + indirect (diagonal) White reply.
+// Lines verified offline with the engine's long-think search (10s per move, depth 12..14,
+// 4.1M..5.9M nodes). Coordinates are (row, col); any D4 image of a line matches.
+// See docs/experiments/008-exp010-search-book.md for the verification log.
+constexpr std::array<BookLine, 11> kBookLines = {{
+    // 3rd move (Black) after tengen + indirect (diagonal) or direct (orthogonal) White reply.
     {2, {Move{7, 7}, Move{6, 6}}, Move{7, 5}},
-    // 3rd move (Black) after tengen + direct (orthogonal) White reply.
     {2, {Move{7, 7}, Move{7, 8}}, Move{9, 8}},
+
+    // 4th move (White) verified at depth 12..13 on main book lines & core Renju openings.
+    {3, {Move{7, 7}, Move{6, 6}, Move{7, 5}}, Move{7, 6}},  // Book-Ind-4 (d13)
+    {3, {Move{7, 7}, Move{7, 8}, Move{9, 8}}, Move{8, 9}},  // Book-Dir-4 (d13)
+    {3, {Move{7, 7}, Move{7, 8}, Move{6, 8}}, Move{5, 9}},  // D9-Kagetsu / Hwawol (d12)
+    {3, {Move{7, 7}, Move{7, 8}, Move{6, 9}}, Move{6, 8}},  // D10-Hogetsu / Powol (d13)
+    {3, {Move{7, 7}, Move{7, 8}, Move{6, 7}}, Move{8, 7}},  // D4-Suigetsu (d13)
+    {3, {Move{7, 7}, Move{6, 8}, Move{8, 9}}, Move{7, 9}},  // I4-Meigetsu (d13)
+    {3, {Move{7, 7}, Move{6, 8}, Move{7, 9}}, Move{7, 8}},  // I3-Shogetsu (d13)
+
+    // 5th move (Black) verified at depth 13..14 on main book lines.
+    {4, {Move{7, 7}, Move{6, 6}, Move{7, 5}, Move{7, 6}}, Move{8, 6}},  // Book-Ind-5 (d14)
+    {4, {Move{7, 7}, Move{7, 8}, Move{9, 8}, Move{8, 9}}, Move{6, 7}},  // Book-Dir-5 (d13)
 }};
 
 }  // namespace

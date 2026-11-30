@@ -417,6 +417,35 @@
     min-width: 72px;
     text-align: right;
   }
+  .level-slider-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .level-slider-row input[type="range"] {
+    flex: 1;
+    accent-color: var(--accent);
+    cursor: pointer;
+  }
+  .level-slider-row input[type="range"]:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+  }
+  .level-pill {
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 700;
+    min-width: 42px;
+    text-align: center;
+    padding: 2px 6px;
+    border-radius: 6px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+  }
+  .drop-active {
+    outline: 2px dashed var(--accent);
+    outline-offset: -4px;
+  }
 
   .metrics-grid {
     display: grid;
@@ -592,11 +621,18 @@
           </label>
           <label class="field">
             <span class="lbl">난이도</span>
-            <select id="hBotStrat"></select>
+            <div class="level-slider-row">
+              <input id="hBotLevel" type="range" min="1" max="5" step="1" value="5" />
+              <span id="hBotLevelVal" class="level-pill">Lv.5</span>
+            </div>
           </label>
           <details class="adv-details">
-            <summary>고급 설정 (직접 경로 · 인자 · X-Ray)</summary>
+            <summary>고급 설정 (전략 · 직접 경로 · 인자 · X-Ray)</summary>
             <div class="adv-body">
+              <label class="field">
+                <span class="lbl">전략 (선택 시 레벨 무시)</span>
+                <select id="hBotStrat"></select>
+              </label>
               <label class="field">
                 <span class="lbl">직접 경로 (선택 시 우선)</span>
                 <input id="hBotPath" type="text" placeholder="예: build/release/omok_bot.exe" />
@@ -605,7 +641,10 @@
                 <span class="lbl">추가 인자</span>
                 <input id="hBotArgs" type="text" placeholder="--tt-mb 32" />
               </label>
-              <label class="chk"><input id="hBotDebug" type="checkbox" checked /> X-Ray 텔레메트리 (--debug)</label>
+              <div class="row-flex">
+                <label class="chk"><input id="hBotDebug" type="checkbox" checked /> --debug</label>
+                <label class="chk"><input id="hBotNoBook" type="checkbox" /> --no-book</label>
+              </div>
             </div>
           </details>
         </div>
@@ -620,16 +659,10 @@
         </div>
         <div class="sub-box">
           <h4>Bot A</h4>
-          <div class="row-2">
-            <label class="field">
-              <span class="lbl">이름</span>
-              <input id="aName" type="text" value="BotA" />
-            </label>
-            <label class="field">
-              <span class="lbl">난이도</span>
-              <select id="aStrat"></select>
-            </label>
-          </div>
+          <label class="field">
+            <span class="lbl">이름</span>
+            <input id="aName" type="text" value="BotA" />
+          </label>
           <label class="field">
             <span class="lbl">실행 파일</span>
             <div class="row-flex" style="flex-wrap:nowrap;">
@@ -637,9 +670,20 @@
               <button type="button" class="btn btn-sm" data-pick-target="a">파일 찾기</button>
             </div>
           </label>
+          <label class="field">
+            <span class="lbl">난이도</span>
+            <div class="level-slider-row">
+              <input id="aLevel" type="range" min="1" max="5" step="1" value="5" />
+              <span id="aLevelVal" class="level-pill">Lv.5</span>
+            </div>
+          </label>
           <details class="adv-details">
             <summary>고급 설정</summary>
             <div class="adv-body">
+              <label class="field">
+                <span class="lbl">전략 (선택 시 레벨 무시)</span>
+                <select id="aStrat"></select>
+              </label>
               <div class="row-2">
                 <label class="field">
                   <span class="lbl">직접 경로</span>
@@ -650,23 +694,20 @@
                   <input id="aArgs" type="text" placeholder="" />
                 </label>
               </div>
-              <label class="chk"><input id="aDebug" type="checkbox" checked /> --debug</label>
+              <div class="row-flex">
+                <label class="chk"><input id="aDebug" type="checkbox" checked /> --debug</label>
+                <label class="chk"><input id="aNoBook" type="checkbox" /> --no-book</label>
+              </div>
             </div>
           </details>
         </div>
 
         <div class="sub-box">
           <h4>Bot B</h4>
-          <div class="row-2">
-            <label class="field">
-              <span class="lbl">이름</span>
-              <input id="bName" type="text" value="BotB" />
-            </label>
-            <label class="field">
-              <span class="lbl">난이도</span>
-              <select id="bStrat"></select>
-            </label>
-          </div>
+          <label class="field">
+            <span class="lbl">이름</span>
+            <input id="bName" type="text" value="BotB" />
+          </label>
           <label class="field">
             <span class="lbl">실행 파일</span>
             <div class="row-flex" style="flex-wrap:nowrap;">
@@ -674,9 +715,20 @@
               <button type="button" class="btn btn-sm" data-pick-target="b">파일 찾기</button>
             </div>
           </label>
+          <label class="field">
+            <span class="lbl">난이도</span>
+            <div class="level-slider-row">
+              <input id="bLevel" type="range" min="1" max="5" step="1" value="3" />
+              <span id="bLevelVal" class="level-pill">Lv.3</span>
+            </div>
+          </label>
           <details class="adv-details">
             <summary>고급 설정</summary>
             <div class="adv-body">
+              <label class="field">
+                <span class="lbl">전략 (선택 시 레벨 무시)</span>
+                <select id="bStrat"></select>
+              </label>
               <div class="row-2">
                 <label class="field">
                   <span class="lbl">직접 경로</span>
@@ -687,7 +739,10 @@
                   <input id="bArgs" type="text" placeholder="" />
                 </label>
               </div>
-              <label class="chk"><input id="bDebug" type="checkbox" checked /> --debug</label>
+              <div class="row-flex">
+                <label class="chk"><input id="bDebug" type="checkbox" checked /> --debug</label>
+                <label class="chk"><input id="bNoBook" type="checkbox" /> --no-book</label>
+              </div>
             </div>
           </details>
         </div>
@@ -742,7 +797,7 @@
       </div>
 
       <div class="row-flex">
-        <button id="btnCreateStart" class="btn btn-primary" style="flex:1;">방 생성 및 시작</button>
+        <button id="btnCreateStart" class="btn btn-primary" style="flex:1;">대국 시작</button>
         <button id="btnStopMatch" class="btn btn-danger" disabled>중단</button>
       </div>
     </div>
@@ -816,6 +871,7 @@
         <div class="row-flex">
           <span id="resultBannerReason" class="badge badge-neutral"></span>
           <button id="btnRematch" class="btn btn-primary btn-sm hidden" type="button">다시 두기</button>
+          <button id="btnRematchSwap" class="btn btn-sm hidden" type="button">흑/백 바꿔서 한 판 더</button>
         </div>
       </div>
 
@@ -852,7 +908,10 @@
           <button id="btnUndo" class="btn btn-sm hidden">무르기 (Undo)</button>
           <button id="btnBranchHuman" class="btn btn-sm" disabled>이 장면부터 사람으로 이어 두기</button>
         </div>
-        <button id="btnCopyCpp" class="btn btn-sm" disabled>C++ 단위 테스트 스니펫 복사</button>
+        <div class="row-flex">
+          <button id="btnSavePng" class="btn btn-sm">PNG 저장</button>
+          <button id="btnCopyCpp" class="btn btn-sm" disabled>C++ 단위 테스트 스니펫 복사</button>
+        </div>
       </div>
     </div>
   </section>
@@ -897,10 +956,12 @@
       </div>
     </div>
 
-    <div class="card">
+    <div class="card" id="gamesCard">
       <div class="card-title">
         <span>대국 결과 및 기보</span>
         <div class="row-flex">
+          <input id="importJsonInput" type="file" accept=".json,.jsonl" class="hidden" />
+          <button id="btnImportJson" class="btn btn-sm" title="JSON/JSONL 기보 파일을 불러오거나 이 카드에 드래그&드롭">기보 불러오기</button>
           <button id="btnExportJson" class="btn btn-sm" disabled>기보 JSON 저장</button>
           <button id="btnCopyMd" class="btn btn-sm" disabled>Markdown 표 복사</button>
         </div>
@@ -1013,15 +1074,11 @@
       }
 
       const stratItems = [
-        { value: 'level:1', label: 'Lv.1 (입문 · greedy)' },
-        { value: 'level:2', label: 'Lv.2 (초급 · 1.5K 노드)' },
-        { value: 'level:3', label: 'Lv.3 (중급 · 8K 노드)' },
-        { value: 'level:4', label: 'Lv.4 (고급 · 35K 노드)' },
-        { value: 'level:5', label: 'Lv.5 (최강 · 2.0s 풀파워)' },
-        { value: 'alphabeta', label: '전략: alphabeta' },
-        { value: 'id_tt', label: '전략: id_tt' },
-        { value: 'vcf', label: '전략: vcf' },
-        { value: '', label: '(기본)' },
+        { value: '', label: '(레벨 따름)' },
+        { value: 'greedy', label: 'greedy' },
+        { value: 'alphabeta', label: 'alphabeta' },
+        { value: 'id_tt', label: 'id_tt' },
+        { value: 'vcf', label: 'vcf' },
       ];
 
       const prevSel = {
@@ -1032,11 +1089,22 @@
       populateSelect($('hBotStrat'), stratItems);
       populateSelect($('aStrat'), stratItems);
       populateSelect($('bStrat'), stratItems);
-      $('hBotStrat').value = 'level:5';
-      $('aStrat').value = 'level:5';
+      $('hBotStrat').value = '';
+      $('aStrat').value = '';
+      $('bStrat').value = '';
 
       // Auto-select custom bot (e.g. bots/my_bot.exe) in Bot B if present, and disable built-in flags for external bots
       const isBuiltinBot = (p) => /(?:^|[\\/])omok_bot(?:\.exe)?$/i.test(String(p || ''));
+      const syncLevelUi = (prefix) => {
+        const pathInput = $(prefix + 'Path').value.trim();
+        const exe = pathInput || $(prefix + 'Select').value;
+        const builtin = isBuiltinBot(exe);
+        const slider = $(prefix + 'Level');
+        const badge = $(prefix + 'LevelVal');
+        slider.disabled = !builtin;
+        badge.textContent = builtin ? `Lv.${slider.value}` : '-';
+      };
+
       const customBot = exeItems.find(e => !isBuiltinBot(e.value));
       if (prevSel.hBot && exeItems.some(e => e.value === prevSel.hBot)) $('hBotSelect').value = prevSel.hBot;
       if (prevSel.a && exeItems.some(e => e.value === prevSel.a)) $('aSelect').value = prevSel.a;
@@ -1047,12 +1115,18 @@
         $('bName').value = customBot.label.replace(/^bots\//, '').replace(/\.exe$/i, '');
         $('bStrat').value = '';
         $('bDebug').checked = false;
-      } else {
-        $('bStrat').value = 'level:3';
       }
 
-      const syncExternalDefaults = (selId, stratId, dbgId, nameId) => {
+      syncLevelUi('hBot');
+      syncLevelUi('a');
+      syncLevelUi('b');
+
+      const syncExternalDefaults = (prefix, nameId) => {
+        const selId = prefix + 'Select';
+        const stratId = prefix + 'Strat';
+        const dbgId = prefix + 'Debug';
         const val = $(selId).value;
+        syncLevelUi(prefix);
         if (!val) return;
         if (!isBuiltinBot(val)) {
           $(stratId).value = '';
@@ -1065,9 +1139,13 @@
       };
       if (!state._botSelectBound) {
         state._botSelectBound = true;
-        $('aSelect').addEventListener('change', () => syncExternalDefaults('aSelect', 'aStrat', 'aDebug', 'aName'));
-        $('bSelect').addEventListener('change', () => syncExternalDefaults('bSelect', 'bStrat', 'bDebug', 'bName'));
-        $('hBotSelect').addEventListener('change', () => syncExternalDefaults('hBotSelect', 'hBotStrat', 'hBotDebug', null));
+        ['hBot', 'a', 'b'].forEach(prefix => {
+          $(prefix + 'Level').addEventListener('input', () => syncLevelUi(prefix));
+          $(prefix + 'Path').addEventListener('input', () => syncLevelUi(prefix));
+        });
+        $('aSelect').addEventListener('change', () => syncExternalDefaults('a', 'aName'));
+        $('bSelect').addEventListener('change', () => syncExternalDefaults('b', 'bName'));
+        $('hBotSelect').addEventListener('change', () => syncExternalDefaults('hBot', null));
         document.querySelectorAll('[data-pick-target]').forEach(btn => {
           btn.addEventListener('click', async () => {
             const target = btn.dataset.pickTarget;
@@ -1076,12 +1154,10 @@
               const res = await api('POST', '/api/pick-local-bot', {});
               if (res && !res.cancelled && res.path) {
                 await loadLocalBots();
-                const selId = target === 'hBot' ? 'hBotSelect' : (target + 'Select');
-                const stratId = target === 'hBot' ? 'hBotStrat' : (target + 'Strat');
-                const dbgId = target === 'hBot' ? 'hBotDebug' : (target + 'Debug');
+                const selId = target + 'Select';
                 const nameId = target === 'hBot' ? null : (target + 'Name');
                 $(selId).value = res.path;
-                syncExternalDefaults(selId, stratId, dbgId, nameId);
+                syncExternalDefaults(target, nameId);
                 showToast(`선택 완료: ${res.label}`);
               }
             } catch (err) {
@@ -1112,10 +1188,10 @@
     $('remoteLobbyCard').classList.toggle('hidden', mode !== 'remote_bot_vs_bot');
     const hasRemoteRoom = Boolean(state.room && state.room.mode === 'remote_bot_vs_bot');
     if (mode === 'remote_bot_vs_bot') {
-      $('btnCreateStart').textContent = hasRemoteRoom ? '새 원격 방 만들기' : '원격 방 생성';
+      $('btnCreateStart').textContent = hasRemoteRoom ? '새 원격 방 생성' : '원격 방 생성';
       $('btnCreateStart').classList.toggle('btn-primary', !hasRemoteRoom);
     } else {
-      $('btnCreateStart').textContent = mode === 'human_vs_bot' ? '대국 시작' : '방 생성 및 시작';
+      $('btnCreateStart').textContent = '대국 시작';
       $('btnCreateStart').classList.add('btn-primary');
     }
   }
@@ -1146,48 +1222,58 @@
     const pathInput = $(prefix + 'Path').value.trim();
     const selVal = $(prefix + 'Select').value;
     const executable = pathInput || selVal;
-    const strategy = $(prefix + 'Strat').value;
-    const args = $(prefix + 'Args').value.trim();
+    const stratOverride = $(prefix + 'Strat').value;
+    const slider = $(prefix + 'Level');
+    const strategy = stratOverride || (!slider.disabled ? `level:${slider.value}` : '');
+    let args = $(prefix + 'Args').value.trim();
+    const noBookEl = $(prefix + 'NoBook');
+    if (noBookEl && noBookEl.checked && !args.includes('--no-book')) {
+      args = (args ? args + ' ' : '') + '--no-book';
+    }
     const debug = $(prefix + 'Debug').checked;
     const nameEl = $(prefix + 'Name');
     const name = nameEl ? nameEl.value.trim() : fallbackName;
     return { executable, strategy, args, debug, name };
   }
 
+  function buildRoomPayload() {
+    const payload = {
+      mode: state.mode,
+      games: state.mode === 'human_vs_bot' ? 1 : Math.max(1, Math.min(100, parseInt($('gamesInput').value || '2', 10))),
+      swap_colors: $('swapColors').checked,
+      opening_mode: $('openingMode').value,
+      time_limit_ms: parseInt($('timeLimitMs').value, 10),
+      warn_ms: 1800,
+      delay_ms: parseInt($('delayMs').value, 10),
+      human_color: state.humanColor,
+    };
+    if (state.mode === 'human_vs_bot') {
+      const bot = readBotSpec('hBot', 'LocalBot');
+      if (!bot.executable) {
+        showToast('로컬 봇 실행 파일 경로를 선택하거나 입력하세요.');
+        return null;
+      }
+      payload.bot_b = bot;
+    } else if (state.mode === 'local_bot_vs_bot') {
+      payload.bot_a = readBotSpec('a', 'BotA');
+      payload.bot_b = readBotSpec('b', 'BotB');
+      if (!payload.bot_a.executable || !payload.bot_b.executable) {
+        showToast('Bot A와 Bot B의 실행 파일 경로를 모두 지정하세요.');
+        return null;
+      }
+    }
+    return payload;
+  }
+
   $('btnCreateStart').addEventListener('click', async () => {
     try {
-      const payload = {
-        mode: state.mode,
-        games: state.mode === 'human_vs_bot' ? 1 : Math.max(1, Math.min(100, parseInt($('gamesInput').value || '2', 10))),
-        swap_colors: $('swapColors').checked,
-        opening_mode: $('openingMode').value,
-        time_limit_ms: parseInt($('timeLimitMs').value, 10),
-        warn_ms: 1800,
-        delay_ms: parseInt($('delayMs').value, 10),
-        human_color: state.humanColor,
-      };
-      if (state.mode === 'human_vs_bot') {
-        const bot = readBotSpec('hBot', 'LocalBot');
-        if (!bot.executable) {
-          showToast('로컬 봇 실행 파일 경로를 선택하거나 입력하세요.');
-          return;
-        }
-        payload.bot_b = bot;
-      } else if (state.mode === 'local_bot_vs_bot') {
-        payload.bot_a = readBotSpec('a', 'BotA');
-        payload.bot_b = readBotSpec('b', 'BotB');
-        if (!payload.bot_a.executable || !payload.bot_b.executable) {
-          showToast('Bot A와 Bot B의 실행 파일 경로를 모두 지정하세요.');
-          return;
-        }
-      }
-
+      const payload = buildRoomPayload();
+      if (!payload) return;
       const created = await api('POST', '/api/rooms', payload);
       state.roomCode = created.code;
       state.selectedGameIndex = null;
       state.viewPly = null;
       state.room = created.room;
-
       if (state.mode !== 'remote_bot_vs_bot') {
         state.room = await api('POST', `/api/rooms/${created.code}/start`);
         showToast(`방 ${created.code} 대국을 시작했습니다.`);
@@ -2064,7 +2150,7 @@
       return;
     }
 
-    $('hdrRoomBadge').textContent = `ROOM ${r.code}`;
+    $('hdrRoomBadge').textContent = r.mode === 'imported' ? `IMPORT (${r.code})` : `ROOM ${r.code}`;
     $('hdrRoomBadge').className = 'badge badge-blue';
 
     const stMap = {
@@ -2235,9 +2321,11 @@
       $('resultBannerText').textContent = winTxt + (game.detail ? ` — ${game.detail}` : '');
       $('resultBannerReason').textContent = game.reason || '';
       $('btnRematch').classList.toggle('hidden', !(r && r.mode === 'human_vs_bot'));
+      $('btnRematchSwap').classList.toggle('hidden', !(r && r.mode === 'human_vs_bot'));
     } else {
       $('resultBanner').classList.add('hidden');
       $('btnRematch').classList.add('hidden');
+      $('btnRematchSwap').classList.add('hidden');
     }
 
     $('plySlider').max = total;
@@ -2387,6 +2475,138 @@
     } catch (err) {
       showToast('다시 두기 실패: ' + err.message);
     }
+  });
+
+  $('btnRematchSwap').addEventListener('click', async () => {
+    if (!state.room || state.room.mode !== 'human_vs_bot') return;
+    try {
+      state.humanColor = (state.humanColor === 'BLACK') ? 'WHITE' : 'BLACK';
+      document.querySelectorAll('#humanColorGroup .pill').forEach(p => {
+        p.classList.toggle('active', p.dataset.val === state.humanColor);
+      });
+      const payload = buildRoomPayload();
+      if (!payload) return;
+      const created = await api('POST', '/api/rooms', payload);
+      state.roomCode = created.code;
+      state.selectedGameIndex = null;
+      state.viewPly = null;
+      state.room = await api('POST', `/api/rooms/${created.code}/start`);
+      renderAll();
+      startPolling();
+      showToast(`선후공 교대(${state.humanColor === 'BLACK' ? '흑' : '백'})로 새 판을 시작했습니다.`);
+    } catch (err) {
+      showToast('교대 재대국 실패: ' + err.message);
+    }
+  });
+
+  $('btnSavePng').addEventListener('click', () => {
+    const a = document.createElement('a');
+    a.href = boardCanvas.toDataURL('image/png');
+    const g = getActiveGameObj();
+    const ply = g ? getDisplayedPly(g) : 0;
+    a.download = `omok-board-${state.roomCode || 'view'}-ply${ply}.png`;
+    a.click();
+    showToast('보드 PNG 이미지를 저장했습니다.');
+  });
+
+  function loadImportedRecordText(text, fileName) {
+    const trimmed = String(text || '').trim();
+    if (!trimmed) {
+      showToast('비어 있는 파일입니다.');
+      return;
+    }
+    let games = [];
+    try {
+      if (trimmed.startsWith('{') && !trimmed.includes('\n{')) {
+        const obj = JSON.parse(trimmed);
+        if (Array.isArray(obj.games)) games = obj.games;
+        else if (Array.isArray(obj.moves)) games = [obj];
+      } else if (trimmed.startsWith('[')) {
+        const arr = JSON.parse(trimmed);
+        if (Array.isArray(arr)) games = arr;
+      } else {
+        // JSONL (one JSON object per line, e.g. tools/arena.py --out)
+        for (const line of trimmed.split(/\r?\n/)) {
+          const s = line.trim();
+          if (s) games.push(JSON.parse(s));
+        }
+      }
+    } catch (err) {
+      showToast('기보 파싱 실패: ' + err.message);
+      return;
+    }
+    if (!games.length) {
+      showToast('불러올 대국 기보가 없습니다.');
+      return;
+    }
+    const normalized = games.map((g, idx) => ({
+      game_index: g.game_index || (idx + 1),
+      opening_name: g.opening_name || null,
+      black: g.black || 'Black',
+      white: g.white || 'White',
+      winner_name: g.winner_name || (g.winner && g.winner !== 'DRAW' ? g.winner : null),
+      winner_color: g.winner_color || null,
+      reason: g.reason || 'IMPORTED',
+      detail: g.detail || '',
+      total_moves: g.total_moves || (g.moves ? g.moves.length : 0),
+      blunder_turns: g.blunder_turns || [],
+      moves: (g.moves || []).map((m, mi) => ({
+        turn: m.turn || (mi + 1),
+        color: m.color || ((mi % 2 === 0) ? 'BLACK' : 'WHITE'),
+        side: m.side || ((mi % 2 === 0) ? 'A' : 'B'),
+        row: m.row,
+        col: m.col,
+        is_opening: Boolean(m.is_opening),
+        time_ms: typeof m.time_ms === 'number' ? m.time_ms : 0,
+        metrics: m.metrics || null,
+      })),
+    }));
+    if (state.pollTimer) {
+      clearInterval(state.pollTimer);
+      state.pollTimer = null;
+    }
+    state.roomCode = fileName.replace(/\.(jsonl|json)$/i, '').slice(0, 16) || 'LOCAL';
+    state.room = {
+      code: state.roomCode,
+      mode: 'imported',
+      status: 'finished',
+      config: { time_limit_ms: 2000, warn_ms: 1800 },
+      games: normalized,
+      current_game: null,
+      summary: { total_games: 0, reason_counts: {}, markdown: '' },
+    };
+    state.selectedGameIndex = normalized[0].game_index;
+    state.viewPly = normalized[0].moves.length;
+    renderAll();
+    showToast(`기보 ${normalized.length}판을 불러왔습니다. (←/→ 키로 복기 가능)`);
+  }
+
+  $('btnImportJson').addEventListener('click', () => $('importJsonInput').click());
+  $('importJsonInput').addEventListener('change', (ev) => {
+    const file = ev.target.files && ev.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => loadImportedRecordText(reader.result, file.name);
+    reader.readAsText(file, 'utf-8');
+    ev.target.value = '';
+  });
+
+  const dropTargets = [$('gamesCard'), boardCanvas];
+  dropTargets.forEach(el => {
+    el.addEventListener('dragover', (ev) => {
+      ev.preventDefault();
+      el.classList.add('drop-active');
+    });
+    el.addEventListener('dragleave', () => el.classList.remove('drop-active'));
+    el.addEventListener('drop', (ev) => {
+      ev.preventDefault();
+      el.classList.remove('drop-active');
+      const file = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => loadImportedRecordText(reader.result, file.name);
+      reader.readAsText(file, 'utf-8');
+    });
   });
 
   $('btnDismissInvite').addEventListener('click', () => {
