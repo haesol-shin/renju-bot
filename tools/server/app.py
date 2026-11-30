@@ -18,6 +18,7 @@ import ipaddress
 import json
 import hmac
 import math
+import os
 import re
 from pathlib import Path
 import sys
@@ -92,7 +93,9 @@ def build_launcher_bat(origin: str, code: str) -> str:
 class OmokHTTPServer(ThreadingHTTPServer):
     """ThreadingHTTPServer holding shared RoomManager state."""
 
-    allow_reuse_address = True
+    # On Windows, SO_REUSEADDR allows silent port hijacking/double-binding where the oldest
+    # process keeps receiving traffic. Disable it on Windows so busy ports raise OSError cleanly.
+    allow_reuse_address = (os.name != "nt")
     daemon_threads = True
 
     def __init__(
