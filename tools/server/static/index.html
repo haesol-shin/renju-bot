@@ -900,7 +900,10 @@
     <div class="card">
       <div class="card-title">
         <span>대국 결과 및 기보</span>
-        <button id="btnCopyMd" class="btn btn-sm" disabled>Markdown 결과 표 복사</button>
+        <div class="row-flex">
+          <button id="btnExportJson" class="btn btn-sm" disabled>기보 JSON 저장</button>
+          <button id="btnCopyMd" class="btn btn-sm" disabled>Markdown 표 복사</button>
+        </div>
       </div>
       <table class="stats">
         <thead>
@@ -1998,6 +2001,37 @@
     copyText(md, 'Markdown 결과 표를 클립보드에 복사했습니다.');
   });
 
+  $('btnExportJson').addEventListener('click', () => {
+    const r = state.room;
+    if (!r || !r.games || !r.games.length) return;
+    // Export pure game records (moves, timings, outcomes) without internal bot metrics.
+    const cleanGames = r.games.map(g => ({
+      game_index: g.game_index,
+      opening_name: g.opening_name || null,
+      black: g.black,
+      white: g.white,
+      winner: g.winner_name || 'DRAW',
+      winner_color: g.winner_color || null,
+      reason: g.reason,
+      detail: g.detail || '',
+      total_moves: g.total_moves,
+      moves: (g.moves || []).map(m => ({
+        turn: m.turn,
+        color: m.color,
+        row: m.row,
+        col: m.col,
+        time_ms: typeof m.time_ms === 'number' ? Number(m.time_ms.toFixed(1)) : 0,
+      })),
+    }));
+    const blob = new Blob([JSON.stringify({ room: r.code, games: cleanGames }, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `omok-games-${r.code || 'match'}.json`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+    showToast('기보 JSON 파일을 저장했습니다.');
+  });
+
   $('chkLossesOnly').addEventListener('change', renderSummaryAndGames);
 
   async function copyText(text, okMsg) {
@@ -2231,8 +2265,10 @@
       tbody.innerHTML = '<tr><td colspan="5" class="muted" style="text-align:center;">완료된 대국이 없습니다.</td></tr>';
       reasonBox.innerHTML = '';
       $('btnCopyMd').disabled = true;
+      $('btnExportJson').disabled = true;
     } else {
       $('btnCopyMd').disabled = false;
+      $('btnExportJson').disabled = false;
       const bots = [r.summary.bot_a, r.summary.bot_b];
       tbody.innerHTML = bots.map(b => {
         const warnCls = b.warn_turns > 0 ? 'style="color:#fcd34d;font-weight:700;"' : '';

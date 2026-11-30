@@ -25,6 +25,7 @@ Quantitative record of pure C++ search algorithm and rule-based heuristic improv
 | **EXP-003** | 2026-11-29 | `v4 (vcf)`: Attack/defense VCF (<=400ms) + opening heuristics + White forbidden-move trap + tiered tactical ordering + immediate winning cutoff | `v3 (id_tt)` | **70.0%** (14-5-1, score 72.5%; Black 70.0% / White 70.0%) | 847.9 ms | 1672.3 ms | 0 / 0 | [003-v4-vs-v3.md](./003-v4-vs-v3.md) |
 | **EXP-004** | 2026-11-30 | `v4_exp004`: 4-direction 64-bit bitlines + 65,536 LUT + `<bit>` proximity traversal + inline `Board` (1.98x NPS) | `v4_base` | **65.0%** (13-7-0; Black 80.0% / White 50.0%) | 720.4 ms | 1669.3 ms | 0 / 0 | [004-bitboard-lut.md](./004-bitboard-lut.md) |
 | **EXP-005** | 2026-11-30 | `v4_exp005`: 1-Step attack VCT proof searcher (<=90ms) + graduated LMR | `v4_exp004` | **60.0%** (12-8-0; Black 80.0% / White 40.0%) | 716.2 ms | 1669.6 ms | 0 / 0 | [005-vct-lmr.md](./005-vct-lmr.md) |
+| **EXP-006~008** | 2026-11-30 | `v5_exp008`: IPO/LTO + Undo evaluator + 128KB LUT + forbidden pre-filter (10.7x) + 4-Way TT + QSearch + `TimeManager` + defense VCT + Black/White asymmetric eval (`rif26` 52 games, **+182.1 Elo, LOS 100.0%**) | `v4_base` | **73.1%** (38-13-1, score 74.0%; Black 84.6% / White 61.5%) | 749.2 ms | 1737.9 ms | 0 / 0 | [006-v5-full-opt.md](./006-v5-full-opt.md) |
 
 ---
 
