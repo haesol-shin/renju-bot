@@ -173,7 +173,9 @@ include/omok/
 ├── board.hpp                     # Board (15x15 + Zobrist hash)
 ├── win_checker.hpp               # WinChecker
 ├── renju_rule_checker.hpp        # RenjuRuleChecker (RIF standard, recursive false 3-3)
-├── evaluator.hpp                 # IEvaluator, ISearchEvaluator
+├── evaluator.hpp                 # IEvaluator, ISearchEvaluator, TacticalSummary (EXP-009 O(1) tactical summary)
+├── opening_book.hpp              # OpeningBook (EXP-009 D4 8-symmetry canonical opening book, SRP)
+├── cli_options.hpp               # parseBotArgs / applyLevelPreset (--level 1..5, --no-book; split from main.cpp for unit testing)
 ├── pattern_evaluator.hpp         # PatternEvaluator (v1/v2 static evaluation)
 ├── incremental_evaluator.hpp     # IncrementalPatternEvaluator (v3/v4 4-line incremental evaluation)
 ├── transposition_table.hpp       # TranspositionTable (32MB pre-touch, generation, ply adjustment)
