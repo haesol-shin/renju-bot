@@ -365,27 +365,43 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/pick-local-bot":
             if self.omok_server.remote_only or not self._is_direct_loopback_request():
-                self._send_json(HTTPStatus.FORBIDDEN, {"error": "Local file picker is only available in local mode."})
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": "로컬 실행 모드에서만 파일 찾기를 사용할 수 있습니다."})
                 return
+            import os
             import subprocess
 
             picker_code = (
-                "import tkinter as tk; from tkinter import filedialog; "
-                "r = tk.Tk(); r.withdraw(); r.attributes('-topmost', True); "
-                "p = filedialog.askopenfilename(title='봇 실행 파일(.exe) 선택', "
-                "filetypes=[('실행 파일', '*.exe'), ('모든 파일', '*.*')]); "
-                "r.destroy(); print(p or '', end='')"
+                "import sys, tkinter as tk\n"
+                "from tkinter import filedialog\n"
+                "sys.stdout.reconfigure(encoding='utf-8')\n"
+                "r = tk.Tk()\n"
+                "r.withdraw()\n"
+                "r.attributes('-topmost', True)\n"
+                "p = filedialog.askopenfilename("
+                "title='봇 실행 파일(.exe) 선택', "
+                "filetypes=[('실행 파일', '*.exe'), ('모든 파일', '*.*')])\n"
+                "r.destroy()\n"
+                "print(p or '', end='')\n"
             )
+            env = dict(os.environ)
+            env["PYTHONUTF8"] = "1"
+            env["PYTHONIOENCODING"] = "utf-8"
             try:
                 proc = subprocess.run(
                     [sys.executable, "-c", picker_code],
                     capture_output=True,
                     text=True,
                     encoding="utf-8",
+                    errors="replace",
+                    env=env,
                     timeout=120,
                 )
             except (OSError, subprocess.SubprocessError) as exc:
                 self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"파일 선택창 오류: {exc}"})
+                return
+            if proc.returncode != 0:
+                detail = (proc.stderr or "").strip() or f"exit code {proc.returncode}"
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"파일 선택창 실행 실패: {detail}"})
                 return
             chosen = (proc.stdout or "").strip()
             if not chosen:

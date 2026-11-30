@@ -110,6 +110,27 @@ class ServerPublishTests(unittest.TestCase):
         self.assertEqual(_req(base2 + "/api/experiments/x1/events", ev, {"X-Publish-Token": "wrong"})[0], 403)
         self.assertEqual(_req(base2 + "/api/experiments/x1/events", ev, {"X-Publish-Token": "s3cret"})[0], 200)
 
+    def test_pick_local_bot_registers_and_lists(self) -> None:
+        from unittest import mock
+
+        _, base = self._serve()
+        with tempfile.NamedTemporaryFile(suffix=".exe", delete=False) as f:
+            exe = f.name
+        self.addCleanup(lambda: Path(exe).unlink(missing_ok=True))
+
+        fake_proc = mock.Mock(returncode=0, stdout=exe, stderr="")
+        with mock.patch("subprocess.run", return_value=fake_proc):
+            st, body = _req(base + "/api/pick-local-bot", {})
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertFalse(data["cancelled"])
+        self.assertEqual(Path(data["path"]).resolve(), Path(exe).resolve())
+
+        st, bots_body = _req(base + "/api/local-bots")
+        self.assertEqual(st, 200)
+        paths = [Path(e["path"]).resolve() for e in json.loads(bots_body)["executables"]]
+        self.assertIn(Path(exe).resolve(), paths)
+
     def test_arena_publisher_streams_events(self) -> None:
         _, base = self._serve()
         pub = ExperimentPublisher(base, "arena1")
