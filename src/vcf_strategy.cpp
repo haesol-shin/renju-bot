@@ -180,6 +180,31 @@ int VcfSearchStrategy::qsearch(Board& board, Stone sideToMove, int alpha, int be
     }
 
     const std::size_t p = static_cast<std::size_t>(ply);
+
+    // O(1) gating (EXP-009a): with no five/four on board for either side, status is Normal,
+    // so stand-pat can be resolved before any candidate generation. Moves with
+    // score >= kQSearchOpenFourThreshold need an own open three (open four) or two own
+    // threes (double four), or an opponent open three to defend; without those, qsearch
+    // can only return stand-pat.
+    {
+        const TacticalSummary ts = evaluator_->tacticalSummary(sideToMove);
+        if (ts.ownFive == 0 && ts.oppFive == 0 && ts.ownFour == 0 && ts.oppFour == 0) {
+            const int pat = evaluator_->evaluateCurrent(sideToMove);
+            if (pat >= beta) {
+                return pat;
+            }
+            if (pat > alpha) {
+                alpha = pat;
+            }
+            if (qDepth >= 2) {
+                return alpha;
+            }
+            if (ts.ownOpenThree == 0 && ts.oppOpenThree == 0 && ts.ownClosedThree < 2) {
+                return alpha;
+            }
+        }
+    }
+
     auto& moves = moveBuf_[p];
     int count = 0;
     const bool lazyForbidden = (sideToMove == renjuChecker_.ruleConfig().forbiddenStone);
@@ -674,15 +699,21 @@ VcfSearchStrategy::RootSearchOutcome VcfSearchStrategy::searchRoot(
 
         ++nodes_;
         int score = 0;
+        bool exact = false;
+        // depth 1: every root move gets a full (-beta, -origAlpha) window => exact scores.
+        const int searchAlpha = (depth == 1) ? origAlpha : alpha;
         if (winChecker_.checkWin(board, m, sideToMove)) {
             score = kMateScore - 1;
             pvLength_[1] = 0;
-        } else if (legalIdx == 0) {
-            score = -negamax(board, opp, depth - 1, -beta, -alpha, 1, 0);
+            exact = true;
+        } else if (legalIdx == 0 || depth == 1) {
+            score = -negamax(board, opp, depth - 1, -beta, -searchAlpha, 1, 0);
+            exact = (score > searchAlpha && score < beta);
         } else {
             score = -negamax(board, opp, depth - 1, -alpha - 1, -alpha, 1, 0);
             if (!timeUp_ && score > alpha && score < beta) {
                 score = -negamax(board, opp, depth - 1, -beta, -alpha, 1, 0);
+                exact = (score > alpha && score < beta);
             }
         }
 
@@ -699,6 +730,7 @@ VcfSearchStrategy::RootSearchOutcome VcfSearchStrategy::searchRoot(
         ++legalIdx;
 
         outcome.scoredMoves.push_back(ScoredMove{m, score});
+        outcome.scoredExact.push_back(exact ? 1U : 0U);
 
         if (score > outcome.bestScore) {
             outcome.bestScore = score;
@@ -966,6 +998,10 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
 
                     // Counter-four: simulate opp's forced block `forcedReply` before verifying
                     // whether opp still has an immediate threat or winning VCF.
+                    // NOTE (intentionally conservative): after `m` (ours) + `forcedReply` (opp)
+                    // it is OUR turn again, so this filter asks "does opp still own a winning
+                    // VCF if it were to move"; a timeout/node-limit keeps `m` unverified rather
+                    // than dropping it, and any found VCF discards `m` as a refutation.
                     if (!forcedReply.isValid() || !work.makeMove(forcedReply, opp)) {
                         work.unmakeMove();
                         continue;
@@ -1200,6 +1236,8 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
     Move prevBestMove = kInvalidMove;
     int prevScore = 0;
     int stableCount = 0;
+    std::array<int, kBoardCells> prevRootEstimate{};
+    std::array<bool, kBoardCells> hasPrevRootEstimate{};
 
     for (int depth = 1; depth <= maxDepth_; ++depth) {
         if (Clock::now() >= hardDeadline_ || (maxNodes_ > 0ULL && nodes_ >= maxNodes_)) {
@@ -1259,6 +1297,13 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
                     provenFailHighMove = outcome.bestMove;
                     provenFailHighScore = outcome.bestScore;
                     provenFailHighPv = outcome.pv;
+                    // Promote the proven fail-high move immediately so the widened
+                    // re-search (and the next depth) searches it first.
+                    const auto fhIt =
+                        std::find(rootOrder.begin(), rootOrder.end(), provenFailHighMove);
+                    if (fhIt != rootOrder.end()) {
+                        std::rotate(rootOrder.begin(), fhIt, fhIt + 1);
+                    }
                 }
 
                 if (outcome.bestScore <= alpha && alpha > -kInfScore) {
@@ -1297,8 +1342,35 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
                 completedPv = outcome.pv;
             }
             if (!outcome.scoredMoves.empty()) {
-                std::vector<ScoredMove> sorted = outcome.scoredMoves;
+                // Estimate each root move's score. Exact scores are used as-is. Bound-only moves
+                // (null-window fail-low clamps near alpha) must NOT pollute ordering or the
+                // second-best margin: use min(bound, previous-depth estimate) instead.
+                std::vector<ScoredMove> sorted;
+                std::vector<ScoredMove> exactSorted;
+                sorted.reserve(outcome.scoredMoves.size());
+                for (std::size_t si = 0; si < outcome.scoredMoves.size(); ++si) {
+                    ScoredMove sm = outcome.scoredMoves[si];
+                    const bool isExact = (si < outcome.scoredExact.size()) &&
+                                         (outcome.scoredExact[si] != 0U);
+                    const std::size_t ci = cellIndex(sm.move);
+                    if (isExact || sm.move == completedMove) {
+                        prevRootEstimate[ci] = sm.score;
+                        hasPrevRootEstimate[ci] = true;
+                        exactSorted.push_back(sm);
+                    } else if (hasPrevRootEstimate[ci]) {
+                        sm.score = std::min(sm.score, prevRootEstimate[ci]);
+                        prevRootEstimate[ci] = sm.score;
+                    } else {
+                        prevRootEstimate[ci] = sm.score;
+                        hasPrevRootEstimate[ci] = true;
+                    }
+                    sorted.push_back(sm);
+                }
                 std::stable_sort(sorted.begin(), sorted.end(),
+                                 [](const ScoredMove& a, const ScoredMove& b) {
+                                     return a.score > b.score;
+                                 });
+                std::stable_sort(exactSorted.begin(), exactSorted.end(),
                                  [](const ScoredMove& a, const ScoredMove& b) {
                                      return a.score > b.score;
                                  });
@@ -1306,10 +1378,13 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
                 completedTopMoves.assign(sorted.begin(),
                                          sorted.begin() + static_cast<std::ptrdiff_t>(topN));
 
+                // Next-iteration order: best move, then moves with exact scores (score desc),
+                // then everything else in its previous relative order (fail-low moves keep
+                // their earlier ordering information).
                 std::vector<Move> nextOrder;
                 nextOrder.reserve(rootOrder.size());
                 nextOrder.push_back(completedMove);
-                for (const ScoredMove& sm : sorted) {
+                for (const ScoredMove& sm : exactSorted) {
                     if (sm.move != completedMove) {
                         nextOrder.push_back(sm.move);
                     }

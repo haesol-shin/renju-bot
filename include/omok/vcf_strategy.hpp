@@ -53,6 +53,8 @@ private:
         bool firstMoveCompleted = false;
         std::vector<Move> pv;
         std::vector<ScoredMove> scoredMoves;
+        // Parallel to scoredMoves: 1 = exact score, 0 = fail-low/fail-high bound only.
+        std::vector<std::uint8_t> scoredExact;
     };
 
     Move chooseOpeningMove(const Board& board, Stone sideToMove) const noexcept;
