@@ -58,9 +58,9 @@ from tools.renju_referee import (
 ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 KNOWN_STRATEGIES: tuple[str, ...] = ("best", "greedy", "alphabeta", "id_tt", "vcf")
 
-ALLOWED_LOCAL_BOT_BOOL_FLAGS: frozenset[str] = frozenset({"--debug", "--show-board"})
+ALLOWED_LOCAL_BOT_BOOL_FLAGS: frozenset[str] = frozenset({"--debug", "--show-board", "--no-book"})
 ALLOWED_LOCAL_BOT_VALUE_FLAGS: frozenset[str] = frozenset(
-    {"--strategy", "--time-ms", "--soft-time-ms", "--tt-mb"}
+    {"--strategy", "--level", "--nodes", "--time-ms", "--soft-time-ms", "--tt-mb"}
 )
 _SAFE_STRATEGY_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 
@@ -238,6 +238,12 @@ def validate_local_bot_args(args: Sequence[str]) -> tuple[bool, str]:
             if flag == "--tt-mb":
                 if not (1 <= num <= 4096):
                     return False, "Flag --tt-mb must be between 1 and 4096."
+            elif flag == "--level":
+                if not (1 <= num <= 5):
+                    return False, "Flag --level must be between 1 and 5."
+            elif flag == "--nodes":
+                if not (0 <= num <= 1000000000):
+                    return False, "Flag --nodes must be between 0 and 1000000000."
             else:
                 if not (0 <= num <= 600000):
                     return False, f"Flag {flag} must be between 0 and 600000."
@@ -313,8 +319,15 @@ def parse_bot_config(raw: Optional[dict[str, Any]], default_name: str) -> Option
             raise ValueError(f"Malformed bot CLI args: {exc}") from exc
 
     strategy = str(raw.get("strategy") or "").strip()
-    if strategy and strategy.lower() not in ("none", "custom") and "--strategy" not in args_list:
+    display_tag = ""
+    if strategy.lower().startswith("level:"):
+        lvl_str = strategy.split(":", 1)[1].strip()
+        if lvl_str in ("1", "2", "3", "4", "5") and "--level" not in args_list:
+            args_list = ["--level", lvl_str, *args_list]
+            display_tag = f"Lv.{lvl_str}"
+    elif strategy and strategy.lower() not in ("none", "custom") and "--strategy" not in args_list:
         args_list.extend(["--strategy", strategy])
+        display_tag = strategy
 
     if raw.get("debug") and "--debug" not in args_list:
         args_list.append("--debug")
@@ -322,7 +335,7 @@ def parse_bot_config(raw: Optional[dict[str, Any]], default_name: str) -> Option
     name = str(raw.get("name") or "").strip()
     if not name:
         stem = Path(executable).stem or default_name
-        name = f"{stem} ({strategy})" if strategy else stem
+        name = f"{stem} ({display_tag})" if display_tag else stem
 
     return BotConfig(executable=executable, args=tuple(args_list), name=name)
 

@@ -103,6 +103,8 @@ struct BotConfig {
     std::string opening;
     bool debug = false;
     bool showBoard = false;
+    bool enableVcf = true;   // false => skip attack/defense VCF + VCT stages (pure Alpha-Beta).
+    bool enableBook = true;  // false => OpeningBook disabled (--no-book).
     RuleConfig ruleConfig{};
 };
 
@@ -141,6 +143,8 @@ struct SearchContext {
     int softTimeMs = 900;
     std::uint64_t maxNodes = 0ULL;
     int turnNumber = 1;
+    bool enableVcf = true;
+    bool enableBook = true;
 };
 
 }  // namespace omok

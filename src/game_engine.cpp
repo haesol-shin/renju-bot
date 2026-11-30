@@ -230,6 +230,8 @@ int GameEngine::run(const BotConfig& config) {
             ctx.softDeadline = turnStart + std::chrono::milliseconds(config.softTimeMs);
             ctx.deadline = turnStart + std::chrono::milliseconds(config.hardTimeMs);
             ctx.maxNodes = config.maxNodes;
+            ctx.enableVcf = config.enableVcf;
+            ctx.enableBook = config.enableBook;
             ctx.turnNumber = board_.moveCount() + 1;
 
             SearchResult searchResult = strategy_->chooseMove(board_, botStone, ctx);

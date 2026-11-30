@@ -10,6 +10,7 @@
 #include "omok/evaluator.hpp"
 #include "omok/move_generator.hpp"
 #include "omok/move_strategy.hpp"
+#include "omok/opening_book.hpp"
 #include "omok/renju_rule_checker.hpp"
 #include "omok/time_manager.hpp"
 #include "omok/transposition_table.hpp"
@@ -74,6 +75,7 @@ private:
     const RenjuRuleChecker& renjuChecker_;
     CandidateMoveGenerator moveGenerator_;
     VcfSearcher vcfSearcher_;
+    OpeningBook openingBook_;
     std::unique_ptr<ISearchEvaluator> evaluator_;
     TranspositionTable tt_;
     TimeManager timeManager_{};
@@ -83,6 +85,7 @@ private:
     TimePoint softDeadline_{};
     std::uint64_t maxNodes_ = 0ULL;
     bool timeUp_ = false;
+    bool enableVcf_ = true;
     std::uint64_t nodes_ = 0;
 
     std::array<std::array<Move, 2>, kMaxPly> killers_{};

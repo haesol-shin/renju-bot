@@ -1012,17 +1012,17 @@
         document.querySelectorAll('details.adv-details').forEach(d => { d.open = true; });
       }
 
-      const levelMap = {
-        greedy: 'Lv.1 (greedy)',
-        alphabeta: 'Lv.2 (alphabeta)',
-        id_tt: 'Lv.3 (id_tt)',
-        vcf: 'Lv.4 (vcf)',
-      };
-      const stratItems = ['greedy', 'alphabeta', 'id_tt', 'vcf'].map(s => ({
-        value: s,
-        label: levelMap[s],
-      }));
-      stratItems.push({ value: '', label: '(기본)' });
+      const stratItems = [
+        { value: 'level:1', label: 'Lv.1 (입문 · greedy)' },
+        { value: 'level:2', label: 'Lv.2 (초급 · 1.5K 노드)' },
+        { value: 'level:3', label: 'Lv.3 (중급 · 8K 노드)' },
+        { value: 'level:4', label: 'Lv.4 (고급 · 35K 노드)' },
+        { value: 'level:5', label: 'Lv.5 (최강 · 2.0s 풀파워)' },
+        { value: 'alphabeta', label: '전략: alphabeta' },
+        { value: 'id_tt', label: '전략: id_tt' },
+        { value: 'vcf', label: '전략: vcf' },
+        { value: '', label: '(기본)' },
+      ];
 
       const prevSel = {
         hBot: $('hBotSelect').value,
@@ -1032,8 +1032,8 @@
       populateSelect($('hBotStrat'), stratItems);
       populateSelect($('aStrat'), stratItems);
       populateSelect($('bStrat'), stratItems);
-      $('hBotStrat').value = 'vcf';
-      $('aStrat').value = 'vcf';
+      $('hBotStrat').value = 'level:5';
+      $('aStrat').value = 'level:5';
 
       // Auto-select custom bot (e.g. bots/my_bot.exe) in Bot B if present, and disable built-in flags for external bots
       const isBuiltinBot = (p) => /(?:^|[\\/])omok_bot(?:\.exe)?$/i.test(String(p || ''));
@@ -1048,7 +1048,7 @@
         $('bStrat').value = '';
         $('bDebug').checked = false;
       } else {
-        $('bStrat').value = 'id_tt';
+        $('bStrat').value = 'level:3';
       }
 
       const syncExternalDefaults = (selId, stratId, dbgId, nameId) => {

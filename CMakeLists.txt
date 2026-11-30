@@ -30,6 +30,8 @@ add_library(omok_core STATIC
     src/vcf_search.cpp
     src/vcf_strategy.cpp
     src/strategy_factory.cpp
+    src/opening_book.cpp
+    src/cli_options.cpp
     src/game_io.cpp
     src/game_observer.cpp
     src/game_engine.cpp
@@ -75,3 +77,8 @@ add_executable(test_tactics_advanced tests/test_tactics_advanced.cpp)
 target_link_libraries(test_tactics_advanced PRIVATE omok_core)
 apply_project_warnings(test_tactics_advanced)
 add_test(NAME tactics_advanced COMMAND test_tactics_advanced)
+
+add_executable(test_exp009 tests/test_exp009.cpp)
+target_link_libraries(test_exp009 PRIVATE omok_core)
+apply_project_warnings(test_exp009)
+add_test(NAME exp009 COMMAND test_exp009)

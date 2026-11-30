@@ -1,0 +1,503 @@
+#include <array>
+#include <chrono>
+#include <cstdint>
+#include <iostream>
+#include <memory>
+#include <random>
+#include <string>
+#include <vector>
+
+#include "omok/board.hpp"
+#include "omok/cli_options.hpp"
+#include "omok/incremental_evaluator.hpp"
+#include "omok/move_generator.hpp"
+#include "omok/opening_book.hpp"
+#include "omok/renju_rule_checker.hpp"
+#include "omok/strategy_factory.hpp"
+#include "omok/vcf_search.hpp"
+#include "omok/win_checker.hpp"
+
+namespace {
+
+int gPassed = 0;
+int gFailed = 0;
+
+void check(bool condition, const char* expr, int line) {
+    if (condition) {
+        ++gPassed;
+    } else {
+        ++gFailed;
+        std::cerr << "[FAIL] test_exp009.cpp:" << line << " -> " << expr << '\n';
+    }
+}
+
+#define EXPECT(...) check((__VA_ARGS__), #__VA_ARGS__, __LINE__)
+
+using omok::Board;
+using omok::Move;
+using omok::Stone;
+
+void place(Board& board, const std::vector<Move>& blacks, const std::vector<Move>& whites) {
+    for (const Move m : blacks) {
+        board.makeMove(m, Stone::Black);
+    }
+    for (const Move m : whites) {
+        board.makeMove(m, Stone::White);
+    }
+}
+
+bool sameSummary(const omok::TacticalSummary& a, const omok::TacticalSummary& b) {
+    return a.ownFive == b.ownFive && a.oppFive == b.oppFive && a.ownFour == b.ownFour &&
+           a.oppFour == b.oppFour && a.ownOpenThree == b.ownOpenThree &&
+           a.oppOpenThree == b.oppOpenThree && a.ownClosedThree == b.ownClosedThree &&
+           a.oppClosedThree == b.oppClosedThree;
+}
+
+// ---------------------------------------------------------------------------
+// 1. TacticalSummary basics.
+// ---------------------------------------------------------------------------
+void testTacticalSummaryBasics() {
+    omok::IncrementalPatternEvaluator ev{};
+
+    {  // Empty board.
+        Board board;
+        ev.reset(board);
+        const omok::TacticalSummary ts = ev.tacticalSummary(Stone::Black);
+        EXPECT(ts.ownFive == 0 && ts.oppFive == 0 && ts.ownFour == 0 && ts.oppFour == 0);
+        EXPECT(ts.ownOpenThree == 0 && ts.oppOpenThree == 0);
+    }
+
+    {  // Black closed four (white blocks one end) + white open three.
+        Board board;
+        place(board, {{7, 3}, {7, 4}, {7, 5}, {7, 6}}, {{7, 2}, {10, 5}, {10, 6}, {10, 7}});
+        ev.reset(board);
+        const omok::TacticalSummary b = ev.tacticalSummary(Stone::Black);
+        const omok::TacticalSummary w = ev.tacticalSummary(Stone::White);
+        EXPECT(b.ownFour == 1 && b.oppFour == 0);
+        EXPECT(w.oppFour == 1 && w.ownFour == 0);  // perspective swap
+        EXPECT(w.ownOpenThree == 1 && b.oppOpenThree == 1);
+        EXPECT(b.ownFive == 0 && w.ownFive == 0);
+    }
+
+    {  // White five on board.
+        Board board;
+        place(board, {{0, 0}, {0, 2}, {0, 4}, {0, 6}}, {{5, 5}, {5, 6}, {5, 7}, {5, 8}, {5, 9}});
+        ev.reset(board);
+        EXPECT(ev.tacticalSummary(Stone::White).ownFive == 1);
+        EXPECT(ev.tacticalSummary(Stone::Black).oppFive == 1);
+    }
+
+    {  // Split four B B . B B counts as a four.
+        Board board;
+        place(board, {{4, 4}, {4, 5}, {4, 7}, {4, 8}}, {{9, 1}, {9, 3}, {12, 12}, {1, 12}});
+        ev.reset(board);
+        EXPECT(ev.tacticalSummary(Stone::Black).ownFour >= 1);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 2. Randomised equivalence: a non-Normal TacticalStatus implies a non-zero four/five count,
+//    and the incremental summary (with the pattern cache) matches a fresh reset.
+// ---------------------------------------------------------------------------
+void testSummaryGeneratorEquivalence() {
+    omok::WinChecker winChecker{};
+    omok::RenjuRuleChecker renju{};
+    omok::CandidateMoveGenerator gen(winChecker, renju);
+    omok::IncrementalPatternEvaluator inc{};
+    omok::IncrementalPatternEvaluator fresh{};
+
+    std::mt19937 rng(20261130U);
+    std::array<omok::ScoredMove, omok::kBoardCells> buf{};
+
+    long positions = 0;
+    long fourPositions = 0;
+    long nonNormalPositions = 0;
+    int equivViolations = 0;
+    int incrementalMismatch = 0;
+
+    for (int game = 0; game < 700; ++game) {
+        Board board;
+        inc.reset(board);
+        Stone turn = Stone::Black;
+        std::vector<Move> played;
+        const int maxPlies = 40 + static_cast<int>(rng() % 50U);
+
+        board.makeMove({7, 7}, turn);
+        inc.onMakeMove(board, {7, 7}, turn);
+        played.push_back({7, 7});
+        turn = omok::opposite(turn);
+
+        for (int ply = 1; ply < maxPlies; ++ply) {
+            // Candidate cells: empty within radius 1 (80%) or 2 (20%) of any stone.
+            std::vector<Move> cands;
+            const int radius = (rng() % 5U == 0U) ? 2 : 1;
+            for (int r = 0; r < omok::kBoardSize; ++r) {
+                for (int c = 0; c < omok::kBoardSize; ++c) {
+                    if (!board.isEmpty(r, c)) {
+                        continue;
+                    }
+                    bool near = false;
+                    for (int dr = -radius; dr <= radius && !near; ++dr) {
+                        for (int dc = -radius; dc <= radius; ++dc) {
+                            if (board.at(r + dr, c + dc) != Stone::Empty) {
+                                near = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (near) {
+                        cands.push_back({r, c});
+                    }
+                }
+            }
+            if (cands.empty()) {
+                break;
+            }
+
+            // Equivalence check for the side to move.
+            ++positions;
+            const omok::TacticalSummary ts = inc.tacticalSummary(turn);
+            const bool anyFour =
+                (ts.ownFive + ts.oppFive + ts.ownFour + ts.oppFour) > 0;
+            fourPositions += anyFour ? 1 : 0;
+            for (const bool lazy : {false, true}) {
+                int count = 0;
+                const omok::TacticalStatus status = gen.generateForSearch(board, turn, buf, count, lazy);
+                if (status != omok::TacticalStatus::Normal) {
+                    ++nonNormalPositions;
+                    if (!anyFour) {
+                        ++equivViolations;
+                    }
+                }
+            }
+
+            // Incremental vs fresh summary for both perspectives.
+            fresh.reset(board);
+            if (!sameSummary(inc.tacticalSummary(Stone::Black), fresh.tacticalSummary(Stone::Black)) ||
+                !sameSummary(inc.tacticalSummary(Stone::White), fresh.tacticalSummary(Stone::White)) ||
+                inc.evaluateCurrent(turn) != fresh.evaluateCurrent(turn)) {
+                ++incrementalMismatch;
+            }
+
+            // Play a random legal move.
+            Move chosen = omok::kInvalidMove;
+            for (int attempt = 0; attempt < 12; ++attempt) {
+                const Move m = cands[rng() % cands.size()];
+                if (!renju.isForbidden(board, m, turn)) {
+                    chosen = m;
+                    break;
+                }
+            }
+            if (!chosen.isValid()) {
+                break;
+            }
+            board.makeMove(chosen, turn);
+            inc.onMakeMove(board, chosen, turn);
+            played.push_back(chosen);
+            if (winChecker.checkWin(board, chosen, turn)) {
+                break;
+            }
+            turn = omok::opposite(turn);
+        }
+
+        // Unwind and verify the evaluator returns to the empty-board summary.
+        for (std::size_t i = played.size(); i > 0; --i) {
+            const Move m = played[i - 1];
+            const Stone s = board.at(m);
+            board.unmakeMove();
+            inc.onUnmakeMove(board, m, s);
+        }
+        const omok::TacticalSummary empty = inc.tacticalSummary(Stone::Black);
+        if (!sameSummary(empty, omok::TacticalSummary{})) {
+            ++incrementalMismatch;
+        }
+    }
+
+    EXPECT(positions > 10000);
+    EXPECT(fourPositions > 50);       // non-vacuous: real four/five positions were sampled
+    EXPECT(nonNormalPositions > 50);  // non-vacuous: real non-Normal statuses were sampled
+    EXPECT(equivViolations == 0);
+    EXPECT(incrementalMismatch == 0);
+    std::cerr << "[info] summary equivalence: positions=" << positions
+              << " withFour=" << fourPositions << " nonNormal=" << nonNormalPositions
+              << " violations=" << equivViolations << " incMismatch=" << incrementalMismatch
+              << '\n';
+}
+
+// ---------------------------------------------------------------------------
+// 3. findWinningVctInPlace counter-four turn regression.
+//    White (attacker) makes an open three; Black owns a closed three that can make a four.
+//    After Black's counter-four and White's forced block it is BLACK's move, so Black can
+//    simply block the open three: White has no forced win. The old code granted White two
+//    consecutive moves (VCF from the open three) and wrongly reported a VCT.
+// ---------------------------------------------------------------------------
+void testVctCounterFourTurnRegression() {
+    omok::WinChecker winChecker{};
+    omok::RenjuRuleChecker renju{};
+    omok::VcfSearcher searcher(winChecker, renju);
+
+    Board board;
+    place(board, {{10, 3}, {10, 4}, {10, 5}}, {{7, 5}, {7, 6}, {10, 2}, {3, 12}});
+    omok::VcfLimits limits{};
+    limits.maxPlies = 12;
+    limits.deadline = omok::Clock::now() + std::chrono::milliseconds(2000);
+    limits.maxNodes = 50000ULL;
+
+    const std::vector<Move> candidates = {Move{7, 7}};
+    const omok::VcfResult res =
+        searcher.findWinningVctInPlace(board, Stone::White, candidates, limits);
+    EXPECT(!res.found);
+    EXPECT(board.moveCount() == 7);  // board restored
+}
+
+// ---------------------------------------------------------------------------
+// 4. OpeningBook D4 invariance + legality.
+// ---------------------------------------------------------------------------
+void testOpeningBook() {
+    omok::OpeningBook book;
+    omok::RenjuRuleChecker renju{};
+
+    // Transform/inverse round-trip for all symmetries on a grid of points.
+    for (int t = 0; t < omok::OpeningBook::kSymmetryCount; ++t) {
+        bool allOk = true;
+        for (int r = 0; r < omok::kBoardSize; ++r) {
+            for (int c = 0; c < omok::kBoardSize; ++c) {
+                const Move m{r, c};
+                const Move img = omok::OpeningBook::transform(m, t);
+                allOk = allOk && img.isValid() &&
+                        omok::OpeningBook::inverseTransform(img, t) == m;
+            }
+        }
+        EXPECT(allOk);
+    }
+    // The 8 images of an asymmetric point are distinct (a genuine D4 action).
+    {
+        std::vector<Move> images;
+        for (int t = 0; t < omok::OpeningBook::kSymmetryCount; ++t) {
+            images.push_back(omok::OpeningBook::transform({8, 10}, t));
+        }
+        bool distinct = true;
+        for (std::size_t i = 0; i < images.size(); ++i) {
+            for (std::size_t j = i + 1; j < images.size(); ++j) {
+                distinct = distinct && !(images[i] == images[j]);
+            }
+        }
+        EXPECT(distinct);
+    }
+
+    // Empty board -> centre.
+    {
+        Board board;
+        EXPECT(book.choose(board, Stone::Black, renju) == (Move{7, 7}));
+    }
+
+    // Every D4 image of every book position (plies 1..2) answers with the image of the reply.
+    const std::vector<std::vector<Move>> baseLines = {
+        {{7, 7}},
+        {{7, 7}, {6, 6}},
+        {{7, 7}, {7, 8}},
+    };
+    for (const auto& line : baseLines) {
+        Board base;
+        for (std::size_t i = 0; i < line.size(); ++i) {
+            base.makeMove(line[i], (i % 2 == 0) ? Stone::Black : Stone::White);
+        }
+        const Stone mover = (line.size() % 2 == 0) ? Stone::Black : Stone::White;
+        const Move baseReply = book.choose(base, mover, renju);
+        EXPECT(baseReply.isValid());
+        for (int t = 0; t < omok::OpeningBook::kSymmetryCount; ++t) {
+            Board img;
+            for (std::size_t i = 0; i < line.size(); ++i) {
+                img.makeMove(omok::OpeningBook::transform(line[i], t),
+                             (i % 2 == 0) ? Stone::Black : Stone::White);
+            }
+            const Move reply = book.choose(img, mover, renju);
+            EXPECT(reply.isValid());
+            EXPECT(img.isEmpty(reply));
+            EXPECT(reply == omok::OpeningBook::transform(baseReply, t) ||
+                   // For lines with residual symmetry the reply may be a symmetric twin:
+                   // it must still be the image of the base reply under SOME symmetry that
+                   // fixes the line.
+                   [&] {
+                       for (int u = 0; u < omok::OpeningBook::kSymmetryCount; ++u) {
+                           bool fixes = true;
+                           for (std::size_t i = 0; i < line.size(); ++i) {
+                               fixes = fixes &&
+                                       omok::OpeningBook::transform(
+                                           omok::OpeningBook::transform(line[i], t), u) ==
+                                           omok::OpeningBook::transform(line[i], t);
+                           }
+                           if (fixes &&
+                               omok::OpeningBook::transform(
+                                   omok::OpeningBook::transform(baseReply, t), u) == reply) {
+                               return true;
+                           }
+                       }
+                       return false;
+                   }());
+        }
+    }
+
+    // Off-centre first move: reply is diagonally adjacent toward the centre and legal.
+    {
+        Board board;
+        board.makeMove({3, 3}, Stone::Black);
+        EXPECT(book.choose(board, Stone::White, renju) == (Move{4, 4}));
+        Board b2;
+        b2.makeMove({12, 3}, Stone::Black);
+        EXPECT(book.choose(b2, Stone::White, renju) == (Move{11, 4}));
+    }
+
+    // Beyond the book range: no answer.
+    {
+        Board board;
+        place(board, {{7, 7}, {7, 9}}, {{6, 6}, {8, 8}});
+        EXPECT(!book.choose(board, Stone::Black, renju).isValid());
+    }
+
+    // Unknown ply-2 line: no answer (search takes over).
+    {
+        Board board;
+        place(board, {{7, 7}}, {{3, 3}});
+        EXPECT(!book.choose(board, Stone::Black, renju).isValid());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 5. CLI --level / --no-book parsing.
+// ---------------------------------------------------------------------------
+bool parse(std::vector<std::string> args, omok::BotConfig& cfg, std::string& err) {
+    std::vector<const char*> argv;
+    argv.push_back("omok_bot");
+    for (const std::string& a : args) {
+        argv.push_back(a.c_str());
+    }
+    return omok::parseBotArgs(static_cast<int>(argv.size()), argv.data(), cfg, err);
+}
+
+void testCliLevels() {
+    std::string err;
+
+    {
+        omok::BotConfig c{};
+        EXPECT(parse({}, c, err));
+        EXPECT(c.strategy == "best" && c.enableVcf && c.enableBook && c.maxNodes == 0ULL);
+    }
+    {
+        omok::BotConfig c{};
+        EXPECT(parse({"--level", "1"}, c, err));
+        EXPECT(c.strategy == "greedy");
+    }
+    {
+        omok::BotConfig c{};
+        EXPECT(parse({"--level", "2"}, c, err));
+        EXPECT(c.strategy == "vcf" && c.maxNodes == 1500ULL && !c.enableVcf && !c.enableBook);
+    }
+    {
+        omok::BotConfig c{};
+        EXPECT(parse({"--level", "3"}, c, err));
+        EXPECT(c.strategy == "vcf" && c.maxNodes == 8000ULL && c.enableVcf && c.enableBook);
+    }
+    {
+        omok::BotConfig c{};
+        EXPECT(parse({"--level", "4"}, c, err));
+        EXPECT(c.strategy == "vcf" && c.maxNodes == 35000ULL && c.enableVcf && c.enableBook);
+    }
+    {
+        omok::BotConfig c{};
+        EXPECT(parse({"--time-ms", "300", "--level", "5"}, c, err));  // level 5 resets time
+        EXPECT(c.strategy == "vcf" && c.hardTimeMs == 1650 && c.softTimeMs == 900 &&
+               c.maxNodes == 0ULL);
+    }
+    {  // Later options override the preset.
+        omok::BotConfig c{};
+        EXPECT(parse({"--level", "3", "--nodes", "500", "--time-ms", "400", "--no-book"}, c, err));
+        EXPECT(c.maxNodes == 500ULL && c.hardTimeMs == 400 && !c.enableBook && c.enableVcf);
+        EXPECT(c.softTimeMs <= c.hardTimeMs);
+    }
+    {  // Earlier options are overridden by the preset (parse order).
+        omok::BotConfig c{};
+        EXPECT(parse({"--nodes", "500", "--level", "4"}, c, err));
+        EXPECT(c.maxNodes == 35000ULL);
+    }
+    {
+        omok::BotConfig c{};
+        EXPECT(parse({"--no-book"}, c, err));
+        EXPECT(!c.enableBook && c.enableVcf);
+    }
+    for (const char* bad : {"0", "6", "-1", "x", ""}) {
+        omok::BotConfig c{};
+        EXPECT(!parse({"--level", bad}, c, err));
+    }
+    {
+        omok::BotConfig c{};
+        EXPECT(!parse({"--level"}, c, err));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 6. Behaviour: book / VCF switches keep the strategy legal and fast.
+// ---------------------------------------------------------------------------
+void testStrategySwitches() {
+    omok::BotConfig cfg{};
+    cfg.strategy = "vcf";
+    cfg.ttMb = 4;
+    omok::WinChecker winChecker{};
+    omok::RenjuRuleChecker renju{};
+    const omok::EngineDeps deps{winChecker, renju};
+    auto strategy = omok::StrategyFactory::create("vcf", deps, cfg);
+
+    auto makeCtx = [](bool book, bool vcf, std::uint64_t nodes) {
+        omok::SearchContext ctx{};
+        ctx.turnStart = omok::Clock::now();
+        ctx.hardTimeMs = 600;
+        ctx.softTimeMs = 300;
+        ctx.softDeadline = ctx.turnStart + std::chrono::milliseconds(300);
+        ctx.deadline = ctx.turnStart + std::chrono::milliseconds(600);
+        ctx.maxNodes = nodes;
+        ctx.enableBook = book;
+        ctx.enableVcf = vcf;
+        return ctx;
+    };
+
+    {  // Book ON: reply to tengen is the book move.
+        Board board;
+        board.makeMove({7, 7}, Stone::Black);
+        const omok::SearchResult res = strategy->chooseMove(board, Stone::White, makeCtx(true, true, 0));
+        EXPECT(res.move == (Move{6, 6}));
+    }
+    {  // Book OFF: a legal search move.
+        Board board;
+        board.makeMove({7, 7}, Stone::Black);
+        const omok::SearchResult res = strategy->chooseMove(board, Stone::White, makeCtx(false, true, 0));
+        EXPECT(res.move.isValid() && board.isEmpty(res.move));
+    }
+    {  // enableVcf = false: a tactical position still yields the forced defence.
+        Board board;
+        place(board, {{7, 7}, {7, 8}, {7, 9}, {7, 10}}, {{7, 6}, {3, 3}, {12, 12}});
+        const omok::SearchResult res =
+            strategy->chooseMove(board, Stone::White, makeCtx(false, false, 1500ULL));
+        EXPECT(res.move == (Move{7, 11}));
+    }
+    {  // Node-limited run respects the cap loosely and stays legal.
+        Board board;
+        place(board, {{7, 7}, {8, 8}}, {{7, 8}, {8, 7}});
+        const omok::SearchResult res =
+            strategy->chooseMove(board, Stone::Black, makeCtx(false, true, 1500ULL));
+        EXPECT(res.move.isValid() && board.isEmpty(res.move));
+    }
+}
+
+}  // namespace
+
+int main() {
+    testTacticalSummaryBasics();
+    testSummaryGeneratorEquivalence();
+    testVctCounterFourTurnRegression();
+    testOpeningBook();
+    testCliLevels();
+    testStrategySwitches();
+
+    std::cout << "test_exp009: passed=" << gPassed << " failed=" << gFailed << '\n';
+    return gFailed == 0 ? 0 : 1;
+}

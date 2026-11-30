@@ -664,6 +664,27 @@ class MatchServerIntegrationTests(unittest.TestCase):
         self.assertEqual(snap2["games"][0]["winner"], "B")
         self.assertEqual(snap2["summary"]["bot_a"]["timeouts"], 1)
 
+    def test_level_and_book_cli_flag_validation(self) -> None:
+        from tools.server.engine import parse_bot_config, validate_local_bot_args
+
+        ok, err = validate_local_bot_args(["--level", "5", "--no-book", "--debug"])
+        self.assertTrue(ok, err)
+        ok, err = validate_local_bot_args(["--level", "2", "--nodes", "1500"])
+        self.assertTrue(ok, err)
+        ok, _ = validate_local_bot_args(["--level", "0"])
+        self.assertFalse(ok)
+        ok, _ = validate_local_bot_args(["--level", "6"])
+        self.assertFalse(ok)
+
+        cfg = parse_bot_config(
+            {"executable": "omok_bot.exe", "strategy": "level:3", "args": "--no-book", "debug": True},
+            "BotA",
+        )
+        self.assertIsNotNone(cfg)
+        assert cfg is not None
+        self.assertEqual(cfg.args, ("--level", "3", "--no-book", "--debug"))
+        self.assertIn("Lv.3", cfg.name)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -139,33 +139,7 @@ void VcfSearchStrategy::ageHistory() noexcept {
 }
 
 Move VcfSearchStrategy::chooseOpeningMove(const Board& board, Stone sideToMove) const noexcept {
-    const int count = board.moveCount();
-    if (count == 0) {
-        return Move{7, 7};
-    }
-
-    if (count == 1) {
-        const Move first = board.history().front().move;
-        // Classical strong indirect (diagonal) Renju response to tengen (7, 7).
-        if (first == Move{7, 7}) {
-            const Move diag{6, 6};
-            if (isLegalMove(board, diag, sideToMove)) {
-                return diag;
-            }
-        }
-        // Against an off-center opening, step diagonally adjacent toward center (7, 7).
-        const int dr = (first.r <= 7) ? 1 : -1;
-        const int dc = (first.c <= 7) ? 1 : -1;
-        const Move towardsCenter{first.r + dr, first.c + dc};
-        if (isLegalMove(board, towardsCenter, sideToMove)) {
-            return towardsCenter;
-        }
-        if (isLegalMove(board, Move{7, 7}, sideToMove)) {
-            return Move{7, 7};
-        }
-    }
-
-    return kInvalidMove;
+    return openingBook_.choose(board, sideToMove, renjuChecker_);
 }
 
 int VcfSearchStrategy::qsearch(Board& board, Stone sideToMove, int alpha, int beta, int ply,
@@ -530,7 +504,7 @@ int VcfSearchStrategy::negamax(Board& board, Stone sideToMove, int depth, int al
 
     // Ultra-lightweight PV-only Pre-VCF probe at ply == 2 (our 2nd move after opp reply).
     // Proves 1-move VCT setups leading into a forced VCF with negligible CPU cost.
-    if (status == TacticalStatus::Normal && isPvNode && ply == 2 && depth <= 2 &&
+    if (enableVcf_ && status == TacticalStatus::Normal && isPvNode && ply == 2 && depth <= 2 &&
         alpha < kMateThreshold && beta > -kMateThreshold &&
         evaluator_->evaluateCurrent(sideToMove) >= kPvVcfTriggerEval) {
         VcfLimits probeLimits{};
@@ -901,6 +875,7 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
     hardDeadline_ = timeManager_.hardDeadline();
     softDeadline_ = timeManager_.currentSoftDeadline();
     maxNodes_ = ctx.maxNodes;
+    enableVcf_ = ctx.enableVcf;
 
     tt_.newGeneration();
     tt_.resetStats();
@@ -918,8 +893,9 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
     nodes_ = 0ULL;
     pvLength_.fill(0);
 
-    // 0. Deterministic Opening Book (moves 0 & 1).
-    const Move openingMove = chooseOpeningMove(board, sideToMove);
+    // 0. Deterministic Opening Book (D4-symmetric OpeningBook; disabled by --no-book).
+    const Move openingMove =
+        ctx.enableBook ? chooseOpeningMove(board, sideToMove) : kInvalidMove;
     if (openingMove.isValid()) {
         result.move = openingMove;
         result.stats.candidates = 1;
@@ -976,7 +952,9 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
         0, std::chrono::duration_cast<std::chrono::milliseconds>(hardDeadline_ - startPoint)
                .count());
     const std::int64_t totalVcfBudgetMs =
-        std::min<std::int64_t>(turnBudgetMs / 4, static_cast<std::int64_t>(kMaxVcfBudgetMs));
+        enableVcf_
+            ? std::min<std::int64_t>(turnBudgetMs / 4, static_cast<std::int64_t>(kMaxVcfBudgetMs))
+            : 0;
     const TimePoint vcfStart = Clock::now();
     const TimePoint vcfDeadline =
         std::min(hardDeadline_, vcfStart + std::chrono::milliseconds(totalVcfBudgetMs));
@@ -1137,7 +1115,7 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
                     VcfLimits checkLimits{};
                     checkLimits.maxPlies = 18;
                     checkLimits.deadline = vcfDeadline;
-                    checkLimits.maxNodes = 12000ULL;
+                    checkLimits.maxNodes = capStageNodes(12000ULL);
 
                     const VcfResult stillVcf =
                         vcfSearcher_.findWinningVcfInPlace(work, opp, checkLimits);
@@ -1158,7 +1136,7 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
                 VcfLimits checkLimits{};
                 checkLimits.maxPlies = 18;
                 checkLimits.deadline = vcfDeadline;
-                checkLimits.maxNodes = 12000ULL;
+                checkLimits.maxNodes = capStageNodes(12000ULL);
 
                 const VcfResult stillVcf =
                     vcfSearcher_.findWinningVcfInPlace(work, opp, checkLimits);
