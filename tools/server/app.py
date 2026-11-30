@@ -284,7 +284,7 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/local-bots":
-            info = discover_local_bots(self.omok_server.repo_root)
+            info = self.omok_server.room_manager.list_local_bots()
             local_allowed = (not self.omok_server.remote_only) and self._is_direct_loopback_request()
             if not local_allowed:
                 info["executables"] = []
@@ -361,6 +361,41 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
             self._send_json(HTTPStatus.OK, payload)
+            return
+
+        if path == "/api/pick-local-bot":
+            if self.omok_server.remote_only or not self._is_direct_loopback_request():
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": "Local file picker is only available in local mode."})
+                return
+            import subprocess
+
+            picker_code = (
+                "import tkinter as tk; from tkinter import filedialog; "
+                "r = tk.Tk(); r.withdraw(); r.attributes('-topmost', True); "
+                "p = filedialog.askopenfilename(title='봇 실행 파일(.exe) 선택', "
+                "filetypes=[('실행 파일', '*.exe'), ('모든 파일', '*.*')]); "
+                "r.destroy(); print(p or '', end='')"
+            )
+            try:
+                proc = subprocess.run(
+                    [sys.executable, "-c", picker_code],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=120,
+                )
+            except (OSError, subprocess.SubprocessError) as exc:
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"파일 선택창 오류: {exc}"})
+                return
+            chosen = (proc.stdout or "").strip()
+            if not chosen:
+                self._send_json(HTTPStatus.OK, {"cancelled": True})
+                return
+            entry = self.omok_server.room_manager.register_local_executable(chosen)
+            if entry is None:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "선택한 파일을 찾을 수 없습니다."})
+                return
+            self._send_json(HTTPStatus.OK, {"cancelled": False, **entry})
             return
 
         if path == "/api/rooms":

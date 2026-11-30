@@ -1921,6 +1921,34 @@ class RoomManager:
         self._lock = threading.RLock()
         self._rooms: dict[str, MatchRoom] = {}
 
+    def register_local_executable(self, executable: str) -> Optional[dict[str, Any]]:
+        """Register a locally-picked executable path in the runtime allowlist."""
+        resolved = resolve_executable_realpath(executable, self.repo_root)
+        if resolved is None:
+            return None
+        key, real = resolved
+        with self._lock:
+            self._extra_allowed_executables[key] = real
+        return {"label": Path(real).name, "path": real, "exists": True}
+
+    def list_local_bots(self) -> dict[str, Any]:
+        """Discover local bots plus any user-picked executables from this session."""
+        data = discover_local_bots(self.repo_root)
+        exes = list(data.get("executables", []))
+        seen = {os.path.normcase(os.path.realpath(str(e["path"]))) for e in exes}
+        with self._lock:
+            extras = [
+                (k, v)
+                for k, v in self._extra_allowed_executables.items()
+                if k not in self._trusted_keys
+            ]
+        for key, real in extras:
+            if key not in seen and Path(real).is_file():
+                seen.add(key)
+                exes.append({"label": Path(real).name, "path": real, "exists": True})
+        data["executables"] = exes
+        return data
+
     def _allowed_executable_map(self) -> dict[str, str]:
         allowed = dict(self._extra_allowed_executables)
         discovered = discover_local_bots(self.repo_root)

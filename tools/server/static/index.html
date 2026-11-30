@@ -575,16 +575,17 @@
         </label>
         <div class="sub-box">
           <h4>상대 로컬 봇</h4>
-          <div class="row-2">
-            <label class="field">
-              <span class="lbl">실행 파일</span>
-              <select id="hBotSelect"></select>
-            </label>
-            <label class="field">
-              <span class="lbl">난이도</span>
-              <select id="hBotStrat"></select>
-            </label>
-          </div>
+          <label class="field">
+            <span class="lbl">실행 파일</span>
+            <div class="row-flex" style="flex-wrap:nowrap;">
+              <select id="hBotSelect" style="flex:1;"></select>
+              <button type="button" class="btn btn-sm" data-pick-target="hBot">파일 찾기...</button>
+            </div>
+          </label>
+          <label class="field">
+            <span class="lbl">난이도</span>
+            <select id="hBotStrat"></select>
+          </label>
           <details class="adv-details">
             <summary>고급 설정 (직접 경로 · 인자 · X-Ray)</summary>
             <div class="adv-body">
@@ -606,12 +607,11 @@
       <div id="cfgLocal" class="hidden">
         <div class="sub-box" style="background: rgba(79,140,255,0.08); border-color: rgba(79,140,255,0.35);">
           <div style="font-size:11px; color:var(--text);">
-            <b>내 봇 테스트 방법</b>: 내 봇(.exe)을 <code>bots</code> 폴더에 넣고 아래 새로고침 후 <b>Bot B</b>에서 선택하세요. (외부 봇 선택 시 난이도/디버그 인자가 자동 해제됩니다)
+            <b>내 봇 테스트</b>: Bot A / Bot B 모두 <b>[파일 찾기...]</b>로 PC에 있는 <code>.exe</code>를 바로 고를 수 있습니다. (외부 봇은 난이도/디버그 인자가 자동 해제됩니다)
           </div>
-          <button id="btnRefreshBots" type="button" class="btn btn-sm" style="margin-top:6px;">봇 목록 새로고침</button>
         </div>
         <div class="sub-box">
-          <h4>Bot A (기준 봇)</h4>
+          <h4>Bot A</h4>
           <div class="row-2">
             <label class="field">
               <span class="lbl">이름</span>
@@ -624,7 +624,10 @@
           </div>
           <label class="field">
             <span class="lbl">실행 파일</span>
-            <select id="aSelect"></select>
+            <div class="row-flex" style="flex-wrap:nowrap;">
+              <select id="aSelect" style="flex:1;"></select>
+              <button type="button" class="btn btn-sm" data-pick-target="a">파일 찾기...</button>
+            </div>
           </label>
           <details class="adv-details">
             <summary>고급 설정</summary>
@@ -645,7 +648,7 @@
         </div>
 
         <div class="sub-box">
-          <h4>Bot B (내 봇 / 상대)</h4>
+          <h4>Bot B</h4>
           <div class="row-2">
             <label class="field">
               <span class="lbl">이름</span>
@@ -658,7 +661,10 @@
           </div>
           <label class="field">
             <span class="lbl">실행 파일</span>
-            <select id="bSelect"></select>
+            <div class="row-flex" style="flex-wrap:nowrap;">
+              <select id="bSelect" style="flex:1;"></select>
+              <button type="button" class="btn btn-sm" data-pick-target="b">파일 찾기...</button>
+            </div>
           </label>
           <details class="adv-details">
             <summary>고급 설정</summary>
@@ -996,10 +1002,10 @@
       }
 
       const levelMap = {
-        greedy: 'Lv.1',
-        alphabeta: 'Lv.2',
-        id_tt: 'Lv.3',
-        vcf: 'Lv.4',
+        greedy: 'Lv.1 (greedy)',
+        alphabeta: 'Lv.2 (alphabeta)',
+        id_tt: 'Lv.3 (id_tt)',
+        vcf: 'Lv.4 (vcf)',
       };
       const stratItems = ['greedy', 'alphabeta', 'id_tt', 'vcf'].map(s => ({
         value: s,
@@ -1007,6 +1013,11 @@
       }));
       stratItems.push({ value: '', label: '(기본)' });
 
+      const prevSel = {
+        hBot: $('hBotSelect').value,
+        a: $('aSelect').value,
+        b: $('bSelect').value,
+      };
       populateSelect($('hBotStrat'), stratItems);
       populateSelect($('aStrat'), stratItems);
       populateSelect($('bStrat'), stratItems);
@@ -1016,7 +1027,11 @@
       // Auto-select custom bot (e.g. bots/my_bot.exe) in Bot B if present, and disable built-in flags for external bots
       const isBuiltinBot = (p) => /(?:^|[\\/])omok_bot(?:\.exe)?$/i.test(String(p || ''));
       const customBot = exeItems.find(e => !isBuiltinBot(e.value));
-      if (customBot) {
+      if (prevSel.hBot && exeItems.some(e => e.value === prevSel.hBot)) $('hBotSelect').value = prevSel.hBot;
+      if (prevSel.a && exeItems.some(e => e.value === prevSel.a)) $('aSelect').value = prevSel.a;
+      if (prevSel.b && exeItems.some(e => e.value === prevSel.b)) {
+        $('bSelect').value = prevSel.b;
+      } else if (customBot) {
         $('bSelect').value = customBot.value;
         $('bName').value = customBot.label.replace(/^bots\//, '').replace(/\.exe$/i, '');
         $('bStrat').value = '';
@@ -1042,9 +1057,28 @@
         $('aSelect').addEventListener('change', () => syncExternalDefaults('aSelect', 'aStrat', 'aDebug', 'aName'));
         $('bSelect').addEventListener('change', () => syncExternalDefaults('bSelect', 'bStrat', 'bDebug', 'bName'));
         $('hBotSelect').addEventListener('change', () => syncExternalDefaults('hBotSelect', 'hBotStrat', 'hBotDebug', null));
-        $('btnRefreshBots').addEventListener('click', async () => {
-          await loadLocalBots();
-          showToast('봇 목록을 새로고침했습니다.');
+        document.querySelectorAll('[data-pick-target]').forEach(btn => {
+          btn.addEventListener('click', async () => {
+            const target = btn.dataset.pickTarget;
+            btn.disabled = true;
+            try {
+              const res = await api('POST', '/api/pick-local-bot', {});
+              if (res && !res.cancelled && res.path) {
+                await loadLocalBots();
+                const selId = target === 'hBot' ? 'hBotSelect' : (target + 'Select');
+                const stratId = target === 'hBot' ? 'hBotStrat' : (target + 'Strat');
+                const dbgId = target === 'hBot' ? 'hBotDebug' : (target + 'Debug');
+                const nameId = target === 'hBot' ? null : (target + 'Name');
+                $(selId).value = res.path;
+                syncExternalDefaults(selId, stratId, dbgId, nameId);
+                showToast(`선택 완료: ${res.label}`);
+              }
+            } catch (err) {
+              showToast('파일 선택 실패: ' + err.message);
+            } finally {
+              btn.disabled = false;
+            }
+          });
         });
       }
     } catch (err) {

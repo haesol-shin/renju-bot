@@ -104,6 +104,7 @@ class ServerPublishTests(unittest.TestCase):
         _, base = self._serve(remote_only=True)
         ev = {"type": "start", "name_a": "A", "name_b": "B", "total_games": 1}
         self.assertEqual(_req(base + "/api/experiments/x1/events", ev)[0], 403)
+        self.assertEqual(_req(base + "/api/pick-local-bot", {})[0], 403)
         _, base2 = self._serve(remote_only=True, publish_token="s3cret")
         self.assertEqual(_req(base2 + "/api/experiments/x1/events", ev)[0], 403)
         self.assertEqual(_req(base2 + "/api/experiments/x1/events", ev, {"X-Publish-Token": "wrong"})[0], 403)
