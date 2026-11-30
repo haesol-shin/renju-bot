@@ -54,17 +54,27 @@ constexpr std::array<LineDesc, IncrementalPatternEvaluator::kLineCount> buildLin
 
 inline constexpr auto kLines = buildLineTable();
 
-void addCounts(PatternCounts& total, const PatternCounts& delta) noexcept {
-    total.five += delta.five;
-    total.openFour += delta.openFour;
-    total.closedFour += delta.closedFour;
-    total.openThree += delta.openThree;
-    total.closedThree += delta.closedThree;
-    total.openTwo += delta.openTwo;
-    total.closedTwo += delta.closedTwo;
+}  // namespace
+
+IncrementalPatternEvaluator::PackedCounts IncrementalPatternEvaluator::packCounts(
+    const PatternCounts& c) noexcept {
+    return PackedCounts{
+        static_cast<std::uint8_t>(c.five),       static_cast<std::uint8_t>(c.openFour),
+        static_cast<std::uint8_t>(c.closedFour), static_cast<std::uint8_t>(c.openThree),
+        static_cast<std::uint8_t>(c.closedThree), static_cast<std::uint8_t>(c.openTwo),
+        static_cast<std::uint8_t>(c.closedTwo),  0U,
+    };
 }
 
-}  // namespace
+void IncrementalPatternEvaluator::addPacked(PatternCounts& total, const PackedCounts& p) noexcept {
+    total.five += static_cast<int>(p.five);
+    total.openFour += static_cast<int>(p.openFour);
+    total.closedFour += static_cast<int>(p.closedFour);
+    total.openThree += static_cast<int>(p.openThree);
+    total.closedThree += static_cast<int>(p.closedThree);
+    total.openTwo += static_cast<int>(p.openTwo);
+    total.closedTwo += static_cast<int>(p.closedTwo);
+}
 
 IncrementalPatternEvaluator::IncrementalPatternEvaluator(RuleConfig config) noexcept
     : config_(config),
@@ -109,54 +119,65 @@ void IncrementalPatternEvaluator::updateLine(const Board& board, int lineId) noe
         // lineId 51..71 corresponds to sum = r + c in [4..24] -> diag2 id = sum in [4..24]
         raw = board.diag2Bits((lineId - 51) + 4);
     }
-    raw >>= (Board::kBitlinePad * 2);
+    // The padded raw bit string (walls = 0b11, which also encodes the line length) is a
+    // complete key: pattern counts depend only on cell contents + length, never on line id.
+    const std::uint64_t key = raw;
+    PatternCacheSlot& slot = patternCache_[static_cast<std::size_t>(
+        (key * 0x9E3779B97F4A7C15ULL) >> (64 - kPatternCacheBits))];
+    if (slot.key != key) {
+        std::uint64_t bits = raw >> (Board::kBitlinePad * 2);
 
-    std::array<Stone, Board::kSize> buf{};
-    int blackStones = 0;
-    int whiteStones = 0;
-    for (int i = 0; i < desc.len; ++i) {
-        const std::uint64_t code = raw & 0x3ULL;
-        raw >>= 2U;
-        const Stone s = static_cast<Stone>(code);
-        buf[static_cast<std::size_t>(i)] = s;
-        blackStones += (code == 1ULL) ? 1 : 0;
-        whiteStones += (code == 2ULL) ? 1 : 0;
+        std::array<Stone, Board::kSize> buf{};
+        int blackStones = 0;
+        int whiteStones = 0;
+        for (int i = 0; i < desc.len; ++i) {
+            const std::uint64_t code = bits & 0x3ULL;
+            bits >>= 2U;
+            const Stone s = static_cast<Stone>(code);
+            buf[static_cast<std::size_t>(i)] = s;
+            blackStones += (code == 1ULL) ? 1 : 0;
+            whiteStones += (code == 2ULL) ? 1 : 0;
+        }
+
+        PatternCounts newBlack{};
+        if (blackStones >= 2) {
+            PatternEvaluator::scanLine(buf.data(), desc.len, Stone::Black, blackForbidOverline_,
+                                       newBlack);
+        }
+
+        PatternCounts newWhite{};
+        if (whiteStones >= 2) {
+            PatternEvaluator::scanLine(buf.data(), desc.len, Stone::White, whiteForbidOverline_,
+                                       newWhite);
+        }
+
+        slot.key = key;
+        slot.black = packCounts(newBlack);
+        slot.white = packCounts(newWhite);
     }
 
-    PatternCounts newBlack{};
-    if (blackStones >= 2) {
-        PatternEvaluator::scanLine(buf.data(), desc.len, Stone::Black, blackForbidOverline_,
-                                   newBlack);
-    }
+    lineBlack_[idx] = slot.black;
+    lineWhite_[idx] = slot.white;
+    addPacked(totalBlack_, slot.black);
+    addPacked(totalWhite_, slot.white);
+}
 
-    PatternCounts newWhite{};
-    if (whiteStones >= 2) {
-        PatternEvaluator::scanLine(buf.data(), desc.len, Stone::White, whiteForbidOverline_,
-                                   newWhite);
+TacticalSummary IncrementalPatternEvaluator::tacticalSummary(Stone perspective) const {
+    TacticalSummary ts{};
+    if (perspective == Stone::Empty) {
+        return ts;
     }
-
-    lineBlack_[idx] = PackedCounts{
-        static_cast<std::uint8_t>(newBlack.five),
-        static_cast<std::uint8_t>(newBlack.openFour),
-        static_cast<std::uint8_t>(newBlack.closedFour),
-        static_cast<std::uint8_t>(newBlack.openThree),
-        static_cast<std::uint8_t>(newBlack.closedThree),
-        static_cast<std::uint8_t>(newBlack.openTwo),
-        static_cast<std::uint8_t>(newBlack.closedTwo),
-        0U,
-    };
-    lineWhite_[idx] = PackedCounts{
-        static_cast<std::uint8_t>(newWhite.five),
-        static_cast<std::uint8_t>(newWhite.openFour),
-        static_cast<std::uint8_t>(newWhite.closedFour),
-        static_cast<std::uint8_t>(newWhite.openThree),
-        static_cast<std::uint8_t>(newWhite.closedThree),
-        static_cast<std::uint8_t>(newWhite.openTwo),
-        static_cast<std::uint8_t>(newWhite.closedTwo),
-        0U,
-    };
-    addCounts(totalBlack_, newBlack);
-    addCounts(totalWhite_, newWhite);
+    const PatternCounts& own = (perspective == Stone::Black) ? totalBlack_ : totalWhite_;
+    const PatternCounts& opp = (perspective == Stone::Black) ? totalWhite_ : totalBlack_;
+    ts.ownFive = own.five;
+    ts.oppFive = opp.five;
+    ts.ownFour = own.openFour + own.closedFour;
+    ts.oppFour = opp.openFour + opp.closedFour;
+    ts.ownOpenThree = own.openThree;
+    ts.oppOpenThree = opp.openThree;
+    ts.ownClosedThree = own.closedThree;
+    ts.oppClosedThree = opp.closedThree;
+    return ts;
 }
 
 void IncrementalPatternEvaluator::updateLinesThrough(const Board& board, Move m) noexcept {

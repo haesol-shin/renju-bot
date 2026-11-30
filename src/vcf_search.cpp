@@ -796,32 +796,65 @@ VcfResult VcfSearcher::findWinningVctInPlace(Board& board, Stone attacker,
             }
             const Move forcedReply = cfInfo.threats[0];
             if (!forcedReply.isValid() || !board.isEmpty(forcedReply) ||
-                renjuChecker_.isForbidden(board, forcedReply, attacker) ||
-                !board.makeMove(forcedReply, attacker)) {
+                renjuChecker_.isForbidden(board, forcedReply, attacker)) {
                 board.unmakeMove();
                 allDefensesRefuted = false;
                 break;
             }
-            // After cf + forcedReply, verify attacker still has a winning VCF (or immediate win).
-            Move attWin = kInvalidMove;
+            // Threat analysis of the attacker's forced reply (evaluated BEFORE it is placed).
+            const MoveThreatInfo repInfo =
+                analyzeMoveThreats(board, forcedReply, attacker, ownForbidOverline);
+            if (!board.makeMove(forcedReply, attacker)) {
+                board.unmakeMove();
+                allDefensesRefuted = false;
+                break;
+            }
+            // Turn bookkeeping: after cf (opp) + forcedReply (attacker) it is the OPPONENT's move.
+            // The attacker must never be granted two consecutive moves here.
             bool won = winChecker_.checkWin(board, forcedReply, attacker);
             if (!won) {
                 Move oppWin2 = kInvalidMove;
                 if (hasImmediateWin(board, opp, oppWin2)) {
                     won = false;
-                } else if (hasImmediateWin(board, attacker, attWin)) {
+                } else if (repInfo.isImmediateWin) {
                     won = true;
+                } else if (repInfo.threatCount >= 2) {
+                    // Open four / double four with no opponent immediate win: unstoppable.
+                    won = true;
+                } else if (repInfo.threatCount == 1) {
+                    const Move oppReply2 = repInfo.threats[0];
+                    if (!oppReply2.isValid() || !board.isEmpty(oppReply2)) {
+                        won = false;
+                    } else if (renjuChecker_.isForbidden(board, oppReply2, opp)) {
+                        // Forbidden-point trap: the opponent cannot legally block.
+                        won = true;
+                    } else if (!board.makeMove(oppReply2, opp)) {
+                        won = false;
+                    } else {
+                        // Opponent was forced to block; only now is it the attacker's turn.
+                        Move attWin = kInvalidMove;
+                        Move oppWin3 = kInvalidMove;
+                        if (hasImmediateWin(board, attacker, attWin)) {
+                            won = true;
+                        } else if (hasImmediateWin(board, opp, oppWin3)) {
+                            won = false;  // conservative: the block created an opponent four
+                        } else {
+                            VcfLimits sub{};
+                            sub.maxPlies = std::min(limits.maxPlies, 10);
+                            sub.deadline = limits.deadline;
+                            sub.maxNodes =
+                                (limits.maxNodes > 0ULL)
+                                    ? std::min<std::uint64_t>(2500ULL, limits.maxNodes - totalNodes)
+                                    : 2500ULL;
+                            const VcfResult subRes = findWinningVcfInPlace(board, attacker, sub);
+                            totalNodes += subRes.nodes;
+                            won = subRes.found;
+                        }
+                        board.unmakeMove();  // oppReply2
+                    }
                 } else {
-                    VcfLimits sub{};
-                    sub.maxPlies = std::min(limits.maxPlies, 10);
-                    sub.deadline = limits.deadline;
-                    sub.maxNodes =
-                        (limits.maxNodes > 0ULL)
-                            ? std::min<std::uint64_t>(2500ULL, limits.maxNodes - totalNodes)
-                            : 2500ULL;
-                    const VcfResult subRes = findWinningVcfInPlace(board, attacker, sub);
-                    totalNodes += subRes.nodes;
-                    won = subRes.found;
+                    // Opponent has a free move: be conservative and delegate to Alpha-Beta.
+                    won = false;
                 }
             }
             board.unmakeMove();  // forcedReply

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 
 #include "omok/evaluator.hpp"
@@ -27,11 +28,15 @@ public:
     void onMakeMove(const Board& board, Move m, Stone s) override;
     void onUnmakeMove(const Board& board, Move m, Stone s) override;
     int evaluateCurrent(Stone perspective) const override;
+    TacticalSummary tacticalSummary(Stone perspective) const override;
 
     const PatternCounts& blackCounts() const noexcept { return totalBlack_; }
     const PatternCounts& whiteCounts() const noexcept { return totalWhite_; }
 
 private:
+    static constexpr int kPatternCacheBits = 12;
+    static constexpr std::size_t kPatternCacheSize = std::size_t{1} << kPatternCacheBits;
+
     struct PackedCounts {
         std::uint8_t five = 0;
         std::uint8_t openFour = 0;
@@ -43,6 +48,16 @@ private:
         std::uint8_t pad = 0;
     };
     static_assert(sizeof(PackedCounts) == 8, "PackedCounts must be 8 bytes");
+
+    // Direct-mapped line-pattern cache slot (key 0 == empty; valid keys always contain walls).
+    struct PatternCacheSlot {
+        std::uint64_t key = 0ULL;
+        PackedCounts black{};
+        PackedCounts white{};
+    };
+
+    static PackedCounts packCounts(const PatternCounts& c) noexcept;
+    static void addPacked(PatternCounts& total, const PackedCounts& p) noexcept;
 
     struct EvalUndo {
         PatternCounts prevTotalBlack{};
@@ -69,6 +84,7 @@ private:
 
     std::array<EvalUndo, kMaxUndoDepth> undoStack_{};
     int undoTop_ = 0;
+    std::array<PatternCacheSlot, kPatternCacheSize> patternCache_{};
 };
 
 }  // namespace omok
