@@ -251,13 +251,19 @@ def discover_local_bots(repo_root: Optional[Path] = None) -> dict[str, Any]:
     candidates = [
         ("Release (build/release/omok_bot.exe)", root / "build" / "release" / "omok_bot.exe"),
         ("Release (build/Release/omok_bot.exe)", root / "build" / "Release" / "omok_bot.exe"),
+        ("EXP (build/exp004/omok_bot.exe)", root / "build" / "exp004" / "omok_bot.exe"),
         ("Debug (build/debug/omok_bot.exe)", root / "build" / "debug" / "omok_bot.exe"),
         ("Debug (build/Debug/omok_bot.exe)", root / "build" / "Debug" / "omok_bot.exe"),
         ("Release (build/release/omok_bot)", root / "build" / "release" / "omok_bot"),
         ("Debug (build/debug/omok_bot)", root / "build" / "debug" / "omok_bot"),
         ("Build (build/omok_bot.exe)", root / "build" / "omok_bot.exe"),
-        ("Root (omok_bot.exe)", root / "omok_bot.exe"),
+        ("omok_bot.exe", root / "omok_bot.exe"),
     ]
+    # Also auto-discover any custom .exe bots placed directly in root or root/bots/
+    for extra_dir, prefix in ((root, ""), (root / "bots", "bots/")):
+        if extra_dir.is_dir():
+            for p in sorted(extra_dir.glob("*.exe")):
+                candidates.append((f"{prefix}{p.name}", p))
     seen_paths: set[str] = set()
     executables: list[dict[str, Any]] = []
     for label, path in candidates:

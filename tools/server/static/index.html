@@ -581,7 +581,7 @@
               <select id="hBotSelect"></select>
             </label>
             <label class="field">
-              <span class="lbl">전략</span>
+              <span class="lbl">난이도</span>
               <select id="hBotStrat"></select>
             </label>
           </div>
@@ -612,7 +612,7 @@
               <input id="aName" type="text" value="BotA" />
             </label>
             <label class="field">
-              <span class="lbl">전략</span>
+              <span class="lbl">난이도</span>
               <select id="aStrat"></select>
             </label>
           </div>
@@ -646,7 +646,7 @@
               <input id="bName" type="text" value="BotB" />
             </label>
             <label class="field">
-              <span class="lbl">전략</span>
+              <span class="lbl">난이도</span>
               <select id="bStrat"></select>
             </label>
           </div>
@@ -989,14 +989,22 @@
         document.querySelectorAll('details.adv-details').forEach(d => { d.open = true; });
       }
 
-      const stratItems = (data.strategies || ['best','greedy','alphabeta','id_tt','vcf'])
-        .map(s => ({ value: s, label: s }));
-      stratItems.push({ value: '', label: '(전략 인자 생략)' });
+      const levelMap = {
+        greedy: 'Lv.1',
+        alphabeta: 'Lv.2',
+        id_tt: 'Lv.3',
+        vcf: 'Lv.4',
+      };
+      const stratItems = ['greedy', 'alphabeta', 'id_tt', 'vcf'].map(s => ({
+        value: s,
+        label: levelMap[s],
+      }));
+      stratItems.push({ value: '', label: '(기본)' });
 
       populateSelect($('hBotStrat'), stratItems);
       populateSelect($('aStrat'), stratItems);
       populateSelect($('bStrat'), stratItems);
-      $('hBotStrat').value = 'best';
+      $('hBotStrat').value = 'vcf';
       $('aStrat').value = 'vcf';
       $('bStrat').value = 'id_tt';
     } catch (err) {

@@ -531,6 +531,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Suppress per-request HTTP access logs",
     )
+    parser.add_argument(
+        "--open",
+        action="store_true",
+        dest="open_browser",
+        help="Automatically open the web UI in the default browser once started",
+    )
     return parser
 
 
@@ -538,20 +544,39 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser = build_arg_parser()
     ns = parser.parse_args(argv)
 
-    server = create_server(
-        host=ns.host,
-        port=ns.port,
-        quiet=ns.quiet,
-        remote_only=ns.remote_only,
-        allowed_executables=ns.allow_exe,
-        publish_token=ns.publish_token,
-    )
+    try:
+        server = create_server(
+            host=ns.host,
+            port=ns.port,
+            quiet=ns.quiet,
+            remote_only=ns.remote_only,
+            allowed_executables=ns.allow_exe,
+            publish_token=ns.publish_token,
+        )
+    except OSError:
+        if not ns.open_browser or ns.port == 0:
+            raise
+        # In one-click launcher mode, automatically pick a free port if default 8000 is busy.
+        server = create_server(
+            host=ns.host,
+            port=0,
+            quiet=ns.quiet,
+            remote_only=ns.remote_only,
+            allowed_executables=ns.allow_exe,
+            publish_token=ns.publish_token,
+        )
     actual_host, actual_port = server.server_address[:2]
     display_host = "localhost" if actual_host in ("0.0.0.0", "") else actual_host
     mode_note = " [remote-only]" if ns.remote_only else ""
-    print(f"Omok Analysis & Match Server{mode_note} running at http://{display_host}:{actual_port}/", flush=True)
-    print(f"Live experiments page: http://{display_host}:{actual_port}/experiments", flush=True)
-    print(f"Remote Bridge download: http://{display_host}:{actual_port}/bridge.py", flush=True)
+    url = f"http://{display_host}:{actual_port}/"
+    print(f"Omok Analysis & Match Server{mode_note} running at {url}", flush=True)
+    print(f"Live experiments page: {url}experiments", flush=True)
+    print(f"Remote Bridge download: {url}bridge.py", flush=True)
+    if ns.open_browser:
+        import webbrowser
+
+        print("브라우저에서 오목 화면을 엽니다. 사용을 마칠 때만 이 창을 닫으세요.", flush=True)
+        webbrowser.open(url)
     try:
         server.serve_forever(poll_interval=0.25)
     except KeyboardInterrupt:
