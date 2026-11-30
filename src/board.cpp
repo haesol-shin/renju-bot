@@ -98,71 +98,46 @@ void Board::setBitlineCell(int r, int c, std::uint64_t code) noexcept {
         (diag2Bits_[static_cast<std::size_t>(id2)] & ~(3ULL << s3)) | (code << s3);
 }
 
-void Board::updateProximity(int r, int c, Stone s, int delta) noexcept {
-    const int r2Min = std::max(0, r - 2);
-    const int r2Max = std::min(kSize - 1, r + 2);
-    const int c2Min = std::max(0, c - 2);
-    const int c2Max = std::min(kSize - 1, c + 2);
+namespace {
 
-    if (delta > 0) {
-        for (int nr = r2Min; nr <= r2Max; ++nr) {
-            const int rowBase = nr * kSize;
-            std::uint16_t rowMask = dist2RowMask_[static_cast<std::size_t>(nr)];
-            for (int nc = c2Min; nc <= c2Max; ++nc) {
-                const std::size_t idx = static_cast<std::size_t>(rowBase + nc);
-                if (dist2_[idx]++ == 0U) {
-                    rowMask = static_cast<std::uint16_t>(rowMask | (1U << nc));
-                }
+// Branch-free region update of a proximity counter grid + per-row occupancy masks.
+// inc: cell transitions 0 -> 1 set the mask bit; dec: transitions 1 -> 0 clear it.
+template <std::size_t N, std::size_t R>
+void adjustRegion(std::array<std::uint8_t, N>& counts, std::array<std::uint16_t, R>& rowMasks,
+                  int rMin, int rMax, int cMin, int cMax, bool inc) noexcept {
+    for (int nr = rMin; nr <= rMax; ++nr) {
+        const std::size_t rowBase = static_cast<std::size_t>(nr * Board::kSize);
+        std::uint32_t setBits = 0U;
+        std::uint32_t clearBits = 0U;
+        for (int nc = cMin; nc <= cMax; ++nc) {
+            std::uint8_t& cell = counts[rowBase + static_cast<std::size_t>(nc)];
+            const std::uint32_t shift = static_cast<std::uint32_t>(nc);
+            if (inc) {
+                const std::uint8_t prev = cell;
+                cell = static_cast<std::uint8_t>(prev + 1U);
+                setBits |= static_cast<std::uint32_t>(prev == 0U) << shift;
+            } else {
+                const std::uint8_t next = static_cast<std::uint8_t>(cell - 1U);
+                cell = next;
+                clearBits |= static_cast<std::uint32_t>(next == 0U) << shift;
             }
-            dist2RowMask_[static_cast<std::size_t>(nr)] = rowMask;
         }
-    } else {
-        for (int nr = r2Min; nr <= r2Max; ++nr) {
-            const int rowBase = nr * kSize;
-            std::uint16_t rowMask = dist2RowMask_[static_cast<std::size_t>(nr)];
-            for (int nc = c2Min; nc <= c2Max; ++nc) {
-                const std::size_t idx = static_cast<std::size_t>(rowBase + nc);
-                if (--dist2_[idx] == 0U) {
-                    rowMask = static_cast<std::uint16_t>(rowMask & ~(1U << nc));
-                }
-            }
-            dist2RowMask_[static_cast<std::size_t>(nr)] = rowMask;
-        }
+        std::uint16_t& mask = rowMasks[static_cast<std::size_t>(nr)];
+        mask = static_cast<std::uint16_t>((static_cast<std::uint32_t>(mask) | setBits) & ~clearBits);
     }
+}
 
-    const int r1Min = std::max(0, r - 1);
-    const int r1Max = std::min(kSize - 1, r + 1);
-    const int c1Min = std::max(0, c - 1);
-    const int c1Max = std::min(kSize - 1, c + 1);
+}  // namespace
+
+void Board::updateProximity(int r, int c, Stone s, int delta) noexcept {
+    const bool inc = delta > 0;
+    adjustRegion(dist2_, dist2RowMask_, std::max(0, r - 2), std::min(kSize - 1, r + 2),
+                 std::max(0, c - 2), std::min(kSize - 1, c + 2), inc);
 
     auto& adjArr = (s == Stone::Black) ? adjBlack_ : adjWhite_;
     auto& adjMasks = (s == Stone::Black) ? adjBlackRowMask_ : adjWhiteRowMask_;
-
-    if (delta > 0) {
-        for (int nr = r1Min; nr <= r1Max; ++nr) {
-            const int rowBase = nr * kSize;
-            std::uint16_t rowMask = adjMasks[static_cast<std::size_t>(nr)];
-            for (int nc = c1Min; nc <= c1Max; ++nc) {
-                const std::size_t idx = static_cast<std::size_t>(rowBase + nc);
-                if (adjArr[idx]++ == 0U) {
-                    rowMask = static_cast<std::uint16_t>(rowMask | (1U << nc));
-                }
-            }
-            adjMasks[static_cast<std::size_t>(nr)] = rowMask;
-        }
-    } else {
-        for (int nr = r1Min; nr <= r1Max; ++nr) {
-            const int rowBase = nr * kSize;
-            std::uint16_t rowMask = adjMasks[static_cast<std::size_t>(nr)];
-            for (int nc = c1Min; nc <= c1Max; ++nc) {
-                const std::size_t idx = static_cast<std::size_t>(rowBase + nc);
-                if (--adjArr[idx] == 0U) {
-                    rowMask = static_cast<std::uint16_t>(rowMask & ~(1U << nc));
-                }
-            }
-            adjMasks[static_cast<std::size_t>(nr)] = rowMask;
-        }
-    }
+    adjustRegion(adjArr, adjMasks, std::max(0, r - 1), std::min(kSize - 1, r + 1),
+                 std::max(0, c - 1), std::min(kSize - 1, c + 1), inc);
 }
 
 bool Board::makeMove(Move m, Stone s) {
