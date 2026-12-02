@@ -499,39 +499,64 @@ void testCliLevels() {
     {
         omok::BotConfig c{};
         EXPECT(parse({"--level", "1"}, c, err));
-        EXPECT(c.strategy == "greedy");
+        EXPECT(c.strategy == "vcf" && c.strength == omok::kLevelStrengths[0]);
     }
     {
         omok::BotConfig c{};
         EXPECT(parse({"--level", "2"}, c, err));
-        EXPECT(c.strategy == "vcf" && c.maxNodes == 1500ULL && !c.enableVcf && !c.enableBook);
+        EXPECT(c.strategy == "vcf" && c.strength == omok::kLevelStrengths[1]);
     }
     {
         omok::BotConfig c{};
         EXPECT(parse({"--level", "3"}, c, err));
-        EXPECT(c.strategy == "vcf" && c.maxNodes == 8000ULL && c.enableVcf && c.enableBook);
+        EXPECT(c.strategy == "vcf" && c.strength == omok::kLevelStrengths[2]);
     }
     {
         omok::BotConfig c{};
         EXPECT(parse({"--level", "4"}, c, err));
-        EXPECT(c.strategy == "vcf" && c.maxNodes == 35000ULL && c.enableVcf && c.enableBook);
+        EXPECT(c.strategy == "vcf" && c.strength == omok::kLevelStrengths[3]);
     }
     {
         omok::BotConfig c{};
         EXPECT(parse({"--time-ms", "300", "--level", "5"}, c, err));  // level 5 resets time
-        EXPECT(c.strategy == "vcf" && c.hardTimeMs == 1650 && c.softTimeMs == 900 &&
-               c.maxNodes == 0ULL);
+        EXPECT(c.strategy == "vcf" && c.strength == 100 && c.hardTimeMs == 1650 &&
+               c.softTimeMs == 900 && c.maxNodes == 0ULL && c.rootTemp == 0.0 &&
+               c.rootTopK == 1 && c.missFourBlockProb == 0.0);
     }
     {  // Later options override the preset.
         omok::BotConfig c{};
-        EXPECT(parse({"--level", "3", "--nodes", "500", "--time-ms", "400", "--no-book"}, c, err));
-        EXPECT(c.maxNodes == 500ULL && c.hardTimeMs == 400 && !c.enableBook && c.enableVcf);
+        EXPECT(parse({"--level", "4", "--nodes", "500", "--time-ms", "400", "--no-book"}, c, err));
+        EXPECT(c.maxNodes == 500ULL && c.hardTimeMs == 400 && !c.enableBook);
         EXPECT(c.softTimeMs <= c.hardTimeMs);
     }
     {  // Earlier options are overridden by the preset (parse order).
         omok::BotConfig c{};
         EXPECT(parse({"--nodes", "500", "--level", "4"}, c, err));
-        EXPECT(c.maxNodes == 35000ULL);
+        EXPECT(c.maxNodes == omok::computeStrengthParams(omok::kLevelStrengths[3]).maxNodes);
+    }
+    {  // --strength and --seed parsing.
+        omok::BotConfig c{};
+        EXPECT(parse({"--strength", "0", "--seed", "42"}, c, err));
+        EXPECT(c.strength == 0 && c.seed == 42ULL && !c.enableVcf && !c.enableBook &&
+               c.rootTemp > 0.0 && c.rootTopK > 1 && c.missFourBlockProb > 0.0);
+    }
+    {
+        omok::BotConfig c{};
+        EXPECT(parse({"--strength", "100"}, c, err));
+        EXPECT(c.strength == 100 && c.maxNodes == 0ULL && c.enableVcf && c.enableBook &&
+               c.rootTemp == 0.0 && c.rootTopK == 1 && c.missFourBlockProb == 0.0 &&
+               c.threads == omok::defaultThreadCount() && c.hardTimeMs == 1650 &&
+               c.softTimeMs == 900);
+    }
+    for (const char* bad : {"-1", "101", "abc", ""}) {
+        omok::BotConfig c{};
+        EXPECT(!parse({"--strength", bad}, c, err));
+    }
+    {
+        omok::BotConfig c{};
+        EXPECT(!parse({"--strength"}, c, err));
+        EXPECT(!parse({"--seed"}, c, err));
+        EXPECT(!parse({"--seed", "-1"}, c, err));
     }
     {
         omok::BotConfig c{};
@@ -697,6 +722,112 @@ void testOpenThreeReplies() {
     }
 }
 
+// 8. Continuous strength knob invariants:
+//    - Immediate 5-in-a-row is ALWAYS played, even at strength 0 across many seeds.
+//    - Forbidden moves are NEVER played by Black, even at strength 0 (including missed-4 mode).
+//    - strength 100 matches the default deterministic engine choice identically.
+// ---------------------------------------------------------------------------
+void testStrengthKnob() {
+    omok::RuleConfig rc{};
+    omok::WinChecker win(rc);
+    omok::RenjuRuleChecker renju(rc);
+
+    auto makeCtx = [](const omok::BotConfig& cfg, int turnNumber) {
+        omok::SearchContext ctx{};
+        const auto now = omok::Clock::now();
+        ctx.turnStart = now;
+        ctx.hardTimeMs = cfg.hardTimeMs;
+        ctx.softTimeMs = cfg.softTimeMs;
+        ctx.threads = cfg.threads;
+        ctx.softDeadline = now + std::chrono::milliseconds(cfg.softTimeMs);
+        ctx.deadline = now + std::chrono::milliseconds(cfg.hardTimeMs);
+        ctx.maxNodes = cfg.maxNodes;
+        ctx.enableVcf = cfg.enableVcf;
+        ctx.enableBook = cfg.enableBook;
+        ctx.rootTemp = cfg.rootTemp;
+        ctx.rootTopK = cfg.rootTopK;
+        ctx.missFourBlockProb = cfg.missFourBlockProb;
+        ctx.seed = cfg.seed;
+        ctx.turnNumber = turnNumber;
+        return ctx;
+    };
+
+    // (a) Immediate 5-in-a-row MUST always be played, even at strength 0.
+    {
+        Board b;
+        place(b, {{7, 4}, {7, 5}, {7, 6}, {7, 7}}, {{8, 4}, {8, 5}, {8, 6}, {8, 7}});
+        omok::BotConfig cfg{};
+        EXPECT(omok::applyStrengthPreset(cfg, 0));
+        auto strat = std::make_unique<omok::VcfSearchStrategy>(
+            win, renju, std::make_unique<omok::IncrementalPatternEvaluator>(rc), 4);
+        for (std::uint64_t seed = 1ULL; seed <= 40ULL; ++seed) {
+            cfg.seed = seed;
+            const auto res = strat->chooseMove(b, Stone::Black, makeCtx(cfg, 9));
+            EXPECT(res.move.isValid() && win.wouldWin(b, res.move, Stone::Black));
+        }
+        for (std::uint64_t seed = 1ULL; seed <= 40ULL; ++seed) {
+            cfg.seed = seed;
+            const auto res = strat->chooseMove(b, Stone::White, makeCtx(cfg, 10));
+            EXPECT(res.move.isValid() && win.wouldWin(b, res.move, Stone::White));
+        }
+    }
+
+    // (b) Forbidden moves are NEVER played at strength 0 (normal sampling & missed-4 mode).
+    {
+        Board b;
+        // Black has a 3-3 forbidden point at (7,7), plus White has a closed 4 requiring (3,7) block.
+        place(b, {{7, 5}, {7, 6}, {5, 7}, {6, 7}},
+              {{3, 3}, {3, 4}, {3, 5}, {3, 6}, {3, 2}});
+        EXPECT(renju.isForbidden(b, Move{7, 7}, Stone::Black));
+        omok::BotConfig cfg{};
+        EXPECT(omok::applyStrengthPreset(cfg, 0));
+        auto strat = std::make_unique<omok::VcfSearchStrategy>(
+            win, renju, std::make_unique<omok::IncrementalPatternEvaluator>(rc), 4);
+        int blockedCount = 0;
+        int missedCount = 0;
+        for (std::uint64_t seed = 1ULL; seed <= 60ULL; ++seed) {
+            cfg.seed = seed;
+            const auto res = strat->chooseMove(b, Stone::Black, makeCtx(cfg, 10));
+            EXPECT(res.move.isValid() && b.isEmpty(res.move));
+            EXPECT(!renju.isForbidden(b, res.move, Stone::Black));
+            if (res.move == Move{3, 7}) {
+                ++blockedCount;
+            } else {
+                ++missedCount;
+            }
+        }
+        // With missFourBlockProb=0.45 at s=0 over 60 seeds, both blocking and missing should occur.
+        EXPECT(blockedCount > 0);
+        EXPECT(missedCount > 0);
+    }
+
+    // (c) strength 100 == default deterministic engine choice (identical move/score/nodes/pv).
+    {
+        Board b;
+        place(b, {{7, 7}, {6, 8}, {8, 6}, {6, 6}}, {{7, 8}, {8, 8}, {5, 9}, {9, 5}});
+        omok::BotConfig defCfg{};
+        defCfg.threads = 1;
+        defCfg.maxNodes = 4000ULL;
+
+        omok::BotConfig s100Cfg{};
+        EXPECT(omok::applyStrengthPreset(s100Cfg, 100));
+        s100Cfg.threads = 1;
+        s100Cfg.maxNodes = 4000ULL;
+
+        auto stratDef = std::make_unique<omok::VcfSearchStrategy>(
+            win, renju, std::make_unique<omok::IncrementalPatternEvaluator>(rc), 4);
+        auto stratS100 = std::make_unique<omok::VcfSearchStrategy>(
+            win, renju, std::make_unique<omok::IncrementalPatternEvaluator>(rc), 4);
+
+        const auto rDef = stratDef->chooseMove(b, Stone::Black, makeCtx(defCfg, 9));
+        const auto rS100 = stratS100->chooseMove(b, Stone::Black, makeCtx(s100Cfg, 9));
+        EXPECT(rDef.move == rS100.move);
+        EXPECT(rDef.stats.score == rS100.stats.score);
+        EXPECT(rDef.stats.nodes == rS100.stats.nodes);
+        EXPECT(rDef.stats.pv == rS100.stats.pv);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -707,6 +838,7 @@ int main() {
     testCliLevels();
     testStrategySwitches();
     testOpenThreeReplies();
+    testStrengthKnob();
 
     std::cout << "test_exp009: passed=" << gPassed << " failed=" << gFailed << '\n';
     return gFailed == 0 ? 0 : 1;

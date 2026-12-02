@@ -1,23 +1,42 @@
 #pragma once
 
+#include <array>
+#include <cstdint>
 #include <string>
 
 #include "omok/types.hpp"
 
 namespace omok {
 
-// Applies a tutee difficulty preset (EXP-009c). Returns false if `level` is outside 1..5.
-//   1: greedy
-//   2: vcf, --nodes 1500, VCF/VCT off, book off
-//   3: vcf, --nodes 8000
-//   4: vcf, --nodes 35000
-//   5: vcf, full 2.0 s power (hard 1650 ms, soft 900 ms, no node cap)
+struct StrengthParams {
+    std::uint64_t maxNodes = 0ULL;
+    bool enableVcf = true;
+    bool enableBook = true;
+    int threads = 1;
+    int rootTopK = 1;
+    double rootTemp = 0.0;
+    double missFourBlockProb = 0.0;
+};
+
+// Fixed --strength anchor points for --level 1..5 (calibrated from tools/out/ladder.json).
+inline constexpr std::array<int, 5> kLevelStrengths = {0, 32, 59, 91, 100};
+
+// Computes continuous strength parameters for `strength` in 0..100 (clamped).
+// 100 reproduces the full engine (1650ms hard, 900ms soft, unlimited nodes, default threads,
+// deterministic root selection, VCF/VCT & book enabled).
+StrengthParams computeStrengthParams(int strength) noexcept;
+
+// Applies continuous strength knob `strength` (0..100) to `config`. Returns false if out of range.
+bool applyStrengthPreset(BotConfig& config, int strength) noexcept;
+
+// Applies a difficulty preset (--level 1..5) mapped to fixed --strength points.
+// Returns false if `level` is outside 1..5.
 bool applyLevelPreset(BotConfig& config, int level) noexcept;
 
 // Parses extended CLI options (--strategy, --time-ms, --soft-time-ms, --tt-mb, --threads,
-// --nodes, --level, --opening, --no-book, --debug, --show-board) into `config` in argument order
-// (later options override earlier ones, e.g. `--level 3 --nodes 500` keeps 500 nodes). On failure
-// returns false and sets `errMsg`.
+// --nodes, --strength, --seed, --level, --opening, --no-book, --no-ponder, --debug, --show-board)
+// into `config` in argument order (later options override earlier ones). On failure returns false
+// and sets `errMsg`.
 // Analysis mode: --analyze, --analyze-ms 1..30000, --multipv 1..225.
 bool parseBotArgs(int argc, const char* const argv[], BotConfig& config, std::string& errMsg);
 
