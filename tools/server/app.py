@@ -12,6 +12,7 @@ Runs a multi-threaded HTTP server (`ThreadingHTTPServer`) providing:
 from __future__ import annotations
 
 import argparse
+import gzip
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
@@ -22,6 +23,7 @@ import os
 import re
 from pathlib import Path
 import sys
+import threading
 from typing import Any, Iterable, Optional
 import urllib.parse
 
@@ -93,6 +95,26 @@ def build_launcher_bat(origin: str, code: str) -> str:
 HEARTBEAT_SNIPPET = (
     b"<script>fetch('/api/heartbeat',{cache:'no-store'}).catch(function(){});</script>"
 )
+
+_STATIC_CACHE_LOCK = threading.Lock()
+_STATIC_CACHE: dict[tuple[Path, bool], tuple[int, int, bytes, bytes]] = {}
+
+
+def _load_static_cached(path: Path, inject_heartbeat: bool = False) -> tuple[bytes, bytes]:
+    """Read a static file and return (raw_bytes, gzip_bytes), cached by (path, mtime_ns, size)."""
+    st = path.stat()
+    key = (path, inject_heartbeat)
+    with _STATIC_CACHE_LOCK:
+        cached = _STATIC_CACHE.get(key)
+        if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+            return cached[2], cached[3]
+    raw = path.read_bytes()
+    if inject_heartbeat:
+        raw = raw.replace(b"</body>", HEARTBEAT_SNIPPET + b"</body>", 1)
+    gz = gzip.compress(raw, compresslevel=6)
+    with _STATIC_CACHE_LOCK:
+        _STATIC_CACHE[key] = (st.st_mtime_ns, st.st_size, raw, gz)
+    return raw, gz
 
 
 MAX_BOT_UPLOAD_BYTES = 100 * 1024 * 1024  # 100 MiB
@@ -290,6 +312,42 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             pass
 
+    def _accepts_gzip(self) -> bool:
+        ae = self.headers.get("Accept-Encoding") or ""
+        for part in ae.split(","):
+            item = part.strip().lower()
+            if not item:
+                continue
+            coding, *params = [p.strip() for p in item.split(";")]
+            if coding != "gzip":
+                continue
+            for param in params:
+                if param.startswith("q="):
+                    try:
+                        if float(param[2:]) <= 0.0:
+                            return False
+                    except ValueError:
+                        return False
+            return True
+        return False
+
+    def _send_static_file(
+        self,
+        path: Path,
+        content_type: str,
+        *,
+        inject_heartbeat: bool = False,
+        extra_headers: Optional[dict[str, str]] = None,
+    ) -> None:
+        raw, gz = _load_static_cached(path, inject_heartbeat=inject_heartbeat)
+        headers = dict(extra_headers or {})
+        headers["Vary"] = "Accept-Encoding"
+        if self._accepts_gzip():
+            headers["Content-Encoding"] = "gzip"
+            self._send_bytes(HTTPStatus.OK, gz, content_type, extra_headers=headers)
+        else:
+            self._send_bytes(HTTPStatus.OK, raw, content_type, extra_headers=headers)
+
     def _send_json(self, status: int, payload: Any) -> None:
         raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self._send_bytes(status, raw, "application/json; charset=utf-8")
@@ -358,7 +416,7 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
             if not EXPERIMENTS_HTML_PATH.is_file():
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "experiments.html not found"})
                 return
-            self._send_bytes(HTTPStatus.OK, EXPERIMENTS_HTML_PATH.read_bytes(), "text/html; charset=utf-8")
+            self._send_static_file(EXPERIMENTS_HTML_PATH, "text/html; charset=utf-8")
             return
 
         if path == "/api/experiments":
@@ -378,19 +436,19 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
             if not INDEX_HTML_PATH.is_file():
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "index.html not found"})
                 return
-            page = INDEX_HTML_PATH.read_bytes()
-            if self.omok_server.heartbeat_hook is not None:
-                page = page.replace(b"</body>", HEARTBEAT_SNIPPET + b"</body>", 1)
-            self._send_bytes(HTTPStatus.OK, page, "text/html; charset=utf-8")
+            self._send_static_file(
+                INDEX_HTML_PATH,
+                "text/html; charset=utf-8",
+                inject_heartbeat=(self.omok_server.heartbeat_hook is not None),
+            )
             return
 
         if path == "/bridge.py":
             if not BRIDGE_PY_PATH.is_file():
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "bridge.py not found"})
                 return
-            self._send_bytes(
-                HTTPStatus.OK,
-                BRIDGE_PY_PATH.read_bytes(),
+            self._send_static_file(
+                BRIDGE_PY_PATH,
                 "text/x-python; charset=utf-8",
                 extra_headers={"Content-Disposition": 'attachment; filename="bridge.py"'},
             )

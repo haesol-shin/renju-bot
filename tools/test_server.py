@@ -7,6 +7,7 @@ Run with:
 
 from __future__ import annotations
 
+import gzip
 import json
 from pathlib import Path
 import subprocess
@@ -227,6 +228,41 @@ class MatchServerIntegrationTests(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertIn("executables", info)
         self.assertEqual(info["strategies"], ["best", "greedy", "alphabeta", "id_tt", "vcf"])
+
+    def test_static_gzip_compression_and_cache(self) -> None:
+        from tools.server import app as app_mod
+
+        def fetch(path: str, headers: dict[str, str] | None = None) -> tuple[int, dict[str, str], bytes]:
+            req = urllib.request.Request(self.base_url + path, headers=headers or {}, method="GET")
+            with urllib.request.urlopen(req, timeout=10.0) as resp:
+                hdrs = {k.lower(): v for k, v in resp.headers.items()}
+                return resp.status, hdrs, resp.read()
+
+        # 1) Uncompressed vs gzip on /, /experiments, /bridge.py
+        for path in ("/", "/experiments", "/bridge.py"):
+            st_raw, hdr_raw, body_raw = fetch(path)
+            self.assertEqual(st_raw, 200)
+            self.assertNotIn("content-encoding", hdr_raw)
+            self.assertEqual(hdr_raw.get("vary"), "Accept-Encoding")
+
+            st_gz, hdr_gz, body_gz = fetch(path, {"Accept-Encoding": "gzip, deflate"})
+            self.assertEqual(st_gz, 200)
+            self.assertEqual(hdr_gz.get("content-encoding"), "gzip")
+            self.assertEqual(hdr_gz.get("vary"), "Accept-Encoding")
+            self.assertLess(len(body_gz), len(body_raw))
+            self.assertEqual(gzip.decompress(body_gz), body_raw)
+
+        # 2) Respect q=0 rejection
+        st_q0, hdr_q0, body_q0 = fetch("/", {"Accept-Encoding": "gzip;q=0"})
+        self.assertEqual(st_q0, 200)
+        self.assertNotIn("content-encoding", hdr_q0)
+        self.assertIn(b"OOP Omok Lab", body_q0)
+
+        # 3) Cache returns the exact same compressed bytes object on repeat calls
+        raw1, gz1 = app_mod._load_static_cached(app_mod.INDEX_HTML_PATH, inject_heartbeat=False)
+        raw2, gz2 = app_mod._load_static_cached(app_mod.INDEX_HTML_PATH, inject_heartbeat=False)
+        self.assertIs(raw1, raw2)
+        self.assertIs(gz1, gz2)
 
     # ------------------------------------------------------------------
     # 2. Human vs Bot: move, reply, forbidden points, undo

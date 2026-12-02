@@ -31,3 +31,9 @@ tools/out/
 tools/bridge_config.json
 tools/engines/*
 !tools/engines/README.md
+
+# Nuitka / Release outputs
+*.build/
+*.dist/
+*.onefile-build/
+SHA256SUMS.txt
