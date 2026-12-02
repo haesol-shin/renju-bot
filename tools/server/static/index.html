@@ -2480,7 +2480,7 @@
   const reviewCache = new Map();
   let reviewPending = false;
   const reviewColors = {best:'#22c55e', excellent:'#86efac', good:'#60a5fa', inaccuracy:'#facc15', mistake:'#fb923c', blunder:'#ef4444', forced_blunder:'#dc2626', miss:'#f97316', great:'#22d3ee', book:'#a78bfa'};
-  const reviewIcons = {best:'★', excellent:'✓', good:'•', inaccuracy:'?!', mistake:'?', blunder:'??', forced_blunder:'!!', miss:'×', great:'!', book:'▣'};
+  const reviewIcons = {best:'★', excellent:'✓', good:'•', inaccuracy:'?!', mistake:'?', blunder:'??', forced_blunder:'??', miss:'×', great:'!', book:'▣'};
   function reviewKey(game) {
     return JSON.stringify((game?.moves || []).map(m => [m.row,m.col]));
   }
@@ -3501,7 +3501,7 @@
     $('whitePill').classList.toggle('active-turn', isOngoing && nextColor === 'WHITE');
 
     const opText = game.opening_name ? ` · ${game.opening_name}` : '';
-    $('gameMetaBadge').textContent = `Game ${game.game_index}/${r ? r.total_games : 1}${opText}`;
+    $('gameMetaBadge').textContent = `Game ${game.game_index}/${(r && r.total_games) || 1}${opText}`;
 
     if (game.status === 'finished' || game.reason) {
       const isErrReason = ['CRASH', 'TIMEOUT', 'FORBIDDEN_BLACK', 'INVALID_MOVE'].includes(game.reason);
