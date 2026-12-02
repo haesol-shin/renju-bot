@@ -1,4 +1,4 @@
-"""Integration tests for Phase 5 Web Analysis UI, Match Server, and 0-install bridge.py.
+"""Integration tests for the web analysis UI, match server, and remote bridge.
 
 Uses an ephemeral localhost port (127.0.0.1:0) and inline temporary Python mock bots.
 Run with:
@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -219,6 +220,12 @@ class MatchServerIntegrationTests(unittest.TestCase):
         self.assertIn("Renju Bot", html)
         self.assertIn("boardCanvas", html)
         self.assertIn("evalCanvas", html)
+        self.assertIn('href="/license"', html)
+
+        st, ct, body = self._http_raw("GET", "/license")
+        self.assertEqual(st, 200)
+        self.assertIn("text/plain", ct)
+        self.assertEqual(body, (_REPO_ROOT / "LICENSE").read_bytes())
 
         st, ct, body = self._http_raw("GET", "/bridge.py")
         self.assertEqual(st, 200)
@@ -1084,6 +1091,50 @@ class MatchServerIntegrationTests(unittest.TestCase):
             remote_srv.server_close()
             r_th.join(timeout=2.0)
 
+    def test_remote_only_controls_require_room_owner(self) -> None:
+        with create_server(port=0, remote_only=True, quiet=True) as server:
+            base = f"http://127.0.0.1:{server.server_address[1]}"
+            th = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+            th.start()
+            headers = {"X-Forwarded-For": "198.51.100.8"}
+
+            def request(method, path, body=None):
+                return self._http_raw_url(base, method, path, body, headers=headers)
+
+            try:
+                st, _, raw = request("POST", "/api/rooms", {"mode": "remote_bot_vs_bot"})
+                self.assertEqual(st, 201)
+                created = json.loads(raw)
+                token = created["owner_token"]
+                self.assertTrue(token)
+                code = created["code"]
+                room = f"/api/rooms/{code}"
+                self.assertNotIn(token, json.dumps(created["room"]))
+                for path in (room, f"/join/{code}", f"/launch/{code}.bat"):
+                    st, _, raw = request("GET", path)
+                    self.assertEqual(st, 200)
+                    self.assertNotIn(token.encode(), raw)
+
+                bot_tokens = []
+                for slot in ("A", "B"):
+                    st, _, raw = request("POST", f"{room}/join", {"name": slot, "slot": slot})
+                    self.assertEqual(st, 200)
+                    self.assertNotIn(token.encode(), raw)
+                    bot_tokens.append(json.loads(raw)["token"])
+
+                for action, expected_status in (("start", "running"), ("stop", "stopped")):
+                    for unauthorized in ({}, {"owner_token": code}, {"owner_token": bot_tokens[0]}):
+                        st, _, _ = request("POST", f"{room}/{action}", unauthorized)
+                        self.assertEqual(st, 403)
+                    st, _, raw = request("POST", f"{room}/{action}", {"owner_token": token})
+                    self.assertEqual(st, 200)
+                    self.assertEqual(json.loads(raw)["status"], expected_status)
+                    self.assertNotIn(token.encode(), raw)
+            finally:
+                server.shutdown_rooms()
+                server.shutdown()
+                th.join(timeout=2.0)
+
     def _http_raw_url(
         self,
         base_url: str,
@@ -1108,7 +1159,8 @@ class MatchServerIntegrationTests(unittest.TestCase):
         except urllib.error.HTTPError as exc:
             return exc.code, dict(exc.headers.items()), exc.read()
 
-    def test_tunnel_fake_stderr_lifecycle_and_error_states(self) -> None:
+    @mock.patch("tools.launcher.tunnel.verify_cloudflared", return_value=(True, ""))
+    def test_tunnel_fake_stderr_lifecycle_and_error_states(self, _verifier) -> None:
         from tools.launcher.tunnel import CloudflareTunnelManager
 
         with tempfile.TemporaryDirectory() as td:
@@ -1137,7 +1189,6 @@ class MatchServerIntegrationTests(unittest.TestCase):
             mgr = CloudflareTunnelManager(
                 binary_path=fake_bin,
                 command_factory=lambda _bin, _port: [sys.executable, str(ok_script)],
-                verify_binary=False,
                 startup_timeout_s=5.0,
             )
             srv = create_server(host="127.0.0.1", port=0, quiet=True, tunnel_manager=mgr)
@@ -1177,7 +1228,6 @@ class MatchServerIntegrationTests(unittest.TestCase):
             mgr_fw = CloudflareTunnelManager(
                 binary_path=fake_bin,
                 command_factory=lambda _bin, _port: [sys.executable, str(fw_script)],
-                verify_binary=False,
                 startup_timeout_s=5.0,
             )
             try:
@@ -1577,7 +1627,7 @@ class SecurityAndPackagingTests(unittest.TestCase):
         from tools.server.app import OmokRequestHandler, resolve_review_engine, sanitize_bot_filename
         from tools.server.engine import load_ladder_data, validate_local_bot_args
 
-        # R1 #4: Packaged Omok.exe stages omok_bot.exe directly under repo_root (%APPDATA%/Omok).
+        # The desktop launcher stages the engine directly under repo_root.
         with tempfile.TemporaryDirectory() as td:
             td_path = Path(td)
             staged = td_path / "omok_bot.exe"
@@ -1598,18 +1648,31 @@ class SecurityAndPackagingTests(unittest.TestCase):
                 srv.shutdown_rooms()
                 srv.server_close()
 
-        # R1 #11: --threads (1..64) and --no-ponder allowed; out-of-range rejected.
-        self.assertTrue(validate_local_bot_args(["--threads", "1", "--no-ponder"])[0])
-        self.assertTrue(validate_local_bot_args(["--threads", "64"])[0])
-        self.assertFalse(validate_local_bot_args(["--threads", "0"])[0])
-        self.assertFalse(validate_local_bot_args(["--threads", "65"])[0])
+        for flag, low, high in (
+            ("--threads", 1, 64),
+            ("--tt-mb", 1, 1024),
+            ("--time-ms", 50, 30000),
+            ("--soft-time-ms", 10, 30000),
+            ("--level", 1, 5),
+            ("--strength", 0, 100),
+            ("--nodes", 0, 1_000_000_000),
+            ("--seed", 0, (1 << 64) - 1),
+        ):
+            with self.subTest(flag=flag):
+                self.assertTrue(validate_local_bot_args([flag, str(low), "--no-ponder"])[0])
+                self.assertTrue(validate_local_bot_args([flag, str(high)])[0])
+                for args in ([flag, str(low - 1)], [flag, str(high + 1)], [f"{flag}={low}"],
+                             [flag, f"+{low}"], [flag, "1_0"], [flag, "１"]):
+                    self.assertFalse(validate_local_bot_args(args)[0], args)
+        self.assertTrue(validate_local_bot_args(["--strategy", "vcf"])[0])
+        self.assertFalse(validate_local_bot_args(["--strategy", "undefined"])[0])
 
-        # R1 #12: Windows reserved device names rejected by sanitize_bot_filename.
+        # Windows reserved device names cannot be uploaded.
         for bad in ("CON.exe", "con.exe", "NUL.exe", "AUX.exe", "PRN.exe", "COM1.exe", "LPT9.exe", "con.extra.exe"):
             self.assertIsNone(sanitize_bot_filename(bad), bad)
         self.assertEqual(sanitize_bot_filename("my_bot.exe"), "my_bot.exe")
 
-        # R1 #12: _client_ip trusts proxy headers only when peer is loopback (tunnel/local proxy).
+        # Proxy headers are only trusted from loopback peers.
         fake_lan = OmokRequestHandler.__new__(OmokRequestHandler)
         fake_lan.client_address = ("192.168.1.42", 55555)
         fake_lan.headers = {"CF-Connecting-IP": "1.2.3.4", "X-Forwarded-For": "5.6.7.8"}
@@ -1620,7 +1683,7 @@ class SecurityAndPackagingTests(unittest.TestCase):
         fake_tunnel.headers = {"CF-Connecting-IP": "203.0.113.9"}
         self.assertEqual(fake_tunnel._client_ip(), "203.0.113.9")
 
-        # L1 follow-up: tracked tools/ladder_ratings.json is loaded cleanly even for arbitrary repo_root.
+        # Use the tracked ladder even when repo_root is a different directory.
         ladder = load_ladder_data(Path(tempfile.gettempdir()))
         self.assertEqual(ladder["source"], "ladder_ratings.json")
         self.assertEqual(len(ladder["levels"]), 5)

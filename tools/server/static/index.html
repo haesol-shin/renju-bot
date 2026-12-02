@@ -1452,6 +1452,10 @@
   </section>
 </main>
 
+<footer class="muted" style="text-align:center; padding:12px;">
+  <a href="/license" target="_blank" rel="noopener">MIT 라이선스</a>
+</footer>
+
 <div id="toast" class="toast"></div>
 
 <script>
@@ -1504,6 +1508,10 @@
   };
 
   const $ = (id) => document.getElementById(id);
+
+  function roomOwnerToken() {
+    return sessionStorage.getItem(`omok_room_owner:${state.roomCode}`);
+  }
 
   function showToast(msg, isError = false) {
     const el = $('toast');
@@ -2559,6 +2567,9 @@
       if (!payload) return;
       const created = await api('POST', '/api/rooms', payload);
       state.roomCode = created.code;
+      if (created.owner_token) {
+        sessionStorage.setItem(`omok_room_owner:${created.code}`, created.owner_token);
+      }
       state.selectedGameIndex = null;
       state.viewPly = null;
       state.room = created.room;
@@ -2581,6 +2592,7 @@
       state.selectedGameIndex = null;
       state.viewPly = null;
       state.room = await api('POST', `/api/rooms/${state.roomCode}/start`, {
+        owner_token: roomOwnerToken(),
         games: Math.max(1, Math.min(100, parseInt($('gamesInput').value || '2', 10))),
         swap_colors: $('swapColors').checked,
         opening_mode: $('openingMode').value,
@@ -2597,7 +2609,9 @@
   $('btnStopMatch').addEventListener('click', async () => {
     if (!state.roomCode) return;
     try {
-      state.room = await api('POST', `/api/rooms/${state.roomCode}/stop`);
+      state.room = await api('POST', `/api/rooms/${state.roomCode}/stop`, {
+        owner_token: roomOwnerToken(),
+      });
       showToast('대국을 중단했습니다.');
       renderAll();
     } catch (err) {
@@ -2652,8 +2666,8 @@
   // ------------------------------------------------------------------
   const reviewCache = new Map();
   let reviewPending = false;
-  const reviewColors = {best:'#22c55e', excellent:'#86efac', good:'#60a5fa', inaccuracy:'#facc15', mistake:'#fb923c', blunder:'#ef4444', forced_blunder:'#dc2626', miss:'#f97316', great:'#22d3ee', book:'#a78bfa'};
-  const reviewIcons = {best:'★', excellent:'✓', good:'•', inaccuracy:'?!', mistake:'?', blunder:'??', forced_blunder:'??', miss:'×', great:'!', book:'▣'};
+  const reviewColors = {best:'#22c55e', excellent:'#86efac', good:'#60a5fa', inaccuracy:'#facc15', mistake:'#fb923c', blunder:'#ef4444', forced_blunder:'#dc2626', miss:'#f97316', great:'#22d3ee', book:'#a78bfa', unverified:'var(--muted)'};
+  const reviewIcons = {best:'★', excellent:'✓', good:'•', inaccuracy:'?!', mistake:'?', blunder:'??', forced_blunder:'??', miss:'×', great:'!', book:'▣', unverified:'–'};
   function reviewKey(game) {
     return JSON.stringify((game?.moves || []).map(m => [m.row,m.col]));
   }
@@ -2676,7 +2690,8 @@
     const rows = hidden ? [] : (job?.moves || []);
     const selected = rows[Math.max(0, getDisplayedPly(game) - 1)];
     $('reviewExplanation').textContent = selected ? `${selected.ply+1}수 · ${selected.label}: ${selected.explanation}` : '';
-    $('reviewPv').textContent = selected ? `최선 (${selected.best}) · ${selected.pv.length > 1 ? '예상 수순' : '최선수만 제공됨'}: ${selected.pv.map(p => `(${p})`).join(' → ')}` : '';
+    $('reviewPv').textContent = !selected || selected.forced === 'no_alternative' ? '' :
+      `최선 (${selected.best}) · ${selected.pv.length > 1 ? '예상 수순' : '최선수만 제공됨'}: ${selected.pv.map(p => `(${p})`).join(' → ')}`;
     $('reviewMoves').replaceChildren();
     rows.forEach(r => {
       const button = document.createElement('button');
@@ -3535,7 +3550,8 @@
     const [stLabel, stCls] = stMap[r.status] || [r.status, 'badge-neutral'];
     $('hdrStatusBadge').textContent = stLabel;
     $('hdrStatusBadge').className = 'badge ' + stCls;
-    $('btnStopMatch').disabled = (r.status !== 'running');
+    const canControl = !r.owner_required || Boolean(roomOwnerToken());
+    $('btnStopMatch').disabled = !canControl || r.status !== 'running';
 
     if (r.mode === 'remote_bot_vs_bot') {
       if (state.view === 'online' && state.onlineSubTab === 'host') {
@@ -3557,7 +3573,7 @@
       $('slotBBadge').textContent = sB.connected ? `연결됨: ${sB.name}` : '대기 중...';
       $('slotBBadge').className = 'badge ' + (sB.connected ? 'badge-green' : 'badge-neutral');
 
-      $('btnStartRemote').disabled = !(sA.connected && sB.connected && r.status !== 'running');
+      $('btnStartRemote').disabled = !(canControl && sA.connected && sB.connected && r.status !== 'running');
       $('btnStartRemote').textContent = (r.rounds && r.rounds.length) || r.games.length ? '새 라운드 시작 (설정 적용)' : '온라인 대전 시작';
       const rl = $('roundsList');
       rl.textContent = '';

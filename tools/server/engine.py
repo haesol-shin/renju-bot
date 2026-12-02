@@ -68,10 +68,16 @@ ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 KNOWN_STRATEGIES: tuple[str, ...] = ("best", "greedy", "alphabeta", "id_tt", "vcf")
 
 ALLOWED_LOCAL_BOT_BOOL_FLAGS: frozenset[str] = frozenset({"--debug", "--show-board", "--no-book", "--no-ponder"})
-ALLOWED_LOCAL_BOT_VALUE_FLAGS: frozenset[str] = frozenset(
-    {"--strategy", "--level", "--strength", "--seed", "--nodes", "--time-ms", "--soft-time-ms", "--tt-mb", "--threads"}
-)
-_SAFE_STRATEGY_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+_LOCAL_BOT_INT_RANGES = {
+    "--level": (1, 5),
+    "--strength": (0, 100),
+    "--seed": (0, (1 << 64) - 1),
+    "--nodes": (0, 1_000_000_000),
+    "--time-ms": (50, 30_000),
+    "--soft-time-ms": (10, 30_000),
+    "--tt-mb": (1, 1024),
+    "--threads": (1, 64),
+}
 
 DEFAULT_LADDER_POINTS: tuple[dict[str, Any], ...] = (
     {"strength": 0, "elo": 0.0},
@@ -271,63 +277,27 @@ def resolve_executable_realpath(
 
 
 def validate_local_bot_args(args: Sequence[str]) -> tuple[bool, str]:
-    """Validate that local bot CLI arguments contain only safe, known flags."""
-    i = 0
-    n = len(args)
-    while i < n:
-        tok = str(args[i])
-        if tok in ALLOWED_LOCAL_BOT_BOOL_FLAGS:
-            i += 1
+    """Validate supported local bot flags against the C++ engine's CLI."""
+    tokens = iter(args)
+    for flag in tokens:
+        if flag in ALLOWED_LOCAL_BOT_BOOL_FLAGS:
             continue
-
-        flag: Optional[str] = None
-        val: Optional[str] = None
-        if tok in ALLOWED_LOCAL_BOT_VALUE_FLAGS:
-            if i + 1 >= n:
-                return False, f"Missing value for CLI flag {tok!r}."
-            flag = tok
-            val = str(args[i + 1])
-            i += 2
-        elif "=" in tok:
-            left, right = tok.split("=", 1)
-            if left in ALLOWED_LOCAL_BOT_VALUE_FLAGS:
-                flag = left
-                val = right
-                i += 1
-
-        if flag is None or val is None:
-            return False, f"Disallowed local bot CLI argument: {tok!r}."
-
-        if flag == "--strategy":
-            if not _SAFE_STRATEGY_RE.match(val):
+        limits = _LOCAL_BOT_INT_RANGES.get(flag)
+        if limits is None and flag != "--strategy":
+            return False, f"Disallowed local bot CLI argument: {flag!r}."
+        val = next(tokens, None)
+        if val is None:
+            return False, f"Missing value for CLI flag {flag!r}."
+        if limits is None:
+            if val not in KNOWN_STRATEGIES:
                 return False, f"Invalid --strategy value: {val!r}."
-        else:
-            try:
-                num = int(val)
-            except ValueError:
-                return False, f"Flag {flag} requires an integer value, got {val!r}."
-            if flag == "--tt-mb":
-                if not (1 <= num <= 4096):
-                    return False, "Flag --tt-mb must be between 1 and 4096."
-            elif flag == "--level":
-                if not (1 <= num <= 5):
-                    return False, "Flag --level must be between 1 and 5."
-            elif flag == "--strength":
-                if not (0 <= num <= 100):
-                    return False, "Flag --strength must be between 0 and 100."
-            elif flag == "--seed":
-                if not (0 <= num <= (1 << 64) - 1):
-                    return False, "Flag --seed must be a non-negative 64-bit integer."
-            elif flag == "--nodes":
-                if not (0 <= num <= 1000000000):
-                    return False, "Flag --nodes must be between 0 and 1000000000."
-            elif flag == "--threads":
-                if not (1 <= num <= 64):
-                    return False, "Flag --threads must be between 1 and 64."
-            else:
-                if not (0 <= num <= 600000):
-                    return False, f"Flag {flag} must be between 0 and 600000."
-
+            continue
+        if not re.fullmatch(r"[0-9]+", val):
+            return False, f"Flag {flag} requires an integer value, got {val!r}."
+        low, high = limits
+        significant = val.lstrip("0")
+        if len(significant) > len(str(high)) or not low <= int(significant or "0") <= high:
+            return False, f"Flag {flag} must be between {low} and {high}."
     return True, ""
 
 
@@ -594,9 +564,11 @@ class MatchRoom:
         bot_strength: Optional[int] = None,
         bot_rating: Optional[int] = None,
         on_human_game_finished: Optional[Callable[[Optional[bool], int], None]] = None,
+        owner_token: Optional[str] = None,
     ) -> None:
         self.code = code
         self.mode = mode
+        self._owner_token = owner_token
         self.total_games = max(1, min(100, int(games)))
         self.swap_colors = bool(swap_colors)
         self.opening_mode = "suite" if opening_mode == "suite" else "none"
@@ -934,6 +906,7 @@ class MatchRoom:
         return None
 
     def snapshot(self) -> dict[str, Any]:
+        """Return public room state, never the owner credential."""
         with self._lock:
             color_a: Optional[str] = None
             color_b: Optional[str] = None
@@ -944,6 +917,7 @@ class MatchRoom:
             return {
                 "code": self.code,
                 "mode": self.mode,
+                "owner_required": self._owner_token is not None,
                 "status": self.status,
                 "error": self.error_message,
                 "bot_thinking": self.bot_thinking,
@@ -969,6 +943,12 @@ class MatchRoom:
                 "games": [g.to_dict() for g in self.games],
                 "summary": self._compute_summary(),
             }
+
+    def accepts_owner_token(self, token: object) -> bool:
+        return self._owner_token is None or (
+            isinstance(token, str) and token.isascii()
+            and secrets.compare_digest(self._owner_token, token)
+        )
 
     # ------------------------------------------------------------------
     # Start / Stop Controls
@@ -2305,37 +2285,30 @@ class RoomManager:
                         name="LocalBot",
                     )
 
-            if adaptive and bot_b is not None:
-                st_info = self.get_adaptive_state()
-                bot_strength = int(st_info["strength"])
-                bot_rating = int(st_info["elo"])
-                # Strip any existing --level / --strength flags and inject adaptive --strength.
-                cleaned_args: list[str] = []
-                i = 0
-                raw_args = list(bot_b.args)
-                while i < len(raw_args):
-                    tok = raw_args[i]
-                    if tok in ("--level", "--strength"):
-                        i += 2
-                        continue
-                    if tok.startswith("--level=") or tok.startswith("--strength="):
-                        i += 1
-                        continue
-                    cleaned_args.append(tok)
-                    i += 1
-                cleaned_args = ["--strength", str(bot_strength), *cleaned_args]
-                bot_b = BotConfig(
-                    executable=bot_b.executable,
-                    args=tuple(cleaned_args),
-                    name=f"적응형 봇 (레이팅 {bot_rating})",
-                )
-
             bot_a, err_a = self._validate_local_bot(bot_a)
             if err_a is not None:
                 return 403, {"error": err_a}
             bot_b, err_b = self._validate_local_bot(bot_b)
             if err_b is not None:
                 return 403, {"error": err_b}
+
+            if adaptive and bot_b is not None:
+                # Validate the original arguments before replacing any preset flags.
+                st_info = self.get_adaptive_state()
+                bot_strength = int(st_info["strength"])
+                bot_rating = int(st_info["elo"])
+                tokens = iter(bot_b.args)
+                cleaned_args = []
+                for tok in tokens:
+                    if tok in ("--level", "--strength"):
+                        next(tokens, None)
+                    else:
+                        cleaned_args.append(tok)
+                bot_b = BotConfig(
+                    executable=bot_b.executable,
+                    args=("--strength", str(bot_strength), *cleaned_args),
+                    name=f"적응형 봇 (레이팅 {bot_rating})",
+                )
 
         raw_initial = body.get("initial_moves")
         initial_moves: list[tuple[int, int]] = []
@@ -2354,6 +2327,7 @@ class RoomManager:
                     return 400, {"error": f"Initial move out of bounds: ({r}, {c})"}
                 initial_moves.append((r, c))
 
+        owner_token = secrets.token_urlsafe(32) if self.remote_only else None
         with self._lock:
             code = self._generate_code()
             try:
@@ -2374,12 +2348,16 @@ class RoomManager:
                     bot_strength=bot_strength,
                     bot_rating=bot_rating,
                     on_human_game_finished=(self.record_adaptive_result if adaptive else None),
+                    owner_token=owner_token,
                 )
             except ValueError as exc:
                 return 400, {"error": str(exc)}
             self._rooms[code] = room
 
-        return 201, {"code": code, "room": room.snapshot()}
+        payload = {"code": code, "room": room.snapshot()}
+        if owner_token is not None:
+            payload["owner_token"] = owner_token
+        return 201, payload
 
     def cleanup_expired_rooms(self, now: Optional[float] = None) -> list[str]:
         """Stop and remove rooms that have been inactive for >= room_idle_timeout_s."""

@@ -232,7 +232,9 @@ class RemoteMultiRoundTests(unittest.TestCase):
             {"mode": "remote_bot_vs_bot", "games": 1, "opening_mode": "none", "time_limit_ms": 5000, "delay_ms": 0},
         )
         self.assertEqual(st, 201)
-        code = json.loads(body)["code"]
+        created = json.loads(body)
+        code = created["code"]
+        owner = {"owner_token": created["owner_token"]}
 
         bridge_script = str(_TOOLS_DIR / "bridge.py")
         procs = []
@@ -259,7 +261,7 @@ class RemoteMultiRoundTests(unittest.TestCase):
                 self.fail("Persistent bridges did not connect")
 
             # Round 1
-            st, _ = _req(f"{base}/api/rooms/{code}/start", {})
+            st, _ = _req(f"{base}/api/rooms/{code}/start", owner)
             self.assertEqual(st, 200)
             snap1 = self._wait_status(base, code, "finished")
             self.assertEqual(len(snap1["games"]), 1)
@@ -272,7 +274,7 @@ class RemoteMultiRoundTests(unittest.TestCase):
             self.assertTrue(snap1["slots"]["B"]["connected"])
 
             # Invalid options on restart must fail 400 without mutating config
-            st, _ = _req(f"{base}/api/rooms/{code}/start", {"games": 999})
+            st, _ = _req(f"{base}/api/rooms/{code}/start", {**owner, "games": 999})
             self.assertEqual(st, 400)
             _, body = _req(f"{base}/api/rooms/{code}")
             self.assertEqual(json.loads(body)["config"]["games"], 1)
@@ -280,7 +282,8 @@ class RemoteMultiRoundTests(unittest.TestCase):
             # Round 2 with updated options
             st, _ = _req(
                 f"{base}/api/rooms/{code}/start",
-                {"games": 2, "swap_colors": True, "opening_mode": "suite", "time_limit_ms": 4000, "delay_ms": 0},
+                {**owner, "games": 2, "swap_colors": True, "opening_mode": "suite",
+                 "time_limit_ms": 4000, "delay_ms": 0},
             )
             self.assertEqual(st, 200)
             snap2 = self._wait_status(base, code, "finished")
@@ -317,7 +320,9 @@ class RemoteMultiRoundTests(unittest.TestCase):
         base = self._serve()
         st, body = _req(f"{base}/api/rooms", {"mode": "remote_bot_vs_bot", "games": 2, "time_limit_ms": 5000})
         self.assertEqual(st, 201)
-        code = json.loads(body)["code"]
+        created = json.loads(body)
+        code = created["code"]
+        owner = {"owner_token": created["owner_token"]}
 
         st, ba = _req(f"{base}/api/rooms/{code}/join", {"name": "BotA", "slot": "A"})
         self.assertEqual(st, 200)
@@ -325,9 +330,9 @@ class RemoteMultiRoundTests(unittest.TestCase):
         self.assertEqual(st, 200)
         tok_b = json.loads(bb)["token"]
 
-        st, _ = _req(f"{base}/api/rooms/{code}/start", {})
+        st, _ = _req(f"{base}/api/rooms/{code}/start", owner)
         self.assertEqual(st, 200)
-        st, stopped = _req(f"{base}/api/rooms/{code}/stop", {})
+        st, stopped = _req(f"{base}/api/rooms/{code}/stop", owner)
         self.assertEqual(st, 200)
         sdata = json.loads(stopped)
         self.assertEqual(sdata["status"], "stopped")
@@ -335,9 +340,9 @@ class RemoteMultiRoundTests(unittest.TestCase):
         self.assertTrue(sdata["slots"]["B"]["connected"])
 
         # Can immediately start another round with updated options without re-joining
-        st, _ = _req(f"{base}/api/rooms/{code}/start", {"games": 1, "time_limit_ms": 3000})
+        st, _ = _req(f"{base}/api/rooms/{code}/start", {**owner, "games": 1, "time_limit_ms": 3000})
         self.assertEqual(st, 200)
-        st, _ = _req(f"{base}/api/rooms/{code}/stop", {})
+        st, _ = _req(f"{base}/api/rooms/{code}/stop", owner)
         self.assertEqual(st, 200)
 
         # Leaving releases slot B so another bot can take it

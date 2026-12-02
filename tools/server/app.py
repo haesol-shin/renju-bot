@@ -50,6 +50,7 @@ from tools.review import ReviewJobs
 INDEX_HTML_PATH = _SERVER_DIR / "static" / "index.html"
 BRIDGE_PY_PATH = _TOOLS_DIR / "bridge.py"
 EXPERIMENTS_HTML_PATH = _SERVER_DIR / "static" / "experiments.html"
+LICENSE_PATH = _REPO_ROOT / "LICENSE"
 
 
 def build_launcher_bat(origin: str, code: str) -> str:
@@ -621,6 +622,10 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
         if not is_local and not self._check_public_rate_limit():
             return
 
+        if path == "/license":
+            self._send_static_file(LICENSE_PATH, "text/plain; charset=utf-8")
+            return
+
         if path.startswith("/api/review/"):
             if self.omok_server.remote_only or not is_local:
                 self._send_json(HTTPStatus.FORBIDDEN, {"error": "복기는 로컬 요청만 허용됩니다."})
@@ -1161,6 +1166,10 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
                     HTTPStatus.FORBIDDEN,
                     {"error": "원격 대국 방만 외부에서 조작할 수 있습니다."},
                 )
+                return
+
+            if action in ("start", "stop") and not room.accepts_owner_token(body.get("owner_token")):
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": "방장만 대국을 시작하거나 중단할 수 있습니다."})
                 return
 
             if action == "start":

@@ -1246,8 +1246,8 @@ class TestCloudflareTunnelUnit(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             bin_path = Path(td) / "cloudflared.exe"
-            tmp_path = bin_path.with_suffix(".exe.download")
-            mgr = CloudflareTunnelManager(binary_path=bin_path, verify_binary=False)
+            tmp_path = bin_path.with_suffix(".download.exe")
+            mgr = CloudflareTunnelManager(binary_path=bin_path)
 
             class TruncatedResp:
                 def __init__(self) -> None:
@@ -1306,7 +1306,7 @@ class TestReview(unittest.TestCase):
         self.assertEqual(review_move(dict(row, book=True))['classification'], 'book')
         self.assertEqual(review_move(dict(row, played=[7,8], score_before=3000, top=[{'score':3000},{'score':-3000}]))['classification'], 'great')
         self.assertNotEqual(review_move(dict(row, forced='loss', score_before=-999999, played_allows_forced_loss=True))['classification'], 'forced_blunder')
-        # R1 #1: Renju forbidden move in an equal/winning position must be a forced_blunder with EP loss.
+        # A forbidden move in an otherwise playable position incurs expected-point loss.
         fbd = review_move(dict(
             row, side='B', played=[7, 6], best=[7, 9], score_before=1850, score_played=-999999,
             forced='none', played_allows_forced_loss=True, forbidden=True,
@@ -1314,6 +1314,21 @@ class TestReview(unittest.TestCase):
         self.assertEqual(fbd['classification'], 'forced_blunder')
         self.assertEqual(fbd['explanation'], '렌주 금수 반칙패')
         self.assertGreater(fbd['ep_loss'], 0.5)
+
+    def test_refuted_shortlist_is_not_a_proved_loss(self):
+        from tools.review import review_move, summarize
+        row = dict(side="B", played=[7, 7], best=[7, 7], score_before=2500, score_played=-999998,
+                   played_allows_forced_loss=True, forced="no_alternative")
+        uncertain = review_move(row)
+        proved = review_move(dict(row, forced="loss"))
+        self.assertEqual(uncertain["classification"], "unverified")
+        self.assertIsNone(uncertain["ep_loss"])
+        self.assertEqual(uncertain["ep_played"], 0)
+        self.assertNotEqual(uncertain["explanation"], proved["explanation"])
+        self.assertEqual(proved["ep_loss"], 0)
+        mistake = review_move(dict(row, forced="none", best=[7, 8]))
+        self.assertEqual(summarize([mistake, uncertain])["B"]["accuracy"],
+                         summarize([mistake])["B"]["accuracy"])
 
     def test_display_calibration_uses_completed_records(self):
         from tools.review import calibrate, score_to_ep
