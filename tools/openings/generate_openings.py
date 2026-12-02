@@ -86,7 +86,7 @@ def has_any_four_or_immediate_win(board: RenjuBoard) -> bool:
     return False
 
 
-def _transform_point(r: int, c: int, sym: int) -> tuple[int, int]:
+def transform_point(r: int, c: int, sym: int) -> tuple[int, int]:
     """Apply one of the 8 dihedral symmetries of the 15x15 board."""
     dr, dc = r - 7, c - 7
     if sym & 4:
@@ -98,22 +98,26 @@ def _transform_point(r: int, c: int, sym: int) -> tuple[int, int]:
     return (7 + dr, 7 + dc)
 
 
+def _symmetry_key(
+    moves: tuple[tuple[int, int], ...], sym: int,
+) -> tuple[tuple[tuple[int, int], ...], tuple[tuple[int, int], ...], int]:
+    blacks = [m for i, m in enumerate(moves) if i % 2 == 0]
+    whites = [m for i, m in enumerate(moves) if i % 2 == 1]
+    tb = tuple(sorted(transform_point(r, c, sym) for r, c in blacks))
+    tw = tuple(sorted(transform_point(r, c, sym) for r, c in whites))
+    return (tb, tw, len(moves) % 2)
+
+
+def canonical_symmetry(moves: tuple[tuple[int, int], ...]) -> int:
+    """Return the symmetry index whose transform gives the canonical key of `moves`."""
+    return min(range(8), key=lambda sym: (_symmetry_key(moves, sym), sym))
+
+
 def canonical_position_key(
     moves: tuple[tuple[int, int], ...],
 ) -> tuple[tuple[tuple[int, int], ...], tuple[tuple[int, int], ...], int]:
     """Return a dihedral-symmetry-canonical key for the board state after `moves`."""
-    blacks = [m for i, m in enumerate(moves) if i % 2 == 0]
-    whites = [m for i, m in enumerate(moves) if i % 2 == 1]
-    best: Optional[tuple[tuple[tuple[int, int], ...], tuple[tuple[int, int], ...], int]] = None
-    turn_parity = len(moves) % 2
-    for sym in range(8):
-        tb = tuple(sorted(_transform_point(r, c, sym) for r, c in blacks))
-        tw = tuple(sorted(_transform_point(r, c, sym) for r, c in whites))
-        key = (tb, tw, turn_parity)
-        if best is None or key < best:
-            best = key
-    assert best is not None
-    return best
+    return _symmetry_key(moves, canonical_symmetry(moves))
 
 
 def _central_neighbors(board: RenjuBoard) -> list[tuple[int, int]]:
