@@ -33,6 +33,26 @@ public:
     static constexpr int kAttackVcfCapMs = 250;
     static constexpr int kAttackVcfMaxPlies = 20;
     static constexpr int kDefenseVcfMaxPlies = 20;
+    static constexpr int kAttackVctCapMs = 95;
+    // E3: Pass-threat gated root safety check + reserved post-ID verification budgets.
+    static constexpr int kPassThreatVctCapMs = 50;
+    static constexpr std::uint64_t kPassThreatVctMaxNodes = 20000ULL;
+    static constexpr int kPassThreatVctDepth = 3;
+    static constexpr int kRootSafetyBudgetMs = 220;
+    static constexpr int kRootSafetyPerMoveMs = 45;
+    static constexpr int kRootSafetyMaxVctCandidates = 16;
+    static constexpr std::uint64_t kRootSafetyVcfMaxNodes = 12000ULL;
+    static constexpr std::uint64_t kRootSafetyVctMaxNodes = 12000ULL;
+    static constexpr int kRootSafetyVctDepth = 3;
+    static constexpr int kPostVerifyReserveMs = 260;
+    static constexpr int kPostVerifyBudgetCapMs = 300;
+    static constexpr int kPostVerifyFirstMoveMs = 155;
+    static constexpr int kPostVerifyNextMoveMs = 75;
+    static constexpr int kPostVerifyMaxCandidates = 8;
+    static constexpr std::uint64_t kPostVerifyVcfMaxNodes = 25000ULL;
+    static constexpr std::uint64_t kPostVerifyVctMaxNodes = 35000ULL;
+    static constexpr int kPostVerifyVctDepth = 3;
+    static constexpr int kHardSafetyGuardMs = 15;
     // Leaf VCF (EXP-011): at depth-0 nodes (either side to move) holding an open three or two
     // closed threes and with no four on board, a tiny capped VCF turns a forced win just beyond
     // the horizon into a mate score.
@@ -63,7 +83,30 @@ private:
         std::vector<std::uint8_t> scoredExact;
     };
 
+    struct OpponentProofResult {
+        bool provenLoss = false;
+        bool provenWin = false;
+        bool endedOnOurTurn = false;
+        bool aborted = false;
+        bool isVcf = false;
+        int proofPlies = 0;
+        std::uint64_t nodes = 0;
+        std::vector<Move> oppPv;
+    };
+
+    struct ProofLossInfo {
+        bool proven = false;
+        int proofPlies = 0;
+        std::uint64_t nodes = 0;
+    };
+
     Move chooseOpeningMove(const Board& board, Stone sideToMove) const noexcept;
+    OpponentProofResult proveOpponentWinAfterMove(Board& board, Stone sideToMove, Move m,
+                                                  bool checkVcf, bool checkVct, int vcfMaxPlies,
+                                                  std::uint64_t vcfMaxNodes, int vctMaxPlies,
+                                                  int vctMaxDepth, std::uint64_t vctMaxNodes,
+                                                  TimePoint deadline,
+                                                  const std::vector<Move>& oppHints);
     RootSearchOutcome searchRoot(Board& board, Stone sideToMove, int depth, int alpha, int beta,
                                  const std::vector<Move>& rootOrder);
     int negamax(Board& board, Stone sideToMove, int depth, int alpha, int beta, int ply,

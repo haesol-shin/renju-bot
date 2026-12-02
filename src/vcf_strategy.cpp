@@ -18,6 +18,9 @@ static constexpr bool kEnableNullMove = false;
 static constexpr bool kEnableThreatAwarePruning = true;
 static constexpr bool kEnableDeferredTtMove = true;
 static constexpr bool kEnableLeafVcf = false;
+static constexpr bool kEnablePassThreatGating = true;
+static constexpr bool kEnableRootSafetyFilter = true;
+static constexpr bool kEnablePostVerification = true;
 
 namespace {
 
@@ -48,6 +51,12 @@ int computeElapsedMs(TimePoint startPoint) noexcept {
     const auto elapsed =
         std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - startPoint).count();
     return elapsed > 0 ? static_cast<int>(elapsed) : 0;
+}
+
+int computeRemainingMs(TimePoint deadline) noexcept {
+    const auto rem =
+        std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
+    return rem > 0 ? static_cast<int>(rem) : 0;
 }
 
 std::uint64_t computeSafeNps(std::uint64_t nodes, int timeMs) noexcept {
@@ -932,6 +941,231 @@ VcfSearchStrategy::RootSearchOutcome VcfSearchStrategy::searchRoot(
     return outcome;
 }
 
+VcfSearchStrategy::OpponentProofResult VcfSearchStrategy::proveOpponentWinAfterMove(
+    Board& board, Stone sideToMove, Move m, bool checkVcf, bool checkVct, int vcfMaxPlies,
+    std::uint64_t vcfMaxNodes, int vctMaxPlies, int vctMaxDepth, std::uint64_t vctMaxNodes,
+    TimePoint deadline, const std::vector<Move>& oppHints) {
+    OpponentProofResult res{};
+    if (!isLegalMove(board, m, sideToMove)) {
+        return res;
+    }
+
+    const Stone opp = opposite(sideToMove);
+    const Stone forbiddenStone = renjuChecker_.ruleConfig().forbiddenStone;
+    const bool ownIsFbd = (sideToMove == forbiddenStone);
+    const bool oppIsFbd = (opp == forbiddenStone);
+
+    int madeMoves = 0;
+    auto unwind = [&]() noexcept {
+        while (madeMoves > 0) {
+            board.unmakeMove();
+            --madeMoves;
+        }
+    };
+
+    const MoveThreatInfo initialInfo = VcfSearcher::analyzeMoveThreats(board, m, sideToMove, ownIsFbd);
+    if (!board.makeMove(m, sideToMove)) {
+        return res;
+    }
+    ++madeMoves;
+
+    if (initialInfo.isImmediateWin || winChecker_.checkWin(board, m, sideToMove)) {
+        res.provenWin = true;
+        unwind();
+        return res;
+    }
+
+    Move oppImm = kInvalidMove;
+    if (vcfSearcher_.hasImmediateWin(board, opp, oppImm)) {
+        res.provenLoss = true;
+        res.isVcf = true;
+        res.proofPlies = 1;
+        res.nodes = 1ULL;
+        if (oppImm.isValid()) {
+            res.oppPv = {oppImm};
+        }
+        unwind();
+        return res;
+    }
+
+    if (initialInfo.threatCount >= 2) {
+        // Unstoppable open-4 / double-4 (opponent has no immediate five).
+        res.provenWin = true;
+        unwind();
+        return res;
+    }
+
+    int chainPlies = 0;
+    if (initialInfo.threatCount == 1) {
+        // Follow any forced single-four exchange cleanly before deciding whose free turn it is.
+        Move forcedOppBlock = initialInfo.threats[0];
+        bool reachedOppFreeTurn = false;
+        constexpr int kMaxForcedPairs = 3;
+        for (int pair = 0; pair < kMaxForcedPairs; ++pair) {
+            if (!forcedOppBlock.isValid() || !board.isEmpty(forcedOppBlock)) {
+                unwind();
+                return res;
+            }
+            if (oppIsFbd && renjuChecker_.isForbidden(board, forcedOppBlock, opp)) {
+                // White forbidden-point trap: opponent has no legal block.
+                res.provenWin = true;
+                unwind();
+                return res;
+            }
+
+            const MoveThreatInfo oppBlockInfo =
+                VcfSearcher::analyzeMoveThreats(board, forcedOppBlock, opp, oppIsFbd);
+            if (!board.makeMove(forcedOppBlock, opp)) {
+                unwind();
+                return res;
+            }
+            ++madeMoves;
+            ++chainPlies;
+
+            if (oppBlockInfo.isImmediateWin || winChecker_.checkWin(board, forcedOppBlock, opp)) {
+                res.provenLoss = true;
+                res.isVcf = true;
+                res.proofPlies = chainPlies;
+                res.nodes = 1ULL;
+                res.oppPv = {forcedOppBlock};
+                unwind();
+                return res;
+            }
+
+            Move ownImm = kInvalidMove;
+            if (vcfSearcher_.hasImmediateWin(board, sideToMove, ownImm)) {
+                res.provenWin = true;
+                unwind();
+                return res;
+            }
+
+            if (oppBlockInfo.threatCount >= 2) {
+                // Opponent's forced block makes an unstoppable open-4 / double-4.
+                res.provenLoss = true;
+                res.isVcf = true;
+                res.proofPlies = chainPlies + 2;
+                res.nodes = 1ULL;
+                res.oppPv = {forcedOppBlock};
+                unwind();
+                return res;
+            }
+
+            if (oppBlockInfo.threatCount == 0) {
+                // It is now OUR free turn; do not unsoundly assume we pass to opponent.
+                res.endedOnOurTurn = true;
+                unwind();
+                return res;
+            }
+
+            // Opponent's block created a single four: our block is forced.
+            const Move forcedOwnBlock = oppBlockInfo.threats[0];
+            if (!forcedOwnBlock.isValid() || !board.isEmpty(forcedOwnBlock)) {
+                unwind();
+                return res;
+            }
+            if (ownIsFbd && renjuChecker_.isForbidden(board, forcedOwnBlock, sideToMove)) {
+                res.provenLoss = true;
+                res.isVcf = true;
+                res.proofPlies = chainPlies + 2;
+                res.nodes = 1ULL;
+                res.oppPv = {forcedOppBlock};
+                unwind();
+                return res;
+            }
+
+            const MoveThreatInfo ownBlockInfo =
+                VcfSearcher::analyzeMoveThreats(board, forcedOwnBlock, sideToMove, ownIsFbd);
+            if (!board.makeMove(forcedOwnBlock, sideToMove)) {
+                unwind();
+                return res;
+            }
+            ++madeMoves;
+            ++chainPlies;
+
+            if (ownBlockInfo.isImmediateWin ||
+                winChecker_.checkWin(board, forcedOwnBlock, sideToMove)) {
+                res.provenWin = true;
+                unwind();
+                return res;
+            }
+            if (vcfSearcher_.hasImmediateWin(board, opp, oppImm)) {
+                res.provenLoss = true;
+                res.isVcf = true;
+                res.proofPlies = chainPlies + 1;
+                res.nodes = 1ULL;
+                res.oppPv = {forcedOppBlock};
+                unwind();
+                return res;
+            }
+            if (ownBlockInfo.threatCount >= 2) {
+                res.provenWin = true;
+                unwind();
+                return res;
+            }
+            if (ownBlockInfo.threatCount == 0) {
+                reachedOppFreeTurn = true;
+                break;
+            }
+            forcedOppBlock = ownBlockInfo.threats[0];
+        }
+        if (!reachedOppFreeTurn) {
+            // Forced exchange exceeded depth bound without resolving; treat as unproven.
+            unwind();
+            return res;
+        }
+    }
+
+    // It is now strictly the opponent's free turn (neither side holds an immediate five).
+    if (checkVcf && Clock::now() < deadline) {
+        VcfLimits vcfLim{};
+        vcfLim.maxPlies = vcfMaxPlies;
+        vcfLim.deadline = deadline;
+        vcfLim.maxNodes = vcfMaxNodes;
+
+        const VcfResult vcfRes = vcfSearcher_.findWinningVcfInPlace(board, opp, vcfLim);
+        res.nodes += vcfRes.nodes;
+        if (vcfRes.found) {
+            const int pvLen = std::max(1, static_cast<int>(vcfRes.pv.size()));
+            const int extra = (vcfRes.finalThreatCount > 0) ? 2 : 0;
+            res.provenLoss = true;
+            res.isVcf = true;
+            res.proofPlies = chainPlies + pvLen + extra;
+            res.oppPv = vcfRes.pv;
+            unwind();
+            return res;
+        }
+        if (vcfRes.timedOut || vcfRes.nodeLimitHit) {
+            res.aborted = true;
+        }
+    }
+
+    if (checkVct && Clock::now() < deadline) {
+        VcfLimits vctLim{};
+        vctLim.maxPlies = vctMaxPlies;
+        vctLim.maxVctDepth = vctMaxDepth;
+        vctLim.deadline = deadline;
+        vctLim.maxNodes = vctMaxNodes;
+
+        const VcfResult vctRes = vcfSearcher_.findWinningVctInPlace(board, opp, oppHints, vctLim);
+        res.nodes += vctRes.nodes;
+        if (vctRes.found) {
+            const int pvLen = std::max(3, static_cast<int>(vctRes.pv.size()));
+            res.provenLoss = true;
+            res.isVcf = false;
+            res.proofPlies = chainPlies + pvLen + 2;
+            res.oppPv = vctRes.pv;
+            unwind();
+            return res;
+        }
+        if (vctRes.timedOut || vctRes.nodeLimitHit) {
+            res.aborted = true;
+        }
+    }
+
+    unwind();
+    return res;
+}
+
 SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
                                            const SearchContext& ctx) {
     SearchResult result{};
@@ -1018,17 +1252,36 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
         return result;
     }
 
-    // 2. Integrated Attack + Defense VCF Budget: strictly <= min(25% of turn budget, 400ms).
+    // 2. Integrated Attack + Defense VCF/VCT + Root Safety Budget, with Post-Verification Reserve.
+    const TimePoint turnHardDeadline = timeManager_.hardDeadline();
     const auto turnBudgetMs = std::max<std::int64_t>(
-        0, std::chrono::duration_cast<std::chrono::milliseconds>(hardDeadline_ - startPoint)
+        0, std::chrono::duration_cast<std::chrono::milliseconds>(turnHardDeadline - startPoint)
                .count());
+    const int postVerifyReserveMs =
+        (kEnablePostVerification && enableVcf_)
+            ? ((turnBudgetMs >= 1000)
+                   ? std::min<int>(kPostVerifyReserveMs, static_cast<int>(turnBudgetMs / 4))
+                   : ((turnBudgetMs >= 300) ? static_cast<int>(turnBudgetMs / 5) : 0))
+            : 0;
+    const TimePoint searchHardDeadline =
+        (postVerifyReserveMs > 0)
+            ? std::max(startPoint + std::chrono::milliseconds(1),
+                       turnHardDeadline - std::chrono::milliseconds(postVerifyReserveMs))
+            : turnHardDeadline;
+    const TimePoint postVerifyDeadline =
+        (turnBudgetMs > kHardSafetyGuardMs)
+            ? (turnHardDeadline - std::chrono::milliseconds(kHardSafetyGuardMs))
+            : turnHardDeadline;
+    hardDeadline_ = searchHardDeadline;
+    softDeadline_ = std::min(timeManager_.currentSoftDeadline(), searchHardDeadline);
+
     const std::int64_t totalVcfBudgetMs =
         enableVcf_
             ? std::min<std::int64_t>(turnBudgetMs / 4, static_cast<std::int64_t>(kMaxVcfBudgetMs))
             : 0;
     const TimePoint vcfStart = Clock::now();
     const TimePoint vcfDeadline =
-        std::min(hardDeadline_, vcfStart + std::chrono::milliseconds(totalVcfBudgetMs));
+        std::min(searchHardDeadline, vcfStart + std::chrono::milliseconds(totalVcfBudgetMs));
     auto capStageNodes = [&](std::uint64_t defaultCap) noexcept -> std::uint64_t {
         if (maxNodes_ == 0ULL) {
             return defaultCap;
@@ -1078,253 +1331,71 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
     std::vector<Move> rootOrder(candidates.begin(),
                                 candidates.begin() + static_cast<std::ptrdiff_t>(rootCount));
 
-    // 2b. Defense VCF Detection & Active Refutation Filtering (remaining VCF budget <= vcfDeadline).
+    const Stone opp = opposite(sideToMove);
+    std::vector<Move> oppCandidatesCache;
+    auto ensureOppCandidates = [&]() -> const std::vector<Move>& {
+        if (oppCandidatesCache.empty()) {
+            oppCandidatesCache = moveGenerator_.generate(work, opp);
+        }
+        return oppCandidatesCache;
+    };
+
+    // 2b. Pass-Threat Detection (1x at root: does opponent have VCF or VCT if we pass?).
     bool opponentHadVcf = false;
+    bool opponentHadVct = false;
+    std::vector<Move> oppProofPv;
+    std::vector<Move> urgentDefenseMoves;
+    std::array<ProofLossInfo, kBoardCells> rootProvenLoss{};
+
     if (totalVcfBudgetMs > 0 && Clock::now() < vcfDeadline) {
-        VcfLimits defLimits{};
-        defLimits.maxPlies = kDefenseVcfMaxPlies;
-        defLimits.deadline = vcfDeadline;
-        defLimits.maxNodes = capStageNodes(60000ULL);
+        VcfLimits defVcfLimits{};
+        defVcfLimits.maxPlies = kDefenseVcfMaxPlies;
+        defVcfLimits.deadline = vcfDeadline;
+        defVcfLimits.maxNodes = capStageNodes(60000ULL);
 
         const OpponentVcfAnalysis oppVcf =
-            vcfSearcher_.analyzeOpponentVcf(work, sideToMove, defLimits);
+            vcfSearcher_.analyzeOpponentVcf(work, sideToMove, defVcfLimits);
         nodes_ += oppVcf.nodes;
 
         if (oppVcf.opponentHasVcf) {
             opponentHadVcf = true;
-            const Stone opp = opposite(sideToMove);
-
-            std::vector<Move> verifyList;
-            verifyList.reserve(rootOrder.size() + oppVcf.urgentDefenseMoves.size());
-            for (const Move m : oppVcf.urgentDefenseMoves) {
-                if (isLegalMove(work, m, sideToMove) &&
-                    std::find(verifyList.begin(), verifyList.end(), m) == verifyList.end()) {
-                    verifyList.push_back(m);
-                }
-            }
-            for (const Move m : rootOrder) {
-                if (std::find(verifyList.begin(), verifyList.end(), m) == verifyList.end()) {
-                    verifyList.push_back(m);
-                }
-            }
-
-            std::vector<Move> verifiedRefuters;
-            std::vector<Move> untestedUrgent;
-            verifiedRefuters.reserve(verifyList.size());
-
-            const bool ownForbidOverline =
-                (sideToMove == renjuChecker_.ruleConfig().forbiddenStone);
-            const bool oppIsForbiddenColor = (opp == renjuChecker_.ruleConfig().forbiddenStone);
-
-            for (const Move m : verifyList) {
-                const bool isUrgent =
-                    (std::find(oppVcf.urgentDefenseMoves.begin(), oppVcf.urgentDefenseMoves.end(),
-                               m) != oppVcf.urgentDefenseMoves.end());
-
-                if (Clock::now() >= vcfDeadline) {
-                    if (isUrgent) {
-                        untestedUrgent.push_back(m);
-                    }
-                    continue;
-                }
-
-                const MoveThreatInfo threatInfo =
-                    VcfSearcher::analyzeMoveThreats(work, m, sideToMove, ownForbidOverline);
-
-                if (!work.makeMove(m, sideToMove)) {
-                    continue;
-                }
-
-                if (threatInfo.isImmediateWin || winChecker_.checkWin(work, m, sideToMove)) {
-                    work.unmakeMove();
-                    verifiedRefuters.push_back(m);
-                    continue;
-                }
-
-                Move oppImmediateWin = kInvalidMove;
-                if (vcfSearcher_.hasImmediateWin(work, opp, oppImmediateWin)) {
-                    work.unmakeMove();
-                    continue;
-                }
-
-                if (threatInfo.threatCount >= 2) {
-                    // Unstoppable open-4 / White double-4 (opp has no immediate 5-win).
-                    work.unmakeMove();
-                    verifiedRefuters.push_back(m);
-                    continue;
-                }
-
-                if (threatInfo.threatCount == 1) {
-                    const Move forcedReply = threatInfo.threats[0];
-
-                    // White forbidden-point trap: opp cannot legally block `forcedReply`.
-                    if (oppIsForbiddenColor &&
-                        renjuChecker_.isForbidden(work, forcedReply, opp)) {
-                        work.unmakeMove();
-                        verifiedRefuters.push_back(m);
-                        continue;
-                    }
-
-                    // Counter-four: simulate opp's forced block `forcedReply` before verifying
-                    // whether opp still has an immediate threat or winning VCF.
-                    // NOTE (intentionally conservative): after `m` (ours) + `forcedReply` (opp)
-                    // it is OUR turn again, so this filter asks "does opp still own a winning
-                    // VCF if it were to move"; a timeout/node-limit keeps `m` unverified rather
-                    // than dropping it, and any found VCF discards `m` as a refutation.
-                    if (!forcedReply.isValid() || !work.makeMove(forcedReply, opp)) {
-                        work.unmakeMove();
-                        continue;
-                    }
-
-                    // If opp playing `forcedReply` wins immediately, `m` is a blunder.
-                    if (winChecker_.checkWin(work, forcedReply, opp)) {
-                        work.unmakeMove();
-                        work.unmakeMove();
-                        continue;
-                    }
-
-                    VcfLimits checkLimits{};
-                    checkLimits.maxPlies = 18;
-                    checkLimits.deadline = vcfDeadline;
-                    checkLimits.maxNodes = capStageNodes(12000ULL);
-
-                    const VcfResult stillVcf =
-                        vcfSearcher_.findWinningVcfInPlace(work, opp, checkLimits);
-                    nodes_ += stillVcf.nodes;
-                    work.unmakeMove();
-                    work.unmakeMove();
-
-                    if (stillVcf.timedOut || stillVcf.nodeLimitHit) {
-                        if (isUrgent) {
-                            untestedUrgent.push_back(m);
-                        }
-                    } else if (!stillVcf.found) {
-                        verifiedRefuters.push_back(m);
-                    }
-                    continue;
-                }
-
-                VcfLimits checkLimits{};
-                checkLimits.maxPlies = 18;
-                checkLimits.deadline = vcfDeadline;
-                checkLimits.maxNodes = capStageNodes(12000ULL);
-
-                const VcfResult stillVcf =
-                    vcfSearcher_.findWinningVcfInPlace(work, opp, checkLimits);
-                nodes_ += stillVcf.nodes;
-                work.unmakeMove();
-
-                if (stillVcf.timedOut || stillVcf.nodeLimitHit) {
-                    if (isUrgent) {
-                        untestedUrgent.push_back(m);
-                    }
-                } else if (!stillVcf.found) {
-                    verifiedRefuters.push_back(m);
-                }
-            }
-
-            if (!verifiedRefuters.empty()) {
-                std::stable_sort(
-                    verifiedRefuters.begin(), verifiedRefuters.end(),
-                    [&](Move a, Move b) {
-                        const bool aUrg =
-                            std::find(oppVcf.urgentDefenseMoves.begin(),
-                                      oppVcf.urgentDefenseMoves.end(),
-                                      a) != oppVcf.urgentDefenseMoves.end();
-                        const bool bUrg =
-                            std::find(oppVcf.urgentDefenseMoves.begin(),
-                                      oppVcf.urgentDefenseMoves.end(),
-                                      b) != oppVcf.urgentDefenseMoves.end();
-                        const int scoreA =
-                            moveGenerator_.heuristicMoveScore(work, a, sideToMove) +
-                            (aUrg ? 5000 : 0);
-                        const int scoreB =
-                            moveGenerator_.heuristicMoveScore(work, b, sideToMove) +
-                            (bUrg ? 5000 : 0);
-                        return scoreA > scoreB;
-                    });
-
-                rootOrder = std::move(verifiedRefuters);
-                for (const Move m : untestedUrgent) {
-                    if (std::find(rootOrder.begin(), rootOrder.end(), m) == rootOrder.end()) {
-                        rootOrder.push_back(m);
-                    }
-                }
-            } else if (!oppVcf.urgentDefenseMoves.empty()) {
-                std::vector<Move> promoted;
-                promoted.reserve(rootOrder.size() + oppVcf.urgentDefenseMoves.size());
-                for (const Move m : oppVcf.urgentDefenseMoves) {
-                    if (isLegalMove(work, m, sideToMove) &&
-                        std::find(promoted.begin(), promoted.end(), m) == promoted.end()) {
-                        promoted.push_back(m);
-                    }
-                }
-                for (const Move m : rootOrder) {
-                    if (std::find(promoted.begin(), promoted.end(), m) == promoted.end()) {
-                        promoted.push_back(m);
-                    }
-                }
-                if (promoted.size() > static_cast<std::size_t>(kMaxRootMoves)) {
-                    promoted.resize(static_cast<std::size_t>(kMaxRootMoves));
-                }
-                rootOrder = std::move(promoted);
-            }
+            oppProofPv = oppVcf.opponentPv;
+            urgentDefenseMoves = oppVcf.urgentDefenseMoves;
         }
     }
 
-    // 2b-2. Defense VCT (1-step opponent Open-3 -> VCF detection), tightly capped at 60ms / 20000 nodes.
-    bool opponentHadVct = false;
     if constexpr (kEnableDefenseVct) {
         if (!opponentHadVcf && totalVcfBudgetMs > 0) {
             const TimePoint defVctStart = Clock::now();
             if (defVctStart < vcfDeadline) {
-                const Stone opp = opposite(sideToMove);
-                const std::vector<Move> oppCandidates = moveGenerator_.generate(work, opp);
                 VcfLimits defVctLimits{};
                 defVctLimits.maxPlies = 10;
-                defVctLimits.deadline =
-                    std::min(vcfDeadline, defVctStart + std::chrono::milliseconds(60));
-                defVctLimits.maxNodes = capStageNodes(20000ULL);
+                defVctLimits.maxVctDepth = kPassThreatVctDepth;
+                defVctLimits.deadline = std::min(
+                    vcfDeadline, defVctStart + std::chrono::milliseconds(kPassThreatVctCapMs));
+                defVctLimits.maxNodes = capStageNodes(kPassThreatVctMaxNodes);
 
                 const OpponentVcfAnalysis oppVct = vcfSearcher_.analyzeOpponentVct(
-                    work, sideToMove, oppCandidates, defVctLimits);
+                    work, sideToMove, ensureOppCandidates(), defVctLimits);
                 nodes_ += oppVct.nodes;
 
-                if (oppVct.opponentHasVcf && !oppVct.urgentDefenseMoves.empty()) {
+                if (oppVct.opponentHasVcf) {
                     opponentHadVct = true;
-                    std::vector<Move> promoted;
-                    promoted.reserve(rootOrder.size() + oppVct.urgentDefenseMoves.size());
-                    for (const Move m : oppVct.urgentDefenseMoves) {
-                        if (isLegalMove(work, m, sideToMove) &&
-                            std::find(promoted.begin(), promoted.end(), m) == promoted.end()) {
-                            promoted.push_back(m);
-                        }
-                    }
-                    for (const Move m : rootOrder) {
-                        if (std::find(promoted.begin(), promoted.end(), m) == promoted.end()) {
-                            promoted.push_back(m);
-                        }
-                    }
-                    if (promoted.size() > static_cast<std::size_t>(kMaxRootMoves)) {
-                        promoted.resize(static_cast<std::size_t>(kMaxRootMoves));
-                    }
-                    if (!promoted.empty()) {
-                        rootOrder = std::move(promoted);
-                    }
+                    oppProofPv = oppVct.opponentPv;
+                    urgentDefenseMoves = oppVct.urgentDefenseMoves;
                 }
             }
         }
     }
 
-    // 2c. 1-Step Attack VCT (Open-3 -> all legal defenses & counter-fours -> forced VCF).
-    // Strictly inside the remaining VCF budget (<= min(90ms, remaining vcfDeadline)).
+    // 2c. Multi-Step Attack VCT (when opponent has no immediate VCF).
     if (!opponentHadVcf && totalVcfBudgetMs > 0) {
         const TimePoint vctStart = Clock::now();
         if (vctStart < vcfDeadline) {
             VcfLimits vctLimits{};
             vctLimits.maxPlies = 10;
             vctLimits.deadline =
-                std::min(vcfDeadline, vctStart + std::chrono::milliseconds(90));
+                std::min(vcfDeadline, vctStart + std::chrono::milliseconds(kAttackVctCapMs));
             vctLimits.maxNodes = capStageNodes(35000ULL);
 
             const VcfResult attackVct =
@@ -1351,9 +1422,260 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
         }
     }
 
-    // If Defense VCF narrowed the only surviving move to 1 non-counter-four refutation,
-    // play it immediately. Counter-four moves are NEVER short-circuited without Alpha-Beta
-    // verification (keep them in `rootOrder` for Alpha-Beta to verify safely).
+    // Build opponent VCT hint list (proof PV squares first, then generated opponent candidates).
+    std::vector<Move> oppVctHints;
+    auto buildOppVctHints = [&]() {
+        if (!oppVctHints.empty()) {
+            return;
+        }
+        const auto& oppCands = ensureOppCandidates();
+        oppVctHints.reserve(oppProofPv.size() + oppCands.size());
+        for (const Move m : oppProofPv) {
+            if (std::find(oppVctHints.begin(), oppVctHints.end(), m) == oppVctHints.end()) {
+                oppVctHints.push_back(m);
+            }
+        }
+        for (const Move m : oppCands) {
+            if (std::find(oppVctHints.begin(), oppVctHints.end(), m) == oppVctHints.end()) {
+                oppVctHints.push_back(m);
+            }
+        }
+    };
+
+    // 2d. Root Candidate Safety Filter: gated on pass-threat (VCF/VCT) unless gating is disabled.
+    // Prioritizes opponent proof squares (attack & defense) + own four-creating moves, then
+    // eliminates candidates proven to allow an opponent VCF/VCT (unproven = kept as safe).
+    const bool hasPassThreat = (opponentHadVcf || opponentHadVct);
+    const bool runRootSafety =
+        kEnableRootSafetyFilter && totalVcfBudgetMs > 0 &&
+        (hasPassThreat || !kEnablePassThreatGating);
+
+    if (runRootSafety && Clock::now() < vcfDeadline) {
+        const TimePoint safetyStart = Clock::now();
+        const TimePoint safetyDeadline =
+            std::min(vcfDeadline, safetyStart + std::chrono::milliseconds(kRootSafetyBudgetMs));
+
+        // Build defense-prioritized candidate list.
+        std::vector<Move> verifyList;
+        verifyList.reserve(rootOrder.size() + urgentDefenseMoves.size() + 8U);
+
+        auto appendLegalUnique = [&](Move m, std::vector<Move>& dst) {
+            if (isLegalMove(work, m, sideToMove) &&
+                std::find(dst.begin(), dst.end(), m) == dst.end()) {
+                dst.push_back(m);
+            }
+        };
+
+        // 1) Opponent proof PV squares (attack and defense squares) first.
+        for (const Move m : oppProofPv) {
+            appendLegalUnique(m, verifyList);
+        }
+        // 2) Remaining urgent defense moves (terminating endpoints / +/-2 axis / own fours).
+        for (const Move m : urgentDefenseMoves) {
+            appendLegalUnique(m, verifyList);
+        }
+        // 3) Ensure own legal four-creating moves are included even when ungated.
+        if (!hasPassThreat) {
+            const std::vector<Move> ownFours =
+                vcfSearcher_.collectFourCreatingMoves(work, sideToMove);
+            for (const Move m : ownFours) {
+                appendLegalUnique(m, verifyList);
+            }
+        }
+        // 4) Remaining initial rootOrder moves.
+        for (const Move m : rootOrder) {
+            appendLegalUnique(m, verifyList);
+        }
+
+        const bool ownIsFbd = (sideToMove == renjuChecker_.ruleConfig().forbiddenStone);
+
+        std::vector<Move> pass1Survivors;
+        std::vector<Move> counterFourFallback;
+        std::array<bool, kBoardCells> isProvenWinMove{};
+        std::array<bool, kBoardCells> isCounterFourMove{};
+        pass1Survivors.reserve(verifyList.size());
+
+        // Pass 1: Fast VCF safety check across all candidates in verifyList.
+        for (const Move m : verifyList) {
+            if (Clock::now() >= safetyDeadline) {
+                pass1Survivors.push_back(m);  // Unproven = keep as safe.
+                continue;
+            }
+
+            const OpponentProofResult proof = proveOpponentWinAfterMove(
+                work, sideToMove, m, /*checkVcf=*/true, /*checkVct=*/false, 18,
+                capStageNodes(kRootSafetyVcfMaxNodes), 0, 0, 0ULL, safetyDeadline, oppVctHints);
+            nodes_ += proof.nodes;
+
+            if (proof.provenWin) {
+                isProvenWinMove[cellIndex(m)] = true;
+                pass1Survivors.push_back(m);
+                continue;
+            }
+            if (proof.provenLoss) {
+                rootProvenLoss[cellIndex(m)] = ProofLossInfo{true, proof.proofPlies, proof.nodes};
+                continue;
+            }
+            if (proof.endedOnOurTurn) {
+                isCounterFourMove[cellIndex(m)] = true;
+                if (opponentHadVcf) {
+                    // Conservative VCF-refutation check for counter-fours: if opp still has a
+                    // winning VCF after m + forcedReply, demote m to fallback unless no direct
+                    // refuters survive (preserves sound counter-four filtering).
+                    const MoveThreatInfo cfInfo =
+                        VcfSearcher::analyzeMoveThreats(work, m, sideToMove, ownIsFbd);
+                    const Move forcedReply =
+                        (cfInfo.threatCount == 1) ? cfInfo.threats[0] : kInvalidMove;
+                    bool stillHasVcf = false;
+                    if (forcedReply.isValid() && work.makeMove(m, sideToMove)) {
+                        if (work.makeMove(forcedReply, opp)) {
+                            VcfLimits cfLim{};
+                            cfLim.maxPlies = 18;
+                            cfLim.deadline = safetyDeadline;
+                            cfLim.maxNodes = capStageNodes(kRootSafetyVcfMaxNodes);
+                            const VcfResult cfVcf =
+                                vcfSearcher_.findWinningVcfInPlace(work, opp, cfLim);
+                            nodes_ += cfVcf.nodes;
+                            stillHasVcf = cfVcf.found;
+                            work.unmakeMove();
+                        }
+                        work.unmakeMove();
+                    }
+                    if (stillHasVcf) {
+                        counterFourFallback.push_back(m);
+                        continue;
+                    }
+                }
+            }
+
+            pass1Survivors.push_back(m);
+        }
+
+        // Order Pass-1 survivors so urgent defenses & proven wins are VCT-checked first.
+        auto isUrgentMove = [&](Move m) noexcept -> bool {
+            return std::find(urgentDefenseMoves.begin(), urgentDefenseMoves.end(), m) !=
+                   urgentDefenseMoves.end();
+        };
+        std::stable_sort(pass1Survivors.begin(), pass1Survivors.end(), [&](Move a, Move b) {
+            const bool aWin = isProvenWinMove[cellIndex(a)];
+            const bool bWin = isProvenWinMove[cellIndex(b)];
+            if (aWin != bWin) {
+                return aWin;
+            }
+            const int scoreA = moveGenerator_.heuristicMoveScore(work, a, sideToMove) +
+                               (isUrgentMove(a) ? 5000 : 0);
+            const int scoreB = moveGenerator_.heuristicMoveScore(work, b, sideToMove) +
+                               (isUrgentMove(b) ? 5000 : 0);
+            return scoreA > scoreB;
+        });
+
+        // Pass 2: VCT safety check on Pass-1 survivors (with per-candidate time/node caps).
+        std::vector<Move> safeMoves;
+        std::vector<Move> untestedMoves;
+        safeMoves.reserve(pass1Survivors.size());
+
+        if (!pass1Survivors.empty() && Clock::now() < safetyDeadline) {
+            buildOppVctHints();
+        }
+
+        int totalToVctCheck = 0;
+        for (const Move m : pass1Survivors) {
+            if (!isProvenWinMove[cellIndex(m)] && !isCounterFourMove[cellIndex(m)]) {
+                ++totalToVctCheck;
+            }
+        }
+        const int plannedVctChecks = std::min(totalToVctCheck, kRootSafetyMaxVctCandidates);
+
+        int vctChecked = 0;
+        for (const Move m : pass1Survivors) {
+            if (isProvenWinMove[cellIndex(m)] || isCounterFourMove[cellIndex(m)]) {
+                safeMoves.push_back(m);
+                continue;
+            }
+            if (vctChecked >= kRootSafetyMaxVctCandidates || Clock::now() >= safetyDeadline) {
+                untestedMoves.push_back(m);  // Unproven = treat as safe.
+                continue;
+            }
+
+            const int remSafetyMs = computeRemainingMs(safetyDeadline);
+            const int slotsLeft = std::max(1, plannedVctChecks - vctChecked);
+            const int perCandMs =
+                std::min(remSafetyMs, std::max(kRootSafetyPerMoveMs, remSafetyMs / slotsLeft));
+            const TimePoint candDeadline =
+                std::min(safetyDeadline, Clock::now() + std::chrono::milliseconds(perCandMs));
+            const OpponentProofResult proof = proveOpponentWinAfterMove(
+                work, sideToMove, m, /*checkVcf=*/false, /*checkVct=*/true, 0, 0ULL, 10,
+                kRootSafetyVctDepth, capStageNodes(kRootSafetyVctMaxNodes), candDeadline,
+                oppVctHints);
+            nodes_ += proof.nodes;
+            ++vctChecked;
+
+            if (proof.provenLoss) {
+                rootProvenLoss[cellIndex(m)] = ProofLossInfo{true, proof.proofPlies, proof.nodes};
+            } else {
+                safeMoves.push_back(m);
+            }
+        }
+
+        for (const Move m : untestedMoves) {
+            safeMoves.push_back(m);
+        }
+
+        if (!safeMoves.empty()) {
+            if (safeMoves.size() > static_cast<std::size_t>(kMaxRootMoves)) {
+                safeMoves.resize(static_cast<std::size_t>(kMaxRootMoves));
+            }
+            rootOrder = std::move(safeMoves);
+        } else if (!counterFourFallback.empty()) {
+            if (counterFourFallback.size() > static_cast<std::size_t>(kMaxRootMoves)) {
+                counterFourFallback.resize(static_cast<std::size_t>(kMaxRootMoves));
+            }
+            rootOrder = std::move(counterFourFallback);
+        } else if (!verifyList.empty()) {
+            // All candidates were proven lost: order by longest proof (then highest proof cost).
+            std::stable_sort(verifyList.begin(), verifyList.end(), [&](Move a, Move b) {
+                const ProofLossInfo& la = rootProvenLoss[cellIndex(a)];
+                const ProofLossInfo& lb = rootProvenLoss[cellIndex(b)];
+                if (la.proofPlies != lb.proofPlies) {
+                    return la.proofPlies > lb.proofPlies;
+                }
+                if (la.nodes != lb.nodes) {
+                    return la.nodes > lb.nodes;
+                }
+                return moveGenerator_.heuristicMoveScore(work, a, sideToMove) >
+                       moveGenerator_.heuristicMoveScore(work, b, sideToMove);
+            });
+            if (verifyList.size() > static_cast<std::size_t>(kMaxRootMoves)) {
+                verifyList.resize(static_cast<std::size_t>(kMaxRootMoves));
+            }
+            rootOrder = std::move(verifyList);
+        }
+    } else if (hasPassThreat && !urgentDefenseMoves.empty()) {
+        // Fallback when kEnableRootSafetyFilter is toggled off: still promote defense candidates.
+        std::vector<Move> promoted;
+        promoted.reserve(rootOrder.size() + urgentDefenseMoves.size());
+        for (const Move m : urgentDefenseMoves) {
+            if (isLegalMove(work, m, sideToMove) &&
+                std::find(promoted.begin(), promoted.end(), m) == promoted.end()) {
+                promoted.push_back(m);
+            }
+        }
+        for (const Move m : rootOrder) {
+            if (std::find(promoted.begin(), promoted.end(), m) == promoted.end()) {
+                promoted.push_back(m);
+            }
+        }
+        if (promoted.size() > static_cast<std::size_t>(kMaxRootMoves)) {
+            promoted.resize(static_cast<std::size_t>(kMaxRootMoves));
+        }
+        if (!promoted.empty()) {
+            rootOrder = std::move(promoted);
+        }
+    }
+
+    // If Root Safety Filter narrowed the only surviving move to 1 non-counter-four refutation,
+    // skip Iterative Deepening (and still allow post-verification if enabled).
+    bool skipIterativeDeepening = false;
     if (rootOrder.size() == 1U) {
         const Move m = rootOrder.front();
         const bool ownForbidOverline =
@@ -1362,22 +1684,7 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
             VcfSearcher::analyzeMoveThreats(work, m, sideToMove, ownForbidOverline);
         const bool isCounterFour = (!singleInfo.isImmediateWin && singleInfo.threatCount == 1);
         if (!isCounterFour) {
-            work.makeMove(m, sideToMove);
-            evaluator_->onMakeMove(work, m, sideToMove);
-            const int score = -evaluator_->evaluateCurrent(opposite(sideToMove));
-            work.unmakeMove();
-            evaluator_->onUnmakeMove(work, m, sideToMove);
-
-            result.move = m;
-            result.stats.depth = 1;
-            result.stats.nodes = std::max<std::uint64_t>(nodes_, 1ULL);
-            result.stats.score = score;
-            result.stats.pv = {m};
-            result.stats.topMoves = {ScoredMove{m, score}};
-            result.stats.ttHitRate = tt_.hitRate();
-            result.stats.timeMs = computeElapsedMs(startPoint);
-            result.stats.nps = computeSafeNps(result.stats.nodes, result.stats.timeMs);
-            return result;
+            skipIterativeDeepening = true;
         }
     }
 
@@ -1408,8 +1715,20 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
     std::array<int, kBoardCells> prevRootEstimate{};
     std::array<bool, kBoardCells> hasPrevRootEstimate{};
 
-    for (int depth = 1; depth <= maxDepth_; ++depth) {
-        if (Clock::now() >= hardDeadline_ || (maxNodes_ > 0ULL && nodes_ >= maxNodes_)) {
+    if (skipIterativeDeepening) {
+        const Move m = completedMove;
+        if (work.makeMove(m, sideToMove)) {
+            evaluator_->onMakeMove(work, m, sideToMove);
+            completedScore = -evaluator_->evaluateCurrent(opp);
+            work.unmakeMove();
+            evaluator_->onUnmakeMove(work, m, sideToMove);
+        }
+        completedDepth = 1;
+        completedTopMoves = {ScoredMove{m, completedScore}};
+    }
+
+    for (int depth = 1; !skipIterativeDeepening && depth <= maxDepth_; ++depth) {
+        if (Clock::now() >= searchHardDeadline || (maxNodes_ > 0ULL && nodes_ >= maxNodes_)) {
             break;
         }
 
@@ -1579,16 +1898,17 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
             if constexpr (kEnableDynamicTime) {
                 if (timeManager_.shouldStopAfterDepth(completedDepth, completedMove, prevBestMove,
                                                       completedScore, prevScore, secondBestScore,
-                                                      stableCount)) {
+                                                      stableCount) ||
+                    Clock::now() >= searchHardDeadline) {
                     break;
                 }
             } else {
                 const TimePoint now = Clock::now();
-                if (now >= softDeadline_ || now >= hardDeadline_) {
+                if (now >= softDeadline_ || now >= searchHardDeadline) {
                     break;
                 }
             }
-        } else if (Clock::now() >= hardDeadline_ || nodes_ >= maxNodes_) {
+        } else if (Clock::now() >= searchHardDeadline || nodes_ >= maxNodes_) {
             break;
         }
 
@@ -1596,8 +1916,202 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
         prevScore = completedScore;
     }
 
+    // Restore turn hard deadline before post-verification.
+    hardDeadline_ = turnHardDeadline;
+
     if (!isLegalMove(work, completedMove, sideToMove)) {
         completedMove = candidates.front();
+    }
+
+    // 5. Final-Move Post-Verification (reserved budget <= postVerifyDeadline).
+    // Always verifies at least the chosen move (catching Renju exceptions where our own move
+    // creates a Black forbidden-point trap or unlocks a Black 3-3 point even without a pass
+    // threat). If proven lost, promotes and verifies next-best root candidates up to K times;
+    // if all tested candidates lose, picks the longest proof (then highest proof cost).
+    if constexpr (kEnablePostVerification) {
+        if (enableVcf_ && isLegalMove(work, completedMove, sideToMove) &&
+            computeRemainingMs(postVerifyDeadline) > 2) {
+            const TimePoint pvEnd =
+                std::min(postVerifyDeadline,
+                         Clock::now() + std::chrono::milliseconds(kPostVerifyBudgetCapMs));
+
+            // Build verification order: chosen move, then top scored moves, then remaining rootOrder.
+            std::vector<Move> verifyOrder;
+            verifyOrder.reserve(rootOrder.size() + completedTopMoves.size() + 4U);
+            auto pushUniqueLegal = [&](Move m) {
+                if (isLegalMove(work, m, sideToMove) &&
+                    std::find(verifyOrder.begin(), verifyOrder.end(), m) == verifyOrder.end()) {
+                    verifyOrder.push_back(m);
+                }
+            };
+            pushUniqueLegal(completedMove);
+            for (const ScoredMove& sm : completedTopMoves) {
+                if (!rootProvenLoss[cellIndex(sm.move)].proven) {
+                    pushUniqueLegal(sm.move);
+                }
+            }
+            for (const Move m : rootOrder) {
+                if (!rootProvenLoss[cellIndex(m)].proven) {
+                    pushUniqueLegal(m);
+                }
+            }
+            // If every root candidate was already proven lost, still allow ranking across them.
+            if (verifyOrder.size() <= 1U) {
+                for (const Move m : rootOrder) {
+                    pushUniqueLegal(m);
+                }
+            }
+
+            buildOppVctHints();
+
+            std::array<bool, kBoardCells> pvTested{};
+            Move bestResistanceMove = kInvalidMove;
+            int bestResistancePlies = -1;
+            std::uint64_t bestResistanceNodes = 0ULL;
+
+            auto recordResistance = [&](Move m, int plies, std::uint64_t proofNodes) noexcept {
+                if (!bestResistanceMove.isValid() || plies > bestResistancePlies ||
+                    (plies == bestResistancePlies && proofNodes > bestResistanceNodes)) {
+                    bestResistanceMove = m;
+                    bestResistancePlies = plies;
+                    bestResistanceNodes = proofNodes;
+                }
+            };
+
+            // Seed resistance fallback with any root moves already proven lost in Step 2d.
+            for (const Move m : candidates) {
+                const ProofLossInfo& info = rootProvenLoss[cellIndex(m)];
+                if (info.proven && isLegalMove(work, m, sideToMove)) {
+                    recordResistance(m, info.proofPlies, info.nodes);
+                }
+            }
+
+            auto promoteSelectedMove = [&](Move chosen) {
+                if (chosen == completedMove) {
+                    return;
+                }
+                completedMove = chosen;
+                completedPv = {chosen};
+                const std::size_t chosenIdx = cellIndex(chosen);
+                if (hasPrevRootEstimate[chosenIdx]) {
+                    completedScore = prevRootEstimate[chosenIdx];
+                }
+                auto topIt = std::find_if(
+                    completedTopMoves.begin(), completedTopMoves.end(),
+                    [&](const ScoredMove& sm) { return sm.move == chosen; });
+                if (topIt != completedTopMoves.end()) {
+                    std::rotate(completedTopMoves.begin(), topIt, topIt + 1);
+                } else {
+                    completedTopMoves.insert(completedTopMoves.begin(),
+                                             ScoredMove{chosen, completedScore});
+                    if (completedTopMoves.size() > 5U) {
+                        completedTopMoves.resize(5U);
+                    }
+                }
+            };
+
+            bool accepted = false;
+            int checked = 0;
+            for (std::size_t idx = 0;
+                 idx < verifyOrder.size() && checked < kPostVerifyMaxCandidates; ++idx) {
+                const Move cand = verifyOrder[idx];
+                const std::size_t ci = cellIndex(cand);
+                if (pvTested[ci] || !isLegalMove(work, cand, sideToMove)) {
+                    continue;
+                }
+                pvTested[ci] = true;
+
+                if (rootProvenLoss[ci].proven) {
+                    recordResistance(cand, rootProvenLoss[ci].proofPlies, rootProvenLoss[ci].nodes);
+                    continue;
+                }
+
+                const int remMs = computeRemainingMs(pvEnd);
+                if (remMs <= 2) {
+                    if (checked > 0) {
+                        // All previously checked candidates were proven lost; keep this unproven
+                        // candidate as safe rather than playing a proven loss.
+                        promoteSelectedMove(cand);
+                        accepted = true;
+                    }
+                    break;
+                }
+
+                int perMoveMs = 0;
+                if (checked == 0) {
+                    perMoveMs = std::min(remMs, kPostVerifyFirstMoveMs);
+                } else {
+                    const int slots = std::max(1, kPostVerifyMaxCandidates - checked);
+                    const int fairShare = std::clamp(remMs / slots, 35, kPostVerifyNextMoveMs);
+                    perMoveMs = std::min(remMs, fairShare);
+                }
+
+                const TimePoint candDeadline =
+                    std::min(pvEnd, Clock::now() + std::chrono::milliseconds(perMoveMs));
+                const OpponentProofResult proof = proveOpponentWinAfterMove(
+                    work, sideToMove, cand, /*checkVcf=*/true, /*checkVct=*/true, 20,
+                    capStageNodes(kPostVerifyVcfMaxNodes), 12, kPostVerifyVctDepth,
+                    capStageNodes(kPostVerifyVctMaxNodes), candDeadline, oppVctHints);
+                nodes_ += proof.nodes;
+                ++checked;
+
+                if (!proof.provenLoss) {
+                    promoteSelectedMove(cand);
+                    accepted = true;
+                    break;
+                }
+
+                rootProvenLoss[ci] = ProofLossInfo{true, proof.proofPlies, proof.nodes};
+                recordResistance(cand, proof.proofPlies, proof.nodes);
+
+                // Harvest opponent's winning PV: prepend to oppVctHints for faster subsequent
+                // refutation checks, and promote legal counter-blocks into verifyOrder.
+                for (auto it = proof.oppPv.rbegin(); it != proof.oppPv.rend(); ++it) {
+                    const Move pm = *it;
+                    const auto existing =
+                        std::find(oppVctHints.begin(), oppVctHints.end(), pm);
+                    if (existing != oppVctHints.end()) {
+                        std::rotate(oppVctHints.begin(), existing, existing + 1);
+                    } else {
+                        oppVctHints.insert(oppVctHints.begin(), pm);
+                    }
+                }
+                const std::size_t insertBase = std::min(idx + 2U, verifyOrder.size());
+                std::size_t inserted = 0;
+                for (std::size_t pi = 0; pi < proof.oppPv.size() && pi < 3U; ++pi) {
+                    const Move dm = proof.oppPv[pi];
+                    if (!isLegalMove(work, dm, sideToMove)) {
+                        continue;
+                    }
+                    const std::size_t dci = cellIndex(dm);
+                    if (pvTested[dci] || rootProvenLoss[dci].proven) {
+                        continue;
+                    }
+                    const auto existing =
+                        std::find(verifyOrder.begin(), verifyOrder.end(), dm);
+                    if (existing == verifyOrder.end()) {
+                        verifyOrder.insert(
+                            verifyOrder.begin() +
+                                static_cast<std::ptrdiff_t>(insertBase + inserted),
+                            dm);
+                        ++inserted;
+                    } else if (static_cast<std::size_t>(existing - verifyOrder.begin()) >
+                               insertBase + inserted) {
+                        verifyOrder.erase(existing);
+                        verifyOrder.insert(
+                            verifyOrder.begin() +
+                                static_cast<std::ptrdiff_t>(insertBase + inserted),
+                            dm);
+                        ++inserted;
+                    }
+                }
+            }
+
+            if (!accepted && bestResistanceMove.isValid() &&
+                isLegalMove(work, bestResistanceMove, sideToMove)) {
+                promoteSelectedMove(bestResistanceMove);
+            }
+        }
     }
 
     result.move = completedMove;
