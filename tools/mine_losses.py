@@ -16,6 +16,7 @@ import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
+from itertools import zip_longest
 import json
 from pathlib import Path
 import re
@@ -43,6 +44,7 @@ PHASES = ((0, 20, "ply 0-19"), (20, 40, "ply 20-39"), (40, 60, "ply 40-59"), (60
 MATE_SCORE = 999000
 MAX_SURVIVOR_TRIES = 3
 PUZZLE_NAME_MAX = 25
+PUZZLE_RUN_TIMEOUT_S = 3600
 
 Move = tuple[int, int]
 # analyzer(moves, ms=..., from_ply=..., side="B"|"W"|None) -> one engine row per analyzed ply
@@ -90,7 +92,7 @@ def make_puzzle_runner(runner: str) -> PuzzleRunner:
 
     def run(directory: Path) -> dict[str, bool]:
         proc = subprocess.run([runner, "--dir", str(directory), "--nodes", "500000", "--threads", "1"],
-                              capture_output=True, text=True, encoding="utf-8", timeout=3600)
+                              capture_output=True, text=True, encoding="utf-8", timeout=PUZZLE_RUN_TIMEOUT_S)
         results = {}
         for line in proc.stdout.splitlines():
             match = line_re.match(line)
@@ -186,7 +188,8 @@ def find_candidate(reviewed: list[dict], moves: list[Move], opening: int, loser:
         # Already lost or no safe alternative: the real mistake lies earlier.
         earlier = [r for r in reviewed if r["ply"] < row["ply"]]
         if earlier:
-            return {"class": "lost_before_horizon", "ply": earlier[-1]["ply"], "row": earlier[-1]}
+            return {"class": "lost_before_horizon", "ply": earlier[-1]["ply"], "row": earlier[-1],
+                    "later_ply": row["ply"]}
         return {"class": "eval_drift", "ply": row["ply"], "row": row, "ep_loss": None}
     drift = [r for r in reviewed if r["ep_loss"] is not None]
     if drift:
@@ -255,6 +258,12 @@ def verify_win(analyzer: Analyzer, prefix: list[Move], played: Move, side: str, 
     return {"good": good}
 
 
+def still_lost(analyzer: Analyzer, moves: list[Move], later: int, side: str, ms: int) -> bool:
+    """True when the later loser ply is lost at verify depth (forced loss or no safe alternative)."""
+    deep = _deep_rows(analyzer, moves[:later], moves[later], side, ms)
+    return all(r.get("forced") in ("loss", "no_alternative") for r in deep)
+
+
 def verify_candidate(analyzer: Analyzer, cand: dict, moves: list[Move], loser: str, ms: int) -> Optional[dict]:
     ply = cand["ply"]
     prefix, played = moves[:ply], moves[ply]
@@ -262,7 +271,12 @@ def verify_candidate(analyzer: Analyzer, cand: dict, moves: list[Move], loser: s
         return verify_win(analyzer, prefix, played, loser, ms)
     if cand["class"] == "forbidden":
         return {}
-    return verify_avoid(analyzer, prefix, played, loser, ms, require_proof=cand["class"] != "lost_before_horizon")
+    step_back = cand["class"] == "lost_before_horizon"
+    # A step-back candidate has no proof of its own: it needs a surviving alternative AND the actual
+    # replies must still lead to a lost position at verify depth.
+    if step_back and not still_lost(analyzer, moves, cand["later_ply"], loser, ms):
+        return None
+    return verify_avoid(analyzer, prefix, played, loser, ms, require_proof=not step_back)
 
 
 # --------------------------------------------------------------------- puzzles
@@ -300,9 +314,20 @@ def load_existing_keys(directory: Path) -> set[tuple]:
     return keys
 
 
+def puzzle_name(kind: str, prefix: list[Move], played: Move) -> str:
+    """Stable puzzle name; avoid puzzles hash the canonical bad move too so one prefix can hold several."""
+    digest = position_key(prefix)
+    if kind == "avoid":
+        digest = hashlib.sha1(repr((digest, canonical_move(prefix, played))).encode()).hexdigest()
+    return f"m_{digest[:8]}_{kind}"[:PUZZLE_NAME_MAX]
+
+
 def puzzle_text(name: str, kind: str, expect: str, prefix: list[Move], extra: dict, provenance: str) -> str:
-    lines = [f"# {provenance}", f"name: {name}", f"type: {kind}", f"expect: {expect}",
-             "moves: " + " ".join(f"{r},{c}" for r, c in prefix)]
+    lines = [f"# {provenance}"]
+    if kind == "win":
+        lines.append("# good list may be incomplete: only winning first moves seen in the deep top moves")
+    lines += [f"name: {name}", f"type: {kind}", f"expect: {expect}",
+              "moves: " + " ".join(f"{r},{c}" for r, c in prefix)]
     if kind == "avoid":
         lines.append("bad: " + " ".join(f"{r},{c}" for r, c in extra["bad"]))
     elif kind == "win":
@@ -312,19 +337,36 @@ def puzzle_text(name: str, kind: str, expect: str, prefix: list[Move], extra: di
 
 # ------------------------------------------------------------------------ driver
 
+def interleave_by_source(todo: list[dict], limit: int) -> list[dict]:
+    """Take up to `limit` games round-robin across sources so no shard or opening block dominates."""
+    by_source: dict[str, list[dict]] = {}
+    for item in todo:
+        by_source.setdefault(item["source"], []).append(item)
+    picked: list[dict] = []
+    for round_items in zip_longest(*by_source.values()):
+        picked.extend(item for item in round_items if item is not None)
+    return picked[:limit]
+
+
 def mine(games: list[tuple[str, dict]], analyzer: Analyzer, *, side: Optional[str] = None,
          analyze_ms: int = 500, verify_ms: int = 5000, existing_dir: Optional[Path] = None,
          max_games: int = 0, jobs: int = 3) -> dict:
-    """Mine lost games. Returns {candidates, puzzles, bugs, errors, duplicates, lost_games}."""
+    """Mine lost games. Returns {candidates, puzzles, bugs, opponent_faults, errors, duplicates, lost_games}."""
     bugs: list[dict] = []
+    opponent_faults: list[dict] = []
     todo: list[dict] = []
     for source, game in games:
         reason = game.get("reason")
         loser_color = {"BLACK": "WHITE", "WHITE": "BLACK"}.get(game.get("winner_color"))
         names = {"BLACK": game.get("black"), "WHITE": game.get("white")}
         if reason in BUG_REASONS:
-            bugs.append({"source": source, "game": game.get("game_index"), "reason": reason,
-                         "detail": safe_text(game.get("detail", ""), 120)})
+            fault = {"source": source, "game": game.get("game_index"), "reason": reason,
+                     "detail": safe_text(game.get("detail", ""), 120)}
+            # The loser committed the fault. Only ours is a bug signal; an unknown loser stays one.
+            if side is None or loser_color is None or names[loser_color] == side:
+                bugs.append(fault)
+            else:
+                opponent_faults.append(fault)
             continue
         if loser_color is None or reason not in OK_REASONS:
             continue
@@ -339,7 +381,7 @@ def mine(games: list[tuple[str, dict]], analyzer: Analyzer, *, side: Optional[st
         todo.append({"source": source, "game": game.get("game_index"), "moves": moves, "opening": opening,
                      "loser": loser, "loser_name": names[loser_color]})
     if max_games > 0:
-        todo = todo[:max_games]
+        todo = interleave_by_source(todo, max_games)
 
     errors: list[dict] = []
 
@@ -355,7 +397,7 @@ def mine(games: list[tuple[str, dict]], analyzer: Analyzer, *, side: Optional[st
 
     seen = load_existing_keys(existing_dir) if existing_dir else set()
     records: list[dict] = []
-    pending: list[dict] = []
+    groups: dict[tuple, list[dict]] = {}
     duplicates = 0
     for item in analyzed:
         if "error" in item:
@@ -376,25 +418,33 @@ def mine(games: list[tuple[str, dict]], analyzer: Analyzer, *, side: Optional[st
             duplicates += 1
             rec["duplicate"] = True
             continue
-        seen.add(key)
-        pending.append({"item": item, "cand": cand, "rec": rec, "kind": kind})
+        groups.setdefault(key, []).append({"item": item, "cand": cand, "rec": rec, "kind": kind})
 
-    def phase_two(entry: dict) -> Optional[dict]:
-        item, cand = entry["item"], entry["cand"]
-        try:
-            return verify_candidate(analyzer, cand, item["moves"], item["loser"], verify_ms)
-        except (AnalyzerError, ValueError, KeyError, TypeError) as exc:
-            errors.append({"source": item["source"], "game": item["game"], "error": str(exc)})
-            return None
+    def phase_two(entries: list[dict]) -> tuple[Optional[dict], Optional[dict]]:
+        """Verify games of one position in turn until one verifies; a failure never hides the others."""
+        for entry in entries:
+            item, cand = entry["item"], entry["cand"]
+            try:
+                verdict = verify_candidate(analyzer, cand, item["moves"], item["loser"], verify_ms)
+            except (AnalyzerError, ValueError, KeyError, TypeError) as exc:
+                errors.append({"source": item["source"], "game": item["game"], "error": str(exc)})
+                continue
+            if verdict is not None:
+                return entry, verdict
+        return None, None
 
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
-        verdicts = list(pool.map(phase_two, pending))
+        outcomes = list(pool.map(phase_two, groups.values()))
 
     puzzles: list[dict] = []
-    for entry, verdict in zip(pending, verdicts):
-        if verdict is None:
+    for entries, (winner, verdict) in zip(groups.values(), outcomes):
+        if winner is None:
             continue
-        item, cand, rec, kind = entry["item"], entry["cand"], entry["rec"], entry["kind"]
+        # The key counts as seen only once a game verified; the games after it at the key are duplicates.
+        for entry in entries[entries.index(winner) + 1:]:
+            duplicates += 1
+            entry["rec"]["duplicate"] = True
+        item, cand, rec, kind = winner["item"], winner["cand"], winner["rec"], winner["kind"]
         rec["verified"] = True
         rec["emitted"] = True
         ply = cand["ply"]
@@ -405,13 +455,12 @@ def mine(games: list[tuple[str, dict]], analyzer: Analyzer, *, side: Optional[st
         extra = {"bad": [played]} if kind == "avoid" else dict(verdict)
         if kind == "avoid":
             rec["survivor"] = list(verdict["survivor"])
-        name = f"m_{position_key(prefix)[:8]}_{kind}"[:PUZZLE_NAME_MAX]
         provenance = (f"mined from {safe_text(item['source'], 60)} game {item['game']} ply {ply} "
                       f"({rec['class']}, {safe_text(item['loser_name'])} lost)")
-        puzzles.append({"name": name, "kind": kind, "prefix": prefix, "extra": extra,
-                        "provenance": provenance, "record": rec})
-    return {"candidates": records, "puzzles": puzzles, "bugs": bugs, "errors": errors,
-            "duplicates": duplicates, "lost_games": len(todo)}
+        puzzles.append({"name": puzzle_name(kind, prefix, played), "kind": kind, "prefix": prefix,
+                        "extra": extra, "provenance": provenance, "record": rec})
+    return {"candidates": records, "puzzles": puzzles, "bugs": bugs, "opponent_faults": opponent_faults,
+            "errors": errors, "duplicates": duplicates, "lost_games": len(todo)}
 
 
 def phase_label(ply: int) -> str:
@@ -432,13 +481,21 @@ def write_outputs(result: dict, out: Path, runner: Optional[PuzzleRunner]) -> st
 
     write_all({p["name"]: "pass" for p in result["puzzles"]} if runner else {})
     measured = False
+    runner_error = ""
     if runner and result["puzzles"]:
-        passes = runner(puzzle_dir)
-        expect = {p["name"]: ("pass" if passes.get(p["name"], False) else "known-fail") for p in result["puzzles"]}
-        write_all(expect)
-        measured = True
-        for p in result["puzzles"]:
-            p["record"]["expect"] = expect[p["name"]]
+        try:
+            passes = runner(puzzle_dir)
+        except (OSError, subprocess.SubprocessError) as exc:
+            # Keep the mined puzzles and the report; they are simply not measured.
+            runner_error = type(exc).__name__
+            write_all({})
+        else:
+            expect = {p["name"]: ("pass" if passes.get(p["name"], False) else "known-fail")
+                      for p in result["puzzles"]}
+            write_all(expect)
+            measured = True
+            for p in result["puzzles"]:
+                p["record"]["expect"] = expect[p["name"]]
     with (out / "candidates.jsonl").open("w", encoding="utf-8", newline="\n") as stream:
         for rec in result["candidates"]:
             stream.write(json.dumps(rec) + "\n")
@@ -455,8 +512,17 @@ def write_outputs(result: dict, out: Path, runner: Optional[PuzzleRunner]) -> st
         lines.append("")
     lines += [f"Lost games analyzed: {result['lost_games']}", f"Duplicate positions skipped: {result['duplicates']}",
               f"Puzzles emitted: {len(result['puzzles'])}"
-              + ("" if measured or not result["puzzles"] else " (expect not measured: no puzzle runner)"), "",
-              "## Weakness classes", "", "| class | games | verified |", "|---|---|---|"]
+              + ("" if measured or not result["puzzles"] else
+                 f" (expect not measured: puzzle runner failed ({runner_error}))" if runner_error else
+                 " (expect not measured: no puzzle runner)")]
+    wins = sum(1 for p in result["puzzles"] if p["kind"] == "win")
+    if wins:
+        lines.append(f"Win puzzles: {wins} (the good list may be incomplete: review before adding)")
+    if result.get("opponent_faults"):
+        lines += ["", "## Opponent faults (informational, not our bugs)", ""]
+        for fault in result["opponent_faults"]:
+            lines.append(f"- {fault['reason']} in {fault['source']} game {fault['game']}: {fault['detail']}")
+    lines += ["", "## Weakness classes", "", "| class | games | verified |", "|---|---|---|"]
     for cls in CLASSES:
         lines.append(f"| {cls} | {counts.get(cls, 0)} | {verified.get(cls, 0)} |")
     lines += ["", "## Decisive ply by game phase", "", "| phase | games |", "|---|---|"]

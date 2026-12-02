@@ -146,12 +146,18 @@ python tools/mine_losses.py arena-games.jsonl --side Ours --bot build/release/om
   (`missed_win`) is the candidate. If that position was already lost, the previous ply is used
   (`lost_before_horizon`). Games without a proof are only counted (`eval_drift`).
 - A candidate becomes a puzzle only after two deeper (`--verify-ms`, one thread) re-analyses agree that the
-  move loses and a safe alternative exists. Puzzles are deduplicated by board symmetry and against
-  `tests/puzzles/`.
+  move loses and a safe alternative exists. A step-back candidate (`lost_before_horizon`) has no proof of
+  its own: it needs a surviving alternative, and the later loser ply (after the actual replies) must still be
+  lost at `--verify-ms`. A position is marked as seen only after a game at it verified, so a failed
+  verification does not hide later games. Puzzles are deduplicated by board symmetry and against
+  `tests/puzzles/`. `--max-games` takes lost games round-robin across the input files. The `good` list of a
+  `win` puzzle holds only the winning first moves the deep search listed, so it may be incomplete (the
+  summary says so); review it before adding the puzzle.
 - Output: `puzzles/` (tests/puzzles format; `expect` is measured with `test_puzzles`), `summary.md` (counts per
   class and game phase), and `candidates.jsonl`.
-- Timeouts, invalid moves, crashes, and forbidden moves are bug signals: those games are excluded, listed at
-  the top of the summary, and make the command exit non-zero.
+- Timeouts, invalid moves, crashes, and forbidden moves by our side (`--side`) are bug signals: those games
+  are excluded, listed at the top of the summary, and make the command exit non-zero. The same faults by the
+  opponent are listed as informational only.
 
 The Rapfi workflow runs this per level and uploads `loss-mining-<ms>` artifacts. Puzzles are added to
 `tests/puzzles/` only after a manual review. Mined games are for regression puzzles and diagnosis, never for
