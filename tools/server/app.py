@@ -126,6 +126,7 @@ def _load_static_cached(path: Path, inject_heartbeat: bool = False) -> tuple[byt
     return raw, gz
 
 
+MAX_JSON_REQUEST_BYTES = 2 * 1024 * 1024
 MAX_BOT_UPLOAD_BYTES = 100 * 1024 * 1024  # 100 MiB
 _UNSAFE_FILENAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _WINDOWS_RESERVED_NAMES: frozenset[str] = frozenset({
@@ -352,6 +353,7 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
     """REST + Long-Polling HTTP handler for Omok Match Server."""
 
     protocol_version = "HTTP/1.1"
+    _pending_post_body_limit: int | None = None
 
     @property
     def omok_server(self) -> OmokHTTPServer:
@@ -473,6 +475,43 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
         finally:
             hook(-1)
 
+    def _discard_unread_post_body(self) -> None:
+        limit = self._pending_post_body_limit
+        self._pending_post_body_limit = None
+        if limit is None:
+            return
+        try:
+            remaining = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            remaining = -1
+        if not 0 <= remaining <= limit:
+            self.close_connection = True
+            return
+        if remaining == 0:
+            return
+
+        # A client may send headers and body separately. Drain bounded chunks
+        # before replying so closing the socket does not discard the response.
+        # Cap total drain time so an error cannot wait on a stalled upload.
+        timeout = self.connection.gettimeout()
+        deadline = time.monotonic() + 1.0
+        try:
+            while remaining:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    break
+                self.connection.settimeout(left)
+                chunk = self.rfile.read1(min(remaining, 64 * 1024))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+        except TimeoutError:
+            pass
+        finally:
+            self.connection.settimeout(timeout)
+        if remaining:
+            self.close_connection = True
+
     def _send_bytes(
         self,
         status: int,
@@ -480,6 +519,8 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
         content_type: str,
         extra_headers: Optional[dict[str, str]] = None,
     ) -> None:
+        if status >= HTTPStatus.BAD_REQUEST:
+            self._discard_unread_post_body()
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
@@ -536,13 +577,15 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
     def _read_json_body(self) -> tuple[Optional[dict[str, Any]], Optional[str]]:
         raw_len = self.headers.get("Content-Length")
         if not raw_len:
+            self._pending_post_body_limit = None
             return {}, None
         try:
             length = int(raw_len)
         except ValueError:
             return None, "Invalid Content-Length header."
-        if length < 0 or length > 2 * 1024 * 1024:
+        if length < 0 or length > MAX_JSON_REQUEST_BYTES:
             return None, "Request body too large."
+        self._pending_post_body_limit = None
         if length == 0:
             return {}, None
         raw = self.rfile.read(length).decode("utf-8", errors="replace")
@@ -834,6 +877,7 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
+        self._pending_post_body_limit = None
         data = self.rfile.read(length)
         if len(data) != length:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": "파일 전송이 중간에 끊어졌습니다."})
@@ -873,6 +917,9 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
+        self._pending_post_body_limit = (
+            MAX_BOT_UPLOAD_BYTES if path == "/api/upload-local-bot" else MAX_JSON_REQUEST_BYTES
+        )
         qs = urllib.parse.parse_qs(parsed.query)
         is_local = self._is_direct_loopback_request()
 
