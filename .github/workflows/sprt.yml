@@ -11,6 +11,11 @@ on:
         description: Test branch, tag, or commit SHA
         required: true
         type: string
+      mode:
+        description: stc = fixed nodes, 1 thread, no ponder; ltc = 1650 ms clock, 2 threads, ponder on
+        type: choice
+        options: [stc, ltc]
+        default: stc
       shards:
         description: Number of parallel shards (1–20)
         type: number
@@ -20,7 +25,7 @@ on:
         type: number
         default: 120
       nodes:
-        description: Nodes per move for both bots
+        description: Nodes per move for both bots (stc only)
         type: number
         default: 200000
       elo0:
@@ -31,8 +36,12 @@ on:
         description: Alternative hypothesis Elo bound
         type: number
         default: 10
-      extra_args:
-        description: Extra command-line arguments for both bots
+      base_args:
+        description: Extra command-line arguments for the base bot
+        type: string
+        default: ''
+      test_args:
+        description: Extra command-line arguments for the test bot
         type: string
         default: ''
 
@@ -137,15 +146,23 @@ jobs:
         shell: bash
         env:
           SHARD: ${{ matrix.shard }}
+          MODE: ${{ inputs.mode }}
           GAMES_PER_SHARD: ${{ inputs.games_per_shard }}
           NODES: ${{ inputs.nodes }}
-          EXTRA_ARGS: ${{ inputs.extra_args }}
+          BASE_ARGS: ${{ inputs.base_args }}
+          TEST_ARGS: ${{ inputs.test_args }}
         run: |
           offset=$((SHARD * GAMES_PER_SHARD / 2))
-          python tools/arena.py --preset stc --no-sprt --workers 4 \
-            --bot-a bots/test.exe --name-a Test --args-a="$EXTRA_ARGS" \
-            --bot-b bots/base.exe --name-b Base --args-b="$EXTRA_ARGS" \
-            --nodes "$NODES" --games "$GAMES_PER_SHARD" --opening-offset "$offset" \
+          if [ "$MODE" = ltc ]; then
+            # 2 games x 2 bots x 2 search threads fit the 4-vCPU runner even while pondering.
+            limits=(--preset ltc --workers 2)
+          else
+            limits=(--preset stc --workers 4 --nodes "$NODES")
+          fi
+          python tools/arena.py "${limits[@]}" --no-sprt \
+            --bot-a bots/test.exe --name-a Test --args-a="$TEST_ARGS" \
+            --bot-b bots/base.exe --name-b Base --args-b="$BASE_ARGS" \
+            --games "$GAMES_PER_SHARD" --opening-offset "$offset" \
             --out "shard-$SHARD.jsonl"
       - uses: actions/upload-artifact@v4
         with:

@@ -101,8 +101,9 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/sprt.ps1 -Base .\base.exe 
 pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/sprt.ps1 -Base .\base.exe -Test .\test.exe -Preset ltc
 ```
 
-For distributed STC, open **Actions → Distributed SPRT → Run workflow**
-or run `gh workflow run sprt.yml -f base_ref=main -f test_ref=my-branch`.
+For distributed SPRT, open **Actions → Distributed SPRT → Run workflow**
+or run `gh workflow run sprt.yml -f base_ref=main -f test_ref=my-branch`
+(`-f mode=ltc` for the real clock; `-f base_args=...`/`-f test_args=...` per side).
 Choose 1–20 shards and a positive even `games_per_shard` (defaults:
 16 × 120). The total opening pairs must fit `tools/openings/balanced.txt`.
 For a local shard, run `tools/arena.py` with `--preset stc --no-sprt`,
