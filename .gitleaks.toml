@@ -1,0 +1,10 @@
+title = "gitleaks config for renju-bot"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Allow 64-bit unsigned hex constants (e.g. Zobrist/bitboard literals) in C++ sources"
+regexes = [
+  '''0x[0-9A-Fa-f]{16}ULL''',
+]

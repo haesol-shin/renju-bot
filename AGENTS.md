@@ -1,37 +1,50 @@
 # AGENTS.md - renju-bot
 
-This repository maintains the reference design and implementation of a C++20 Renju (Gomoku) engine, AI performance experiments, and match analysis tools.
+This repository maintains the public 15x15 Renju (RIF standard) C++20 engine, desktop app, AI performance experiments, and game analysis tooling.
 
 ---
 
 ## 1. Core Requirements and Constraints
 
 - **Rules and Protocol**: [`docs/spec/rules.md`](docs/spec/rules.md)
+- **Architecture Design**: [`docs/design/architecture.md`](docs/design/architecture.md)
+- **Experiment Log**: [`docs/experiments/README.md`](docs/experiments/README.md)
 
 ### Mandatory Constraints
-1. **Game Rules**: `15 x 15` board, **standard RIF Renju rules** (forbidden moves for Black: 3-3, 4-4, overline; no forbidden moves for White, 5-or-more in a row wins)
-2. **Per-Turn Time Limit**: **strict 2.0-second limit per turn** (hard timeout safety margin required, e.g., return within 1.65s)
-3. **No ML / Neural Networks / LLMs**: External LLM APIs as well as **implementing or using neural networks (NN/DL/NNUE) or machine learning (ML) models are strictly prohibited**. Only 100% pure C++ search algorithms and domain heuristics are used.
-4. **Execution Environment**: Windows, CPU-only (no GPU). Reference machine: Intel i9-11900K, 64GB RAM.
+1. **Game Rules**: `15 x 15` board, **standard RIF Renju rules** (Black forbidden moves: 3-3, 4-4, overline; White has no forbidden moves and wins with five or more in a row).
+2. **Per-Move Time Limit**: **strict 2.0 s per turn** (default hard timeout <= 1,650 ms).
+3. **No ML / Neural Networks / LLMs**: external LLM APIs, neural networks (NN/DL/NNUE), and machine learning (ML) models are strictly prohibited in the engine. Use 100% pure C++ search algorithms and hand-crafted domain heuristics only.
+4. **Target Environment**: Windows, CPU-only (no GPU).
 5. **Standard I/O Protocol**:
-   - Output conforms to `COMP, r, c` (or `COM: r, c`; this project standardizes on `COMP, r, c`)
-   - Input flexibly parses both `PLAYER, r, c` and `PLAYER: r, c`
-   - Debug/analysis metadata is written only to `stderr` (when enabled via CLI flag) so it never pollutes the protocol parser
-6. **Object-Oriented Design**:
-   - SOLID principles (SRP: separate board, win detection, Renju rule checking, search/AI, I/O, and game engine)
-   - Apply at least one design pattern (Strategy, Factory, Observer, etc.)
-7. **Core Isolation**: `include/` and `src/` must compile standalone with standard C++20 and zero external libraries. Match simulators, web UI, and remote bridges are completely separated under `tools/`.
+   - Keep `stdout` output strictly fixed at `COMP, r, c`.
+   - Parse both `PLAYER, r, c` and `PLAYER: r, c` from `stdin`.
+   - Write debug/analysis metadata only to `stderr` (when enabled via CLI flags) so the protocol stream is never polluted.
+6. **Core Isolation**: `include/` and `src/` must compile standalone with standard C++20 and zero external libraries. Keep the launcher, web UI, arena, bridge, and external engine adapters strictly under `tools/`.
+7. **Code Quality**: C++20 compliant with zero compiler warnings (`/W4` / `-Wall -Wextra`).
+
+### Design Principles
+- Separate board state, win detection, Renju forbidden-move checking, search/evaluation, I/O, and the game loop by single responsibility (SRP).
+- Maintain Strategy (`IMoveStrategy`, `IEvaluator`/`ISearchEvaluator`), Factory (`StrategyFactory`), and Observer (`IGameObserver`) patterns for clean extensibility.
+
+### Language Policy
+- Documentation (`README.md`, `AGENTS.md`, `docs/**`), commit messages, and code comments must be written in English.
+- Web UI copy (`tools/server/static/`) and post-game review labels (`tools/review.py`) remain in Korean.
 
 ---
 
-## 2. Directory Structure
+## 2. Directory Layout
 
 ```text
 renju-bot/
 ├── README.md
 ├── AGENTS.md
+├── LICENSE
+├── .gitleaks.toml
 ├── CMakeLists.txt
-├── scripts/build.ps1
+├── scripts/
+│   ├── build.ps1
+│   ├── sprt.ps1
+│   └── release.ps1
 ├── docs/
 │   ├── spec/
 │   │   └── rules.md
@@ -39,35 +52,62 @@ renju-bot/
 │   │   └── architecture.md
 │   └── experiments/
 │       └── README.md
-├── include/
+├── include/omok/
 ├── src/
 ├── tests/
+│   └── puzzles/
 └── tools/
+    ├── arena.py
+    ├── bridge.py
+    ├── ladder.py
+    ├── pbrain.py
+    ├── renju_referee.py
+    ├── review.py
+    ├── engines/
+    ├── launcher/
+    ├── openings/
+    └── server/
 ```
 
 ---
 
-## 3. Build, Test, and Run
+## 3. Build, Test, and SPRT
 
 ```powershell
-# Debug build + unit tests
+# Debug build + C++ unit tests
 pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Test
 
 # Debug build + tests + interactive run
 pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Test -Run
 
-# Release build (for benchmarks / match experiments)
+# Release build + tests (for benchmarks / arena matches)
 pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Config Release -Test
 
 # Clean build
 pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Clean -Test
+
+# Python tooling unit tests
+python -m unittest discover -s tools -p "test_*.py"
+
+# SPRT (STC: fixed nodes, LTC: real-time 1,650 ms limit)
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/sprt.ps1 -Base <base.exe> -Test <test.exe> -Preset stc
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/sprt.ps1 -Base <base.exe> -Test <test.exe> -Preset ltc
 ```
 
 ---
 
 ## 4. Workflow and Documentation Rules
 
-1. **Design First, Implement Second**: Update `docs/spec/rules.md` and `docs/design/architecture.md` before changing functionality or adding new strategies.
-2. **Rule Verification First**: Always verify Renju rules (false 3-3, same-line 4-4, exact-five priority, White overline win) and protocol parsing with unit tests in `tests/`.
-3. **Experiment Logging**: Whenever modifying search algorithms, heuristics, or time management, create a dedicated experiment file (`001-*.md`) under `docs/experiments/` and update the summary table in `docs/experiments/README.md`.
-4. **Code Quality**: Follow C++20 standards and maintain 0 warnings (`/W4` / `-Wall -Wextra`).
+1. **Design First, Implement Second**: update `docs/spec/rules.md` and `docs/design/architecture.md` before changing architecture or adding new strategies.
+2. **Rule Verification First**: verify Renju edge cases (false 3-3, same-line 4-4, exact-five priority, White overline win) and protocol parsing with unit tests in `tests/`.
+3. **Experiment Tracking**: whenever modifying search algorithms, heuristics, or time management, add a numbered report (`docs/experiments/001-*.md`) and update the summary table in `docs/experiments/README.md`.
+
+---
+
+## 5. Commit Convention
+
+- Header: `type(scope): summary` (feat/fix/perf/refactor/test/docs/build/chore/exp)
+- Body: `-` bullets, imperative, no fixed count. Required: why; the diff shows what.
+- A rejected alternative only when another approach looks more natural (`- Rejected: X, because Y`).
+- Each line 72 characters or fewer. No blank lines between bullets. No AI signature / co-authored-by trailer. English only. No em-dash.
+- `git add <path>` only. Before pushing: `leakscan range <base>..HEAD --repo haesol-shin/renju-bot`.

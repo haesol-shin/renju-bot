@@ -1,7 +1,7 @@
 """RIF Standard 15x15 Renju Referee.
 
-Pure Python 3.12 standard-library implementation matching docs/spec/spec.md (§3.2 & §3.3)
-and docs/spec/rules.md (§2). Reusable by both CLI arena (tools/arena.py) and Phase 5 Web UI.
+Pure Python 3.12 standard-library implementation matching docs/spec/rules.md (§2).
+Reusable by both CLI arena (tools/arena.py) and Web UI.
 """
 
 from __future__ import annotations
@@ -308,7 +308,7 @@ def _count_fours_in_dir(
 ) -> int:
     """Count valid Black fours containing (r, c) along a single axis (dr, dc).
 
-    Follows spec.md §3.3 item 3:
+    Follows docs/spec/rules.md §2.2 item 3:
     Collect empty offsets S (in [-4..4]) completing exact 5 containing (r, c):
       - |S| == 0 -> 0
       - |S| == 1 -> 1
@@ -349,7 +349,7 @@ def _has_valid_open_three_in_dir(
 ) -> bool:
     """Return True if there is a valid Open Three containing (r, c) along (dr, dc).
 
-    Follows spec.md §3.3 item 4:
+    Follows docs/spec/rules.md §2.2 item 4:
     At most 1 open three per axis; returns True as soon as at least one empty cell p
     in [-3..3] forms a strict Straight Four containing (r, c) AND p itself is not forbidden.
     """

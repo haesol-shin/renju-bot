@@ -1,18 +1,18 @@
-# EXP-004: 4-Direction 64-Bit Bitlines + 65,536 LUT + `<bit>` Traversal Optimization
+# EXP-004: 4-Axis 64-Bit Bitlines + 65,536 LUT + `<bit>` Iteration Optimization
 
 - **Date**: 2026-11-30
-- **Test Subject**: `v4_exp004` (bitlines + LUT + inline `Board` + `<bit>` candidate traversal) vs baseline `v4_base` (final `EXP-003` `v4` binary)
+- **Test Subject**: `v4_exp004` (bitlines + LUT + inline `Board` + `<bit>` candidate iteration) vs baseline `v4_base` (final `v4` binary from `EXP-003`)
 - **Build**: `Release` (MSVC C++20 `/W4` 0 warnings, single-threaded, 100% portable standard C++20)
 
 ---
 
 ## 1. Hypothesis
 
-- Profiling results for `v4_base` (20-move middlegame position, 69 candidates):
-  - `CandidateMoveGenerator::generateForSearch`: **5,274.7 ns/call** (overwhelming bottleneck of internal node time)
+- Profiling `v4_base` (20-ply midgame position, 69 candidates):
+  - `CandidateMoveGenerator::generateForSearch`: **5,274.7 ns/call** (dominant internal-node bottleneck)
   - `Board::makeMove + IncrementalPatternEvaluator + unmakeMove`: **279.6 ns/pair**
   - `RenjuRuleChecker::isForbidden`: **248.7 ns/call**
-- Accelerating `generateForSearch` and `Board` access using pure data-structure and portable C++20 optimizations **without changing a single search algorithm or heuristic weight** should roughly double average NPS within the same 2.0-second budget, increase search depth, and achieve **>= 55% win rate vs `v4_base`** with **0 timeouts / fouls**.
+- Accelerating `generateForSearch` and `Board` access purely through data structures and portable C++20 optimizations **without changing any search algorithm or heuristic weight** should roughly double average NPS within the same 2.0 s budget, increase average search depth, and achieve **>= 55% win rate vs `v4_base`** with **0 timeouts / 0 fouls**.
 
 ---
 
@@ -20,16 +20,16 @@
 
 1. **`include/omok/board.hpp`, `src/board.cpp`**:
    - Inlined `Board::at()`, `Board::isEmpty()`, and `Board::atUnchecked()` in the header.
-   - Incrementally maintained 88 **2-bit padded 64-bit bitlines** (`uint64_t`, 5-cell wall padding `0b11` on both ends) across 4 directions (15 rows + 15 cols + 29 main diagonals + 29 anti-diagonals) in O(1) during `makeMove`/`unmakeMove`. `window11(r, c, dir)` extracts an 11-cell window in a single shift.
-   - Maintained incremental 15-bit per-row proximity bitmasks (`emptyRowMask_`, `adjBlackRowMask_`, `adjWhiteRowMask_`, `dist2RowMask_`), eliminating the full-board `buildProximityMask()` scan at every node.
+   - Maintained 88 **2-bit padded 64-bit bitlines** (`uint64_t`, 5-cell wall padding `0b11` at both ends across 15 rows + 15 cols + 29 main diagonals + 29 anti-diagonals) incrementally in O(1) inside `makeMove`/`unmakeMove`; `window11(r, c, dir)` extracts an 11-cell window with a single shift.
+   - Maintained 15-bit per-row incremental proximity bitmasks (`emptyRowMask_`, `adjBlackRowMask_`, `adjWhiteRowMask_`, `dist2RowMask_`), eliminating per-node full-board `buildProximityMask()` scans.
 2. **`src/move_generator.cpp`**:
-   - Built **`DirPotentialLut`** indexed by an 8-neighbor 16-bit key (`65,536 x 8B = 512 KB`, L2/L3 resident), compacting weights as `uint16_t` since all directional potential weights are multiples of 5, and falling back to `evalWindow11Exact` only on the ~0.5% +/-5-cell overline/bridge edge cases to guarantee 100% bit-exact equivalence.
-   - Updated `generateForSearch()` and `generate()` to iterate only over empty proximity cells via C++20 `<bit>` `std::countr_zero`, reading both attack and defense scores from a single 4-direction bitline extraction.
+   - Built **`DirPotentialLut`** indexed by an 8-neighbor 16-bit key (`65,536 x 8B = 512 KB`, L2/L3 resident), compacting weights as `uint16_t` (all directional potential weights are multiples of 5), falling back to `evalWindow11Exact` only on the ~0.5% +/-5-cell overline/bridge edge cases for 100% bit-exact equivalence.
+   - Used C++20 `<bit>` `std::countr_zero` in `generateForSearch()` and `generate()` to iterate directly over empty proximity cells, looking up both attack and defense scores from a single 4-axis bitline extraction.
 3. **`src/win_checker.cpp`, `src/incremental_evaluator.cpp`**:
-   - Switched `WinChecker` five-in-a-row / overline checks to register bit operations on `Board::window11`.
+   - Switched `WinChecker` exact-five / overline detection to register bit operations on `Board::window11`.
    - Updated `IncrementalPatternEvaluator::updateLine()` to unpack directly from `Board`'s 64-bit bitlines.
 
-### Micro-Profiling (Same 20-Move Middlegame Position, 100% Bit-Identical Moves and Nodes)
+### Micro-Profiling (Identical 20-Ply Midgame Position, 100% Bit-Identical Moves & Nodes)
 
 | Metric | `v4_base` | `v4_exp004` | Speedup |
 | --- | ---: | ---: | ---: |
@@ -68,6 +68,6 @@ python tools/arena.py `
 
 ## 5. Analysis and Conclusion
 
-- **1.98x Real-Game NPS Gain (`126,844 -> 250,728`)**: Pure portable C++20 optimization without any algorithmic change increased average search depth by **`+0.35 ply`** (`6.18 -> 6.53`) while actually reducing average move time by `57.3 ms`.
-- **65.0% Win Rate (13-7-0)**: Significant strength gain on both sides, scoring 8-2 (80%) as Black and 5-5 (50%, vs baseline White 20%) as White.
-- **Next Action (`EXP-005`)**: Leveraging the 2x faster search speed, develop middlegame open-three continuous threat (VCT) search and refined search pruning / threat extensions.
+- **1.98x Real-Game NPS Gain (`126,844 -> 250,728`)**: pure portable C++20 optimization without any algorithmic change increased average depth by **`+0.35 ply`** (`6.18 -> 6.53`) while reducing average move time by `57.3 ms`.
+- **65.0% Win Rate (13-7-0)**: Black 8-2 (80%) and White 5-5 (50% vs baseline White 20%) confirm substantial strength gain on both sides.
+- **Next Action (`EXP-005`)**: leverage the 2x search speed to add midgame open-three threat sequences (VCT) and enhanced pruning/extensions.

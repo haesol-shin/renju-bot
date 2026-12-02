@@ -216,7 +216,7 @@ class MatchServerIntegrationTests(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertIn("text/html", ct)
         html = body.decode("utf-8")
-        self.assertIn("OOP Omok Lab", html)
+        self.assertIn("Renju Bot", html)
         self.assertIn("boardCanvas", html)
         self.assertIn("evalCanvas", html)
 
@@ -258,7 +258,7 @@ class MatchServerIntegrationTests(unittest.TestCase):
         st_q0, hdr_q0, body_q0 = fetch("/", {"Accept-Encoding": "gzip;q=0"})
         self.assertEqual(st_q0, 200)
         self.assertNotIn("content-encoding", hdr_q0)
-        self.assertIn(b"OOP Omok Lab", body_q0)
+        self.assertIn(b"Renju Bot", body_q0)
 
         # 3) Cache returns the exact same compressed bytes object on repeat calls
         raw1, gz1 = app_mod._load_static_cached(app_mod.INDEX_HTML_PATH, inject_heartbeat=False)

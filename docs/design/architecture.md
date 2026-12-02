@@ -1,7 +1,6 @@
 # Architecture and Object-Oriented Design (ARCHITECTURE)
 
-- **Version**: 0.2
-- **Related Documents**: [`../spec/rules.md`](../spec/rules.md)
+- **Related Document**: [`../spec/rules.md`](../spec/rules.md)
 
 ---
 
@@ -165,7 +164,7 @@ classDiagram
 
 ## 2. Directory and File Layout (`include/omok/`, `src/`)
 
-A simple, consistent layout is maintained so the core compiles cleanly with either CMake or a single compiler command (`cl /std:c++20 /W4 /Iinclude src/*.cpp ...`).
+The core layout stays flat and self-contained so it compiles cleanly via CMake or a single compiler invocation (`cl /std:c++20 /W4 /Iinclude src/*.cpp ...`).
 
 ```text
 include/omok/
@@ -174,17 +173,17 @@ include/omok/
 ├── win_checker.hpp               # WinChecker
 ├── renju_rule_checker.hpp        # RenjuRuleChecker (RIF standard, recursive false 3-3)
 ├── evaluator.hpp                 # IEvaluator, ISearchEvaluator, TacticalSummary (EXP-009 O(1) tactical summary)
-├── opening_book.hpp              # OpeningBook (EXP-009 D4 8-symmetry canonical opening book, SRP)
-├── cli_options.hpp               # parseBotArgs / applyLevelPreset (--level 1..5, --no-book; split from main.cpp for unit testing)
+├── opening_book.hpp              # OpeningBook (EXP-009 D4 8-symmetry normalized book, SRP)
+├── cli_options.hpp               # parseBotArgs / applyLevelPreset (--level 1..5, --no-book; split from main.cpp for unit tests)
 ├── pattern_evaluator.hpp         # PatternEvaluator (v1/v2 static evaluation)
 ├── incremental_evaluator.hpp     # IncrementalPatternEvaluator (v3/v4 4-line incremental evaluation)
 ├── transposition_table.hpp       # TranspositionTable (32MB pre-touch, generation, ply adjustment)
-├── move_generator.hpp            # CandidateMoveGenerator (multi-stage fallback, forbidden filtering, threat ordering)
+├── move_generator.hpp            # CandidateMoveGenerator (multi-tier fallback, forbidden filtering, threat ordering)
 ├── move_strategy.hpp             # IMoveStrategy, SearchContext
 ├── greedy_strategy.hpp           # v1: GreedyStrategy
 ├── alphabeta_strategy.hpp        # v2: AlphaBetaStrategy
 ├── id_tt_strategy.hpp            # v3: IterativeDeepeningStrategy
-├── vcf_search.hpp                # Dedicated VCF attack/defense searcher (v4 internal module)
+├── vcf_search.hpp                # Attack/defense VCF solver (v4 internal module)
 ├── vcf_strategy.hpp              # v4: VcfSearchStrategy
 ├── strategy_factory.hpp          # StrategyFactory (Factory Pattern)
 ├── game_io.hpp                   # IGameIO, StdGameIO (exception-free from_chars parsing)
@@ -197,56 +196,56 @@ include/omok/
 ## 3. Design Pattern Rationale
 
 1. **Strategy Pattern (`IMoveStrategy`, `IEvaluator` / `ISearchEvaluator`)**
-   - `GameEngine` depends solely on the `IMoveStrategy` interface (DIP).
-   - Switching strategies (`v1(greedy)` -> `v2(alphabeta)` -> `v3(id_tt)` -> `v4(vcf)`) or adding new algorithms requires no changes to `GameEngine` (OCP).
-   - Separating static evaluation (`IEvaluator`) and incremental evaluation (`ISearchEvaluator`) into an interface hierarchy satisfies both the simplicity of v1/v2 and the performance of v3/v4.
+   - `GameEngine` depends only on the `IMoveStrategy` interface (DIP).
+   - Switching between `v1(greedy)` -> `v2(alphabeta)` -> `v3(id_tt)` -> `v4(vcf)` or adding new search algorithms requires no changes to `GameEngine` (OCP).
+   - Splitting static evaluation (`IEvaluator`) and incremental evaluation (`ISearchEvaluator`) keeps v1/v2 simple while giving v3/v4 incremental speed.
 2. **Factory Pattern (`StrategyFactory`)**
-   - Centralizes strategy and evaluator assembly based on CLI options (`--strategy`), reducing coupling in `main.cpp` and `GameEngine`.
+   - Centralizes strategy and evaluator construction from CLI options (`--strategy`), decoupling `main.cpp` and `GameEngine`.
 3. **Observer Pattern (`IGameObserver`)**
-   - Decouples `--debug` (JSON telemetry) and `--show-board` (console visualization) from the core game loop in `GameEngine`.
-   - In standard protocol mode, no observers are registered, structurally eliminating any risk of `stdout`/`stderr` protocol pollution.
+   - Separates `--debug` (JSON telemetry) and `--show-board` (console visualization) from the core game loop.
+   - In default mode, no observers are registered, structurally eliminating `stdout`/`stderr` protocol contamination.
 
 ---
 
 ## 4. Core Invariants
 
-- **DIP Invariant**: `game_engine.hpp` and `game_engine.cpp` never `#include` any concrete strategy header (`greedy_strategy.hpp`, etc.).
-- **Board Restoration Invariant**: Every search strategy copies `const Board&` locally for search, and every `makeMove` is paired with a symmetric `unmakeMove`.
-- **Single Time-Anchor Invariant**: Immediately after `GameEngine` finishes parsing the opponent's input, it records `turnStart = steady_clock::now()` and passes it via `SearchContext.deadline`.
-- **Zero-Foul Invariant**: Black forbidden moves are blocked in the candidate generator, during TT move validation, and immediately before returning the final move.
+- **DIP Invariant**: `game_engine.hpp` and `game_engine.cpp` never `#include` any concrete strategy header (such as `greedy_strategy.hpp`).
+- **Board Restoration Invariant**: every strategy searches on a local copy of `const Board&`, and every `makeMove` is paired with a matching `unmakeMove`.
+- **Single Time Anchor Invariant**: `GameEngine` records `turnStart = steady_clock::now()` immediately after parsing the opponent's move and passes it via `SearchContext.deadline`.
+- **Zero-Foul Invariant**: Black forbidden moves are filtered at move generation, TT move validation, and final move return.
 
-## 5. Tooling Layer Extensions (`tools/`, outside core engine)
+## 5. Tooling Layer (`tools/`, Separated from Core Engine)
 
-- `ExperimentRegistry` (`tools/server/experiments.py`): Thread-safe store that validates and accumulates experiment events. HTTP handlers depend only on the registry (SRP).
-- `ExperimentPublisher` (`tools/arena.py`): Event callback implementation invoked by `play_game`. Dispatches via a background queue (Observer style: the arena does not depend on delivery success).
-- `bridge.py --ui`: Local form -> `RemoteBridge` setup (separates UI from bridge logic).
+- `ExperimentRegistry` (`tools/server/experiments.py`): thread-safe store that validates and aggregates experiment events; HTTP handlers depend only on the registry (SRP).
+- `ExperimentPublisher` (`tools/arena.py`): event callback invoked by `play_game`, dispatching via a background queue (Observer-style; the arena never fails if publishing fails).
+- `bridge.py --ui`: local form -> `RemoteBridge` configuration (separates UI from bridge transport logic).
 
-## 6. Engine Extension Architecture (M1-M4)
+## 6. Engine Extension Structure (M1-M4)
 
-The existing class structure (Section 1 UML) is preserved; the extensions below are confined to the internals of `VcfSearchStrategy` and the `VcfSearcher` layer (`GameEngine` and `IMoveStrategy` signatures remain unchanged, OCP).
+The core class hierarchy (Section 1 UML) stays intact; the extensions below remain encapsulated inside `VcfSearchStrategy` and `VcfSearcher` (`GameEngine` and `IMoveStrategy` signatures remain unchanged, OCP).
 
-| Milestone | Structural Changes | Target |
+| Milestone | Structural Change | Scope |
 | --- | --- | --- |
-| M1 | Leaf VCF (both colors), VCF/VCT omission fixes, root safety check and final-move post-verification | `vcf_search`, `vcf_strategy` |
-| M2 | Per-cell `pattern4` shared across move generation, evaluation, and VCF; df-pn VCT searcher | `move_generator`, `pattern_evaluator`, `incremental_evaluator`, `vcf_search` |
+| M1 | Leaf VCF (both colors), VCF/VCT bug fixes, root safety check and post-search verification | `vcf_search`, `vcf_strategy` |
+| M2 | Per-cell `pattern4` shared by move generation, evaluation, and VCF; df-pn VCT solver | `move_generator`, `pattern_evaluator`, `incremental_evaluator`, `vcf_search` |
 | M3 | Lazy SMP (per-thread `Board` copy and search state, shared `TranspositionTable`), pondering | `vcf_strategy`, `transposition_table` |
 | M4 | Opening book expansion, evaluation improvements | `opening_book`, evaluators |
 
-- **Threading Model**: Each search thread owns a local `Board` copy and its own Killer/History tables, sharing only the `TranspositionTable` (preserving the Section 4 board restoration invariant). `--threads 1` takes the exact single-threaded path as a single-threaded compatibility mode. To avoid data races, TT entries are read lock-free with key verification, and stop signals propagate via an atomic flag.
-- **Time Invariant Preserved**: Regardless of thread count, a single Deadline (1,650ms) is shared and every thread exits after periodic checks.
-- **Verification Pipeline**: Puzzle runner (`tests/`) -> STC (fixed-node) SPRT -> LTC SPRT; external engine matches connect to `tools/arena.py` via `tools/gomocup_adapter*` (pbrain).
-- **Rejected**: NMP (EXP-010), Texel/SPSA (could be interpreted as ML), MCTS.
+- **Threading Model**: each search thread owns a local `Board` copy and its own Killer/History tables, sharing only `TranspositionTable` (preserving the Section 4 board restoration invariant). `--threads 1` uses the exact single-threaded path as a single-threaded compatibility mode. TT entries use lock-free key verification to avoid data races, and stop signals propagate via atomic flags.
+- **Time Invariant**: regardless of thread count, all threads share a single Deadline (1,650 ms) and exit on periodic checks.
+- **Verification Pipeline**: puzzle runner (`tests/`) -> STC (fixed-node) SPRT -> LTC SPRT; external Gomocup engines connect to `tools/arena.py` via `tools/pbrain.py`.
+- **Rejected**: NMP (EXP-010), Texel/SPSA (potential ML ambiguity), MCTS.
 
-## 7. Distribution Architecture (`tools/`, outside core engine)
+## 7. Distribution Architecture (`tools/`, Separated from Core Engine)
 
 ```text
 Engine exe (static CRT, /MT /GL /LTCG)  <-  Launcher exe (Nuitka)
-                                             |- Local server (tools/server) + auto browser launch
-                                             |- Built-in bridge (join by room code)
-                                             `- Quick Tunnel (cloudflared, downloaded on first use) -> Online room
+                                             |- Local server (tools/server) + auto-open browser
+                                             |- Built-in bridge (join via room code)
+                                             `- Quick Tunnel (cloudflared, downloaded on first use) -> online rooms
 ```
 
-- The launcher lives in `tools/launcher/`, and user configuration is stored in `%APPDATA%`. A relay server is deferred.
+- The launcher lives in `tools/launcher/` and stores user settings in `%APPDATA%`. A dedicated relay server is deferred.
 - Online rooms enforce access tokens, rate limiting, and room expiration.
-- Rejected: UPX (false-positive AV risk on executables), ngrok (external account dependency), port-forwarding as default path, P2P.
-- The principle of keeping networking code out of the core (`include/`, `src/`) is strictly maintained.
+- Rejected: UPX (antivirus false-positive risk), ngrok (external account dependency), default port forwarding, P2P.
+- The core engine (`include/`, `src/`) contains zero networking code.
