@@ -13,6 +13,7 @@ import unittest
 
 try:
     from tools.arena import (
+        DEFAULT_OPENINGS_FILE,
         REASON_CRASH,
         REASON_FIVE_IN_A_ROW,
         REASON_FORBIDDEN_BLACK,
@@ -28,6 +29,7 @@ try:
         evaluate_sprt,
         format_markdown_summary,
         format_text_summary,
+        load_openings_file,
         parse_bot_move,
         play_game,
         run_match,
@@ -47,6 +49,7 @@ try:
     from tools.pbrain import parse_opening_arg, parse_pbrain_move, rc_to_xy
 except ImportError:
     from arena import (  # type: ignore[no-redef]
+        DEFAULT_OPENINGS_FILE,
         REASON_CRASH,
         REASON_FIVE_IN_A_ROW,
         REASON_FORBIDDEN_BLACK,
@@ -62,6 +65,7 @@ except ImportError:
         evaluate_sprt,
         format_markdown_summary,
         format_text_summary,
+        load_openings_file,
         parse_bot_move,
         play_game,
         run_match,
@@ -891,6 +895,159 @@ class TestPbrain(unittest.TestCase):
         self.assertEqual(_with_preset_args((), "pbrain", 5000, "stc"), ())
         self.assertTrue(PRESETS["stc"]["nodes"] > 0 and PRESETS["stc"]["sprt"])
         self.assertEqual(PRESETS["ltc"]["time_limit_ms"], 2000)
+        self.assertEqual(PRESETS["stc"]["opening_mode"], "file")
+        self.assertEqual(PRESETS["stc"]["openings_file"], DEFAULT_OPENINGS_FILE)
+        self.assertEqual(PRESETS["ltc"]["opening_mode"], "file")
+        self.assertEqual(PRESETS["ltc"]["openings_file"], DEFAULT_OPENINGS_FILE)
+
+
+class TestOpeningsFileAndGenerator(unittest.TestCase):
+    def test_load_openings_file_and_non_repeating_schedule(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            op_file = Path(tmpdir) / "custom.txt"
+            op_file.write_text(
+                "# comment line\n"
+                "\n"
+                "7,7;6,7;5,7;6,6\n"
+                "Named-5 7,7;6,6;5,5;6,7;8,8\n"
+                "7,7;6,7;6,8;7,8;8,9;5,6\n",
+                encoding="utf-8",
+            )
+            openings = load_openings_file(op_file)
+            self.assertEqual(len(openings), 3)
+            self.assertEqual(openings[0].name, "OP-0001")
+            self.assertEqual(len(openings[0].moves), 4)
+            self.assertEqual(openings[1].name, "Named-5")
+            self.assertEqual(len(openings[1].moves), 5)
+            self.assertEqual(openings[2].name, "OP-0003")
+            self.assertEqual(len(openings[2].moves), 6)
+
+            sched = build_match_schedule(
+                num_games=6, swap=True, opening_mode="file", openings=openings
+            )
+            self.assertEqual(len(sched), 6)
+            for pair_idx in range(3):
+                a_blk_0, op_0 = sched[2 * pair_idx]
+                a_blk_1, op_1 = sched[2 * pair_idx + 1]
+                self.assertTrue(a_blk_0)
+                self.assertFalse(a_blk_1)
+                self.assertEqual(op_0, openings[pair_idx])
+                self.assertEqual(op_1, openings[pair_idx])
+
+            # End-to-end match with 4-ply (Black to move) and 5-ply (White to move) openings
+            bot_a = _mock_bot("BotA", "--row", "0")
+            bot_b = _mock_bot("BotB", "--row", "14")
+            report = run_match(
+                bot_a=bot_a,
+                bot_b=bot_b,
+                num_games=4,
+                swap=True,
+                opening_mode="file",
+                openings_file=str(op_file),
+                time_limit_ms=3000,
+                quiet=True,
+            )
+            self.assertEqual(len(report.games), 4)
+            # Pair 1: 4-ply opening -> Turn 5 is BLACK (A in game 1, B in game 2)
+            self.assertEqual(report.games[0].opening_name, "OP-0001")
+            self.assertEqual(report.games[0].moves[4].color, "BLACK")
+            self.assertEqual(report.games[1].opening_name, "OP-0001")
+            # Pair 2: 5-ply opening -> Turn 6 is WHITE
+            self.assertEqual(report.games[2].opening_name, "Named-5")
+            self.assertEqual(report.games[2].moves[5].color, "WHITE")
+            self.assertEqual(report.games[3].opening_name, "Named-5")
+
+    def test_cli_openings_file_and_rif26_override(self) -> None:
+        arena_py = Path(__file__).resolve().parent / "arena.py"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bot_script = Path(tmpdir) / "mock_bot.py"
+            bot_script.write_text(_MOCK_BOT_CODE, encoding="utf-8")
+            op_file = Path(tmpdir) / "ops.txt"
+            op_file.write_text(
+                "7,7;6,7;5,7;6,6\n"
+                "7,7;6,6;5,5;6,7;8,8\n",
+                encoding="utf-8",
+            )
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(arena_py),
+                    "--bot-a",
+                    sys.executable,
+                    "--args-a",
+                    f'-u "{bot_script}" --row 0',
+                    "--bot-b",
+                    sys.executable,
+                    "--args-b",
+                    f'-u "{bot_script}" --row 14',
+                    "--games",
+                    "4",
+                    "--openings-file",
+                    str(op_file),
+                    "--time-limit-ms",
+                    "3000",
+                    "--quiet",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+            self.assertIn("Opening=file", proc.stdout)
+
+    def test_generator_four_filter_and_balanced_book(self) -> None:
+        from tools.openings.generate_openings import (
+            MAX_OPENING_MOVES,
+            MIN_OPENING_MOVES,
+            canonical_position_key,
+            has_any_four_or_immediate_win,
+        )
+
+        # Board with a Black broken four (7,4),(7,5),(7,7),(7,8) must be detected
+        b_four = _setup_board(black=[(7, 4), (7, 5), (7, 7), (7, 8)])
+        b_four.moves = [(7, 4, Stone.BLACK), (7, 5, Stone.BLACK), (7, 7, Stone.BLACK), (7, 8, Stone.BLACK)]
+        self.assertTrue(has_any_four_or_immediate_win(b_four))
+
+        # Board with only an open three has no four
+        b_three = _setup_board(black=[(7, 5), (7, 6), (7, 7)], white=[(6, 6), (8, 8)])
+        b_three.moves = [
+            (7, 5, Stone.BLACK),
+            (6, 6, Stone.WHITE),
+            (7, 6, Stone.BLACK),
+            (8, 8, Stone.WHITE),
+            (7, 7, Stone.BLACK),
+        ]
+        self.assertFalse(has_any_four_or_immediate_win(b_three))
+
+        # Verify committed balanced.txt meets all constraints
+        balanced_path = Path(DEFAULT_OPENINGS_FILE)
+        self.assertTrue(balanced_path.is_file(), f"Missing {balanced_path}")
+        openings = load_openings_file(balanced_path)
+        self.assertGreaterEqual(len(openings), 1000)
+
+        seen_keys: set[tuple] = set()
+        for op in openings:
+            self.assertTrue(
+                MIN_OPENING_MOVES <= len(op.moves) <= MAX_OPENING_MOVES,
+                f"{op.name} has length {len(op.moves)}",
+            )
+            key = canonical_position_key(op.moves)
+            self.assertNotIn(key, seen_keys, f"Duplicate canonical position at {op.name}")
+            seen_keys.add(key)
+
+            board = RenjuBoard()
+            for r, c in op.moves:
+                res = board.play(r, c)
+                self.assertEqual(
+                    res.outcome,
+                    MoveOutcome.ONGOING,
+                    f"{op.name} failed on ({r},{c}): {res}",
+                )
+            self.assertFalse(
+                has_any_four_or_immediate_win(board),
+                f"{op.name} contains a four or immediate win",
+            )
 
 
 class TestBridgeModule(unittest.TestCase):

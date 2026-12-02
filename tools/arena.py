@@ -26,7 +26,7 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Sequence
 import urllib.request
 
 try:
@@ -37,6 +37,7 @@ try:
         Opening,
         RenjuBoard,
         Stone,
+        parse_opening_arg,
     )
 except ImportError:
     from renju_referee import (  # type: ignore[no-redef]
@@ -46,6 +47,7 @@ except ImportError:
         Opening,
         RenjuBoard,
         Stone,
+        parse_opening_arg,
     )
 
 
@@ -73,6 +75,43 @@ _MOVE_LINE_RE = re.compile(
 )
 
 DEFAULT_BLUNDER_THRESHOLD = 300.0
+DEFAULT_OPENINGS_FILE: str = str(
+    Path(__file__).resolve().parent / "openings" / "balanced.txt"
+)
+
+
+def load_openings_file(path: str | Path) -> list[Opening]:
+    """Load openings from a text file (one opening per line, `#` comments ignored).
+
+    Each non-empty, non-comment line may be either:
+      - `r1,c1;r2,c2;...` (auto-named `OP-0001`, `OP-0002`, ...)
+      - `<name> <r1,c1;r2,c2;...>` (explicit opening name + move list)
+    """
+    file_path = Path(path)
+    if not file_path.is_file():
+        raise FileNotFoundError(f"Openings file not found: {file_path}")
+
+    openings: list[Opening] = []
+    for line_no, raw in enumerate(
+        file_path.read_text(encoding="utf-8").splitlines(), start=1
+    ):
+        text = raw.strip()
+        if not text or text.startswith("#"):
+            continue
+        parts = text.split(None, 1)
+        if len(parts) == 2:
+            name, moves_str = parts[0], parts[1].strip()
+        else:
+            name = f"OP-{len(openings) + 1:04d}"
+            moves_str = parts[0]
+        moves = parse_opening_arg(moves_str)
+        if not moves:
+            raise ValueError(f"Empty opening at {file_path}:{line_no}")
+        openings.append(Opening(name=name, moves=tuple(moves)))  # type: ignore[arg-type]
+
+    if not openings:
+        raise ValueError(f"Openings file contains no openings: {file_path}")
+    return openings
 
 
 def parse_bot_move(line: str) -> Optional[tuple[int, int]]:
@@ -1139,11 +1178,17 @@ def build_match_schedule(
     num_games: Optional[int],
     swap: bool,
     opening_mode: str,
+    openings: Optional[Sequence[Opening]] = None,
 ) -> list[tuple[bool, Optional[Opening]]]:
     """Return a list of (a_is_black, opening_or_none) tuples for the match."""
     schedule: list[tuple[bool, Optional[Opening]]] = []
-    if opening_mode in ("suite", "rif26"):
-        suite = OPENING_SUITE_26 if opening_mode == "rif26" else OPENING_SUITE_10
+    if opening_mode in ("suite", "rif26", "file"):
+        if opening_mode == "file":
+            if not openings:
+                raise ValueError("opening_mode='file' requires a non-empty openings sequence")
+            suite: Sequence[Opening] = openings
+        else:
+            suite = OPENING_SUITE_26 if opening_mode == "rif26" else OPENING_SUITE_10
         total = (2 * len(suite)) if num_games is None else num_games
         for idx in range(total):
             if swap:
@@ -1390,6 +1435,7 @@ def run_match(
     workers: int = 1,
     sprt: Optional[SprtConfig] = None,
     max_games: int = 0,
+    openings_file: Optional[str] = None,
 ) -> MatchReport:
     """Execute a full match and return the aggregated MatchReport."""
     worker_count = max(1, int(workers))
@@ -1400,7 +1446,14 @@ def run_match(
     else:
         effective_games = num_games
 
-    schedule = build_match_schedule(effective_games, swap, opening_mode)
+    loaded_openings: Optional[list[Opening]] = None
+    if opening_mode == "file" or (openings_file is not None and opening_mode == "none"):
+        opening_mode = "file"
+        loaded_openings = load_openings_file(openings_file or DEFAULT_OPENINGS_FILE)
+
+    schedule = build_match_schedule(
+        effective_games, swap, opening_mode, openings=loaded_openings
+    )
     total_scheduled = len(schedule)
     games: list[GameRecord] = []
 
@@ -1552,7 +1605,8 @@ PRESETS: dict[str, dict[str, Any]] = {
         "warn_ms": 20000,
         "workers": 4,
         "sprt": True,
-        "opening_mode": "rif26",
+        "opening_mode": "file",
+        "openings_file": DEFAULT_OPENINGS_FILE,
         "elo0": 0.0,
         "elo1": 10.0,
         "max_games": 1000,
@@ -1561,7 +1615,8 @@ PRESETS: dict[str, dict[str, Any]] = {
         "time_limit_ms": 2000,
         "workers": 2,
         "sprt": True,
-        "opening_mode": "rif26",
+        "opening_mode": "file",
+        "openings_file": DEFAULT_OPENINGS_FILE,
         "elo0": 0.0,
         "elo1": 10.0,
         "max_games": 600,
@@ -1635,7 +1690,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--preset",
         choices=tuple(PRESETS),
         default=None,
-        help="stc: fixed nodes both sides, SPRT, rif26; ltc: 1650ms, SPRT, rif26",
+        help="stc: fixed nodes both sides, SPRT, balanced openings; ltc: 1650ms, SPRT, balanced openings",
     )
     parser.add_argument("--name-a", default="", help="Display name for Bot A")
     parser.add_argument("--name-b", default="", help="Display name for Bot B")
@@ -1643,7 +1698,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--games",
         type=int,
         default=None,
-        help="Number of games (default: 2, 20 with suite, 52 with rif26)",
+        help="Number of games (default: 2, 20 with suite, 52 with rif26, 2*N with file)",
     )
     parser.add_argument(
         "--swap",
@@ -1658,9 +1713,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--opening-mode",
-        choices=("none", "suite", "rif26"),
+        choices=("none", "suite", "rif26", "file"),
         default=None,
-        help="Opening mode: 'none' (empty), 'suite' (OPENING_SUITE_10), or 'rif26' (all 26 RIF openings)",
+        help="Opening mode: 'none' (empty), 'suite' (OPENING_SUITE_10), 'rif26' (26 RIF openings), or 'file' (--openings-file)",
+    )
+    parser.add_argument(
+        "--openings-file",
+        default=None,
+        help="Path to text file with one opening per line (default for stc/ltc: tools/openings/balanced.txt)",
     )
     parser.add_argument(
         "--time-limit-ms",
@@ -1759,10 +1819,16 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     if ns.opening_mode is not None:
         opening_mode = ns.opening_mode
+    elif ns.openings_file is not None:
+        opening_mode = "file"
     elif ns.opening_suite:
         opening_mode = "suite"
     else:
         opening_mode = "none"
+
+    openings_file: Optional[str] = None
+    if opening_mode == "file":
+        openings_file = ns.openings_file or DEFAULT_OPENINGS_FILE
 
     if ns.games is not None and ns.games <= 0:
         parser.error("--games must be a positive integer")
@@ -1829,6 +1895,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         workers=workers,
         sprt=sprt_config,
         max_games=ns.max_games,
+        openings_file=openings_file,
     )
 
     print(format_text_summary(report))
