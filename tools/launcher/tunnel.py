@@ -132,6 +132,34 @@ def verify_pe_executable(
     return True, ""
 
 
+def verify_cloudflared(path: Path) -> tuple[bool, str]:
+    """Require an intact PE with a valid Authenticode signature from Cloudflare."""
+    ok, reason = verify_pe_executable(path)
+    if not ok:
+        return False, reason
+    if os.name != "nt":
+        return False, "Authenticode 검증은 Windows에서만 가능합니다."
+    powershell = Path(os.environ["SystemRoot"]) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    script = (
+        "$ErrorActionPreference = 'Stop'; "
+        "$sig = Get-AuthenticodeSignature -LiteralPath $env:OMOK_CLOUDFLARED_FILE; "
+        "if ($sig.Status -ne 'Valid') { exit 1 }; "
+        "$sig.SignerCertificate.GetNameInfo('SimpleName', $false)"
+    )
+    try:
+        result = subprocess.run(
+            [str(powershell), "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
+            env={**os.environ, "OMOK_CLOUDFLARED_FILE": str(path.resolve())},
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            creationflags=subprocess.CREATE_NO_WINDOW, timeout=15, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, f"Authenticode 서명을 확인할 수 없습니다: {exc}"
+    if result.returncode != 0 or result.stdout.strip() not in (b"Cloudflare, Inc.", b"Cloudflare Inc."):
+        return False, "유효한 Cloudflare Authenticode 서명이 없습니다."
+    return True, ""
+
+
 def classify_tunnel_error(
     stderr_lines: Sequence[str],
     returncode: Optional[int],
@@ -284,14 +312,12 @@ class CloudflareTunnelManager:
         startup_timeout_s: float = DEFAULT_STARTUP_TIMEOUT_S,
         download_timeout_s: float = DEFAULT_DOWNLOAD_TIMEOUT_S,
         command_factory: Optional[Callable[[Path, int], list[str]]] = None,
-        verify_binary: bool = True,
     ) -> None:
         self.binary_path = Path(binary_path) if binary_path is not None else default_cloudflared_path()
         self.download_url = download_url
         self.startup_timeout_s = startup_timeout_s
         self.download_timeout_s = download_timeout_s
         self._command_factory = command_factory
-        self._verify_binary = verify_binary
 
         self._lock = threading.RLock()
         self._status: str = "idle"
@@ -433,18 +459,12 @@ class CloudflareTunnelManager:
             self._message = message
 
     def _ensure_binary(self, stop_event: threading.Event) -> bool:
-        """Ensure cloudflared.exe exists and passes size + PE verification; download if missing."""
+        """Verify cached cloudflared or try downloading a fresh signed copy."""
         if self.binary_path.is_file():
-            if not self._verify_binary:
-                return True
-            ok, _reason = verify_pe_executable(self.binary_path)
+            ok, _reason = verify_cloudflared(self.binary_path)
             if ok:
                 return True
-            # Existing binary is corrupt/incomplete; remove and re-download.
-            try:
-                self.binary_path.unlink()
-            except OSError:
-                pass
+            self._safe_unlink(self.binary_path)
 
         with self._lock:
             self._status = "downloading"
@@ -453,7 +473,8 @@ class CloudflareTunnelManager:
             self._download_percent = 0
             self._message = "cloudflared 다운로드 준비 중..."
 
-        tmp_path = self.binary_path.with_suffix(".exe.download")
+        # Keep an .exe suffix so Authenticode uses the PE signature provider.
+        tmp_path = self.binary_path.with_suffix(".download.exe")
         try:
             self.binary_path.parent.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
@@ -542,16 +563,14 @@ class CloudflareTunnelManager:
             self._safe_unlink(tmp_path)
             return False
 
-        if self._verify_binary:
-            ok, reason = verify_pe_executable(tmp_path)
-            if not ok:
-                self._safe_unlink(tmp_path)
-                self._set_error(
-                    "verify_failed",
-                    f"다운로드한 cloudflared 파일 검증에 실패했습니다: {reason} "
-                    "네트워크 프록시나 보안 프로그램이 파일을 변조했을 수 있습니다.",
-                )
-                return False
+        ok, reason = verify_cloudflared(tmp_path)
+        if not ok:
+            self._safe_unlink(tmp_path)
+            self._set_error(
+                "verify_failed",
+                f"다운로드한 cloudflared 파일 검증에 실패했습니다: {reason}",
+            )
+            return False
 
         try:
             os.replace(tmp_path, self.binary_path)

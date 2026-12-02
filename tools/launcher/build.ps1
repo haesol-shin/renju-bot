@@ -214,6 +214,7 @@ $nuitkaArgs = @(
     "--include-data-files=$Repo\tools\bridge.py=tools/bridge.py",
     "--include-data-files=$Repo\tools\review_calibration.json=tools/review_calibration.json",
     "--include-data-files=$Repo\tools\ladder_ratings.json=tools/ladder_ratings.json",
+    "--include-data-files=$Repo\LICENSE=LICENSE",
     "--company-name=Omok", "--product-name=Omok",
     "--file-description=Omok 15x15 Renju Bot & Web Analysis Launcher",
     "--file-version=$WinVersion", "--product-version=$WinVersion"
@@ -233,7 +234,7 @@ if ($Icon -and (Test-Path $Icon)) {
     $nuitkaArgs += "--windows-icon-from-ico=$((Resolve-Path $Icon).Path)"
 }
 
-if (-not $Console) { $nuitkaArgs += "--windows-console-mode=disable" }
+if (-not $Console) { $nuitkaArgs += "--windows-console-mode=attach" }
 if (-not $NoBundle) {
     if (-not $Engine) {
         foreach ($c in "build\release\omok_bot.exe", "build\Release\omok_bot.exe", "omok_bot.exe") {

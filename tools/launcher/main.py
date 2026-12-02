@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import hashlib
 import json
 import os
 import shutil
@@ -73,16 +74,24 @@ def save_settings(path: Path, data: dict) -> None:
 
 
 def locate_engine(explicit: str | None, settings: dict, appdata: Path, repo_root_hint: Path | None) -> Path | None:
-    """Return the engine path, or None. Order: --engine, settings, beside exe, bundled resource."""
-    for cand in (explicit, settings.get("engine")):
-        if cand and Path(cand).is_file():
-            return Path(cand)
-    beside = exe_dir() / ENGINE_NAME
-    if beside.is_file():
-        return beside
-    bundled = bundle_dir() / ENGINE_NAME
-    if bundled.is_file():
-        return bundled
+    """Select an explicit override, the bundle, or a development engine."""
+    staged = (appdata / ENGINE_NAME).resolve()
+    saved = settings.get("engine")
+    if isinstance(saved, str) and Path(saved).resolve() == staged:
+        settings.pop("engine")
+        saved = None
+    if explicit is not None:
+        path = Path(explicit).resolve()
+        if not path.is_file() or path == staged:
+            raise ValueError("--engine must name an existing executable outside the staging path")
+        settings["engine"] = str(path)
+        return path
+    if isinstance(saved, str) and Path(saved).is_file():
+        return Path(saved)
+    for directory in (bundle_dir(), exe_dir()):
+        path = directory / ENGINE_NAME
+        if path.is_file():
+            return path
     if repo_root_hint is not None:
         for rel in ("build/release", "build/Release", "build"):
             c = repo_root_hint / rel / ENGINE_NAME
@@ -91,17 +100,26 @@ def locate_engine(explicit: str | None, settings: dict, appdata: Path, repo_root
     return None
 
 
+def engine_digest(path: Path) -> bytes:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(256 * 1024), b""):
+            h.update(chunk)
+    return h.digest()
+
+
 def stage_engine(engine: Path, appdata: Path) -> Path:
-    """Copy the engine into %APPDATA%/Omok so the server (repo_root) discovers it; refresh when stale."""
+    """Refresh the staged engine by content, independent of file timestamps."""
     dst = appdata / ENGINE_NAME
-    try:
-        if engine.resolve() == dst.resolve():
+    if dst.is_file() and dst.stat().st_size == engine.stat().st_size:
+        if engine_digest(dst) == engine_digest(engine):
             return dst
-        if not dst.is_file() or dst.stat().st_size != engine.stat().st_size or dst.stat().st_mtime < engine.stat().st_mtime:
-            shutil.copy2(engine, dst)
-    except OSError as exc:
-        print(f"engine staging failed ({exc}); using {engine}")
-        return engine
+    temp = dst.with_suffix(".exe.tmp")
+    try:
+        shutil.copyfile(engine, temp)
+        temp.replace(dst)
+    finally:
+        temp.unlink(missing_ok=True)
     return dst
 
 
@@ -166,12 +184,18 @@ def main(argv: list[str] | None = None) -> int:
         # The server's tkinter file picker re-invokes sys.executable; unsupported in the packaged exe.
         return 2
     ap = argparse.ArgumentParser(description="Omok desktop launcher")
-    ap.add_argument("--engine", help="path to omok_bot.exe (default: beside exe, then bundled)")
+    ap.add_argument("--engine", help="save a path to a custom engine (default: bundled, then beside exe)")
+    ap.add_argument("--license", action="store_true", help="print the MIT license and exit")
     ap.add_argument("--port", type=int, default=0, help="port (default: free port)")
     ap.add_argument("--no-browser", action="store_true", help="do not open the browser")
     ap.add_argument("--keep-alive", action="store_true", help="do not exit when browser tabs close")
     ap.add_argument("--console-log", action="store_true", help="log to console instead of %%APPDATA%%/Omok/launcher.log")
     ns = ap.parse_args(args)
+    if ns.license:
+        if sys.stdout is not None:
+            root = bundle_dir() if frozen() else bundle_dir().parents[1]
+            print((root / "LICENSE").read_text(encoding="utf-8"), end="")
+        return 0
 
     appdata = data_dir()
     if not ns.console_log:
@@ -195,21 +219,23 @@ def main(argv: list[str] | None = None) -> int:
     from tools.launcher.tunnel import CloudflareTunnelManager
     from tools.server.app import create_server
 
-    engine = locate_engine(ns.engine, settings, appdata, None if frozen() else repo)
-    if engine is None:
-        print(f"{ENGINE_NAME} not found beside the exe or bundled; local bot unavailable.")
-        repo_root = appdata
-    else:
-        repo_root = appdata
-        engine = stage_engine(engine, appdata)
-        print(f"engine: {engine}")
-    settings["engine"] = str(engine) if engine else settings.get("engine")
+    try:
+        engine = locate_engine(ns.engine, settings, appdata, None if frozen() else repo)
+        if engine is None:
+            print(f"{ENGINE_NAME} not found bundled or beside the exe; local bot unavailable.")
+            (appdata / ENGINE_NAME).unlink(missing_ok=True)
+        else:
+            engine = stage_engine(engine, appdata)
+            print(f"engine: {engine}")
+    except (OSError, ValueError) as exc:
+        print(f"engine setup failed: {exc}", file=sys.stderr)
+        return 2
 
     tunnel_mgr = CloudflareTunnelManager(binary_path=appdata / "bin" / "cloudflared.exe")
     server = create_server(
         host="127.0.0.1",
         port=ns.port,
-        repo_root=repo_root,
+        repo_root=appdata,
         quiet=True,
         tunnel_manager=tunnel_mgr,
     )
