@@ -149,6 +149,8 @@ void testCriticalGame2() {
     expect(!blunder.pv.empty() && blunder.pv.front() == blunder.best,
            "review continuation starts at the recommended move");
     expect(blunder.replyKind == "vcf" || blunder.replyKind == "vct", "reply kind names the proof type");
+    // replyKind is the stage that found the proof: "vcf" only when the quick VCF stage (analyzeMs / 5)
+    // succeeds. A slow pure VCF that only the later VCT stage finds is labelled "vct" (a budget artefact).
     expect(blunder.replyLen >= 1, "reply length is reported");
     std::ostringstream blunderJson;
     omok::writeMoveAnalysis(blunderJson, blunder);
@@ -284,6 +286,22 @@ void testReviewRegressions() {
         expect(!kept.playedMissedForcedWin, "alternative winning end preserves forced win");
     }
 }
+
+void testReplyKindForPureVcf() {
+    omok::BotConfig config;
+    config.analyzeMs = 200;
+    config.threads = 1;
+    auto analyzer = std::make_unique<omok::GameAnalyzer>(config);
+    omok::Board board;
+    for (int c = 6; c <= 8; ++c) board.makeMove({7,c}, omok::Stone::White);
+    board.makeMove({0,0}, omok::Stone::Black);
+    board.makeMove({0,14}, omok::Stone::Black);
+    board.makeMove({14,0}, omok::Stone::Black);
+    // Ignoring an open three: White's open four is a pure VCF, found by the quick VCF stage.
+    const auto res = analyzer->analyze(board, omok::Stone::Black, {14,14});
+    expect(res.playedAllowsForcedLoss && res.replyKind == "vcf" && res.replyLen >= 1,
+           "pure VCF refutation is labelled vcf");
+}
 }  // namespace
 
 int main() {
@@ -295,6 +313,7 @@ int main() {
     testForbiddenAndTerminal();
     testRefutedShortlistAndImmediateLoss();
     testReviewRegressions();
+    testReplyKindForPureVcf();
     std::cout << "Analyzer failures: " << failures << '\n';
     return failures == 0 ? 0 : 1;
 }

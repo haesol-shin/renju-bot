@@ -11,6 +11,10 @@ import sys
 import tempfile
 import unittest
 
+import contextlib
+import io
+from unittest import mock
+
 try:
     from tools.arena import (
         DEFAULT_OPENINGS_FILE,
@@ -1369,13 +1373,17 @@ class TestLadderCalibration(unittest.TestCase):
 class FakeAnalyzer:
     """Canned engine: verdicts depend on the canonical position, so rotated games agree."""
 
-    def __init__(self, losing=None, dead=(), all_losing=()):
+    def __init__(self, losing=None, dead=(), all_losing=(), dead_shallow=(), override=None, fail=None):
         from tools import mine_losses as ml
         self.ml = ml
         self.losing = losing or {}  # (position key, canonical move) -> (reply_kind, reply_len)
         self.dead = set(dead)  # position keys where the side to move is already lost
+        # Position keys that look lost only to a shallow search (ms <= 100); deep verification disagrees.
+        self.dead_shallow = set(dead_shallow)
         # Position keys where every move allows a forced loss, but only the deep search sees it.
         self.all_losing = set(all_losing)
+        self.override = override  # (prefix, played, ms) -> dict merged over the canned row
+        self.fail = fail  # exception raised by every call
         self.calls = []
 
     def _row(self, prefix, played, ms):
@@ -1384,9 +1392,9 @@ class FakeAnalyzer:
         kind = self.losing.get((key, self.ml.canonical_move(prefix, played)))
         best = next(((r, c) for r in range(15) for c in range(15) if (r, c) not in occupied
                      and (key, self.ml.canonical_move(prefix, (r, c))) not in self.losing), played)
-        dead = key in self.dead
+        dead = key in self.dead or (key in self.dead_shallow and ms <= 100)
         allows = dead or kind is not None or (key in self.all_losing and ms > 100)
-        return {
+        row = {
             "ply": len(prefix), "side": "B" if len(prefix) % 2 == 0 else "W", "played": list(played),
             "best": list(best), "top": [{"move": list(best), "score": 50}], "pv": [list(best)],
             "score_before": -999990 if dead else 50, "score_played": -999990 if allows else 40,
@@ -1395,8 +1403,13 @@ class FakeAnalyzer:
             "reply_kind": (kind[0] if kind else "none"), "reply_len": (kind[1] if kind else 0),
             "forbidden": False, "book": False,
         }
+        if self.override:
+            row.update(self.override(prefix, played, ms))
+        return row
 
     def __call__(self, moves, *, ms, from_ply=0, side=None):
+        if self.fail:
+            raise self.fail
         self.calls.append({"moves": list(moves), "ms": ms, "from_ply": from_ply, "side": side})
         rows = []
         for ply in range(from_ply, len(moves)):
@@ -1546,6 +1559,185 @@ class TestMineLosses(unittest.TestCase):
         rows = [{"ply": 4, "ep_loss": None, "classification": "unverified"}]
         cand = ml.find_candidate(rows, MINING_MOVES, 3, "B")
         self.assertEqual((cand["class"], cand["ep_loss"]), ("eval_drift", None))
+
+    def _fake_for(self, games):
+        """Fake whose positions after ply 6 are lost for every game, with a bad move at ply 6."""
+        ml = self.ml
+        losing, dead = {}, []
+        for moves in games:
+            losing[(ml.position_key(moves[:6]), ml.canonical_move(moves[:6], moves[6]))] = ("vct", 5)
+            dead += [ml.position_key(moves[:n]) for n in (8, 10)]
+        return FakeAnalyzer(losing, dead=dead)
+
+    def test_opponent_faults_are_informational(self):
+        ml = self.ml
+        # Ours (black) wins because Rapfi (white) timed out: not our bug.
+        theirs = _mining_game(MINING_MOVES[:8], index=7, reason="TIMEOUT", winner="BLACK",
+                              extra={"detail": "Rapfi slow"})
+        result = ml.mine([("a", theirs)], FakeAnalyzer(), side="Ours", analyze_ms=100, verify_ms=900, jobs=1)
+        self.assertEqual(result["bugs"], [])
+        self.assertEqual([f["reason"] for f in result["opponent_faults"]], ["TIMEOUT"])
+        # Without --side the loser is unknown to us, so the fault stays a bug signal.
+        result = ml.mine([("a", theirs)], FakeAnalyzer(), analyze_ms=100, verify_ms=900, jobs=1)
+        self.assertEqual(len(result["bugs"]), 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            games = Path(tmp) / "games.jsonl"
+            games.write_text(json.dumps(theirs) + "\n", encoding="utf-8")
+            argv = [str(games), "--side", "Ours", "--out", str(Path(tmp) / "out"),
+                    "--bot", str(Path(tmp) / "missing.exe"), "--existing-puzzles", str(Path(tmp) / "none")]
+            with mock.patch.object(ml, "make_engine_analyzer", return_value=FakeAnalyzer()), \
+                    contextlib.redirect_stdout(io.StringIO()) as stdout:
+                self.assertEqual(ml.main(argv), 0)
+            self.assertIn("Opponent faults", stdout.getvalue())
+
+    def test_main_exit_codes(self):
+        ml = self.ml
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            lost = base / "lost.jsonl"
+            lost.write_text(json.dumps(_mining_game(MINING_MOVES)) + "\n", encoding="utf-8")
+            crash = base / "crash.jsonl"  # Ours (black) loses by TIMEOUT
+            crash.write_text(json.dumps(_mining_game(MINING_MOVES[:8], reason="TIMEOUT")) + "\n", encoding="utf-8")
+
+            def run(path, analyzer):
+                argv = [str(path), "--side", "Ours", "--out", str(base / "out"), "--analyze-ms", "100",
+                        "--verify-ms", "900", "--jobs", "1", "--bot", str(base / "missing.exe"),
+                        "--existing-puzzles", str(base / "none")]
+                with mock.patch.object(ml, "make_engine_analyzer", return_value=analyzer), \
+                        contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    return ml.main(argv)
+
+            self.assertEqual(run(lost, self._losing_fake()), 0)
+            self.assertTrue((base / "out" / "summary.md").exists())
+            self.assertEqual(run(crash, self._losing_fake()), 1)
+            self.assertEqual(run(lost, FakeAnalyzer(fail=ml.AnalyzerError("engine died"))), 1)
+            self.assertIn("ANALYZER ERROR", (base / "out" / "summary.md").read_text(encoding="utf-8"))
+
+    def test_analyzer_errors_are_collected_not_raised(self):
+        ml = self.ml
+        result = ml.mine([("a", _mining_game(MINING_MOVES))], FakeAnalyzer(fail=ml.AnalyzerError("boom")),
+                         analyze_ms=100, verify_ms=900, jobs=1)
+        self.assertEqual([e["error"] for e in result["errors"]], ["boom"])
+        self.assertEqual((result["candidates"], result["puzzles"]), ([], []))
+        # A verification failure is also collected, and the candidate stays unverified.
+        real = self._losing_fake()
+
+        def flaky(moves, *, ms, from_ply=0, side=None):
+            if ms == 900:
+                raise ml.AnalyzerError("deep failed")
+            return real(moves, ms=ms, from_ply=from_ply, side=side)
+
+        result = ml.mine([("a", _mining_game(MINING_MOVES))], flaky, analyze_ms=100, verify_ms=900, jobs=1)
+        self.assertEqual([e["error"] for e in result["errors"]], ["deep failed"])
+        self.assertEqual((result["candidates"][0]["verified"], result["puzzles"]), (False, []))
+
+    def test_two_bad_moves_at_one_prefix_get_two_files(self):
+        ml = self.ml
+        other = MINING_MOVES[:6] + [(5, 6)] + MINING_MOVES[7:]
+        games = [("a", _mining_game(MINING_MOVES, 1)), ("b", _mining_game(other, 2))]
+        result = ml.mine(games, self._fake_for([MINING_MOVES, other]), analyze_ms=100, verify_ms=900, jobs=1)
+        self.assertEqual(len(result["puzzles"]), 2)
+        self.assertEqual(result["duplicates"], 0)
+        names = {p["name"] for p in result["puzzles"]}
+        self.assertEqual(len(names), 2)
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            ml.write_outputs(result, out, None)
+            self.assertEqual({p.stem for p in (out / "puzzles").glob("*.txt")}, names)
+
+    def test_step_back_requires_later_ply_still_lost(self):
+        ml = self.ml
+        dead = [ml.position_key(MINING_MOVES[:n]) for n in (8, 10)]
+        shallow = FakeAnalyzer(dead=dead, dead_shallow=[ml.position_key(MINING_MOVES[:6])])
+        result = ml.mine([("a", _mining_game(MINING_MOVES))], shallow, analyze_ms=100, verify_ms=900, jobs=1)
+        (cand,) = result["candidates"]
+        # Lost at the analysis depth only: the deep search finds the later ply holds, so no puzzle.
+        self.assertEqual((cand["class"], cand["ply"], cand["verified"], cand["emitted"]),
+                         ("lost_before_horizon", 4, False, False))
+        self.assertEqual(result["puzzles"], [])
+
+    def test_failed_verification_does_not_hide_a_later_game(self):
+        ml = self.ml
+        real = self._losing_fake()
+        state = {"deep": 0}
+
+        def flaky(moves, *, ms, from_ply=0, side=None):
+            rows = real(moves, ms=ms, from_ply=from_ply, side=side)
+            if ms == 900:
+                state["deep"] += 1
+                if state["deep"] <= 2:  # the first game's two deep runs are inconclusive
+                    return [{**row, "played_allows_forced_loss": False} for row in rows]
+            return rows
+
+        games = [("a", _mining_game(MINING_MOVES, 1)), ("a", _mining_game(MINING_MOVES, 2))]
+        result = ml.mine(games, flaky, analyze_ms=100, verify_ms=900, jobs=1)
+        self.assertEqual(len(result["puzzles"]), 1)
+        self.assertEqual(result["puzzles"][0]["record"]["game"], 2)
+        self.assertEqual(result["duplicates"], 0)
+
+    def test_missed_win_puzzle_and_verification(self):
+        ml = self.ml
+        key6 = ml.position_key(MINING_MOVES[:6])
+
+        def override(prefix, played, ms):
+            if ml.position_key(prefix) != key6:
+                return {}
+            good = [(4, 4), (4, 5)]
+            return {"forced": "win", "forced_len": 3, "best": [4, 4], "score_before": 999990,
+                    "top": [{"move": list(m), "score": 999990} for m in good] + [{"move": [3, 3], "score": 10}],
+                    "played_missed_forced_win": played not in good}
+
+        result = ml.mine([("a", _mining_game(MINING_MOVES))], FakeAnalyzer(override=override),
+                         analyze_ms=100, verify_ms=900, jobs=1)
+        (cand,) = result["candidates"]
+        self.assertEqual((cand["class"], cand["ply"], cand["emitted"]), ("missed_win", 6, True))
+        (puzzle,) = result["puzzles"]
+        self.assertEqual((puzzle["kind"], puzzle["extra"]), ("win", {"good": [(4, 4), (4, 5)]}))
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            summary = ml.write_outputs(result, out, None)
+            text = (out / "puzzles" / f"{puzzle['name']}.txt").read_text(encoding="utf-8")
+            self.assertIn("good: 4,4 4,5\n", text)
+            self.assertIn("may be incomplete", text)
+            self.assertIn("Win puzzles: 1", summary)
+        # Deep runs that do not confirm the missed win verify nothing.
+        quiet = FakeAnalyzer(override=lambda p, m, ms: override(p, m, ms) if ms <= 100 else {})
+        result = ml.mine([("a", _mining_game(MINING_MOVES))], quiet, analyze_ms=100, verify_ms=900, jobs=1)
+        self.assertEqual((result["candidates"][0]["verified"], result["puzzles"]), (False, []))
+
+    def test_forbidden_path(self):
+        ml = self.ml
+        key6 = ml.position_key(MINING_MOVES[:6])
+        fake = FakeAnalyzer(override=lambda prefix, played, ms: (
+            {"forbidden": True, "played_allows_forced_loss": True} if ml.position_key(prefix) == key6 else {}))
+        result = ml.mine([("a", _mining_game(MINING_MOVES))], fake, analyze_ms=100, verify_ms=900, jobs=1)
+        (cand,) = result["candidates"]
+        self.assertEqual((cand["class"], cand["ply"], cand["emitted"]), ("forbidden", 6, True))
+        self.assertEqual((result["puzzles"][0]["kind"], result["puzzles"][0]["extra"]), ("forbidden", {}))
+
+    def test_max_games_round_robin_across_sources(self):
+        ml = self.ml
+        games = [(src, _mining_game(MINING_MOVES, i)) for src in ("s0", "s1", "s2") for i in (1, 2, 3)]
+        result = ml.mine(games, FakeAnalyzer(), analyze_ms=100, verify_ms=900, max_games=4, jobs=1)
+        self.assertEqual(result["lost_games"], 4)
+        self.assertEqual([c["source"] for c in result["candidates"]], ["s0", "s1", "s2", "s0"])
+
+    def test_runner_timeout_still_writes_report(self):
+        ml = self.ml
+        result = ml.mine([("a", _mining_game(MINING_MOVES))], self._losing_fake(),
+                         analyze_ms=100, verify_ms=900, jobs=1)
+
+        def slow(directory):
+            raise subprocess.TimeoutExpired("test_puzzles", 3600)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            summary = ml.write_outputs(result, out, slow)
+            self.assertIn("puzzle runner failed (TimeoutExpired)", summary)
+            self.assertTrue((out / "summary.md").exists())
+            self.assertTrue((out / "candidates.jsonl").read_text(encoding="utf-8").strip())
+            name = result["puzzles"][0]["name"]
+            self.assertIn("expect: known-fail\n", (out / "puzzles" / f"{name}.txt").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
