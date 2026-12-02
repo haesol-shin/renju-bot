@@ -136,6 +136,8 @@ void testCriticalGame2() {
            "game 2 white move 12 allows proven forced loss");
     expect(!blunder.top.empty() && blunder.top.front().move == blunder.best,
            "best move heads multipv after safety check");
+    expect(!blunder.pv.empty() && blunder.pv.front() == blunder.best,
+           "review continuation starts at the recommended move");
     board.makeMove(game2[11], side);
     const auto win = analyzer->analyze(board, omok::Stone::Black, game2[12]);
     expect(win.forced == "win" && win.forcedLen > 0 && win.scoreBefore >= 999000,
@@ -169,15 +171,33 @@ void testForbiddenAndTerminal() {
            "declining immediate win loses initiative to opponent's immediate win");
 }
 
-void testReviewRegressionsR1() {
+void testRefutedShortlistAndImmediateLoss() {
+    omok::BotConfig config;
+    config.analyzeMs = 80;
+    config.threads = 1;
+    auto analyzer = std::make_unique<omok::GameAnalyzer>(config);
+    omok::Board board;
+    for (int c = 0; c < 4; ++c) board.makeMove({0,c}, omok::Stone::White);
+    for (int c = 6; c <= 8; ++c) board.makeMove({7,c}, omok::Stone::White);
+    // Blocking the edge four is the only shortlisted move, and it gives
+    // White time to finish the other threat. No exhaustive proof was attempted.
+    const auto exhausted = analyzer->analyze(board, omok::Stone::Black, {14,14});
+    expect(exhausted.playedAllowsForcedLoss && exhausted.forced == "no_alternative" &&
+           exhausted.forcedLen == 0, "a refuted shortlist is not a proved position loss");
+    board.makeMove({7,9}, omok::Stone::White);
+    const auto proved = analyzer->analyze(board, omok::Stone::Black, {14,14});
+    expect(proved.forced == "loss" && proved.forcedLen == 2,
+           "multiple immediate winning squares prove the position lost");
+}
+
+void testReviewRegressions() {
     omok::BotConfig config;
     config.analyzeMs = 80;
     config.threads = 1;
     config.multiPv = 3;
     auto analyzer = std::make_unique<omok::GameAnalyzer>(config);
 
-    // R1 #1: Black 3-3 forbidden move in a winning/equal position must set forbidden=true
-    // and MUST NOT overwrite pre-move forced="none" with "loss".
+    // A forbidden 3-3 move must not overwrite the pre-move forced state.
     {
         omok::Board b;
         const std::vector<omok::Move> seq = {
@@ -189,18 +209,17 @@ void testReviewRegressionsR1() {
             s = omok::opposite(s);
         }
         const auto res = analyzer->analyze(b, omok::Stone::Black, {7,6});
-        expect(res.forbidden, "R1 #1: 3-3 move marked forbidden");
-        expect(res.forced != "loss", "R1 #1: pre-move forced state preserved (not overwritten to loss)");
+        expect(res.forbidden, "3-3 move marked forbidden");
+        expect(res.forced != "loss", "pre-move forced state preserved");
         expect(res.playedAllowsForcedLoss && res.scorePlayed <= -999000,
-               "R1 #1: forbidden move scored as loss");
+               "forbidden move scored as loss");
         std::ostringstream js;
         omok::writeMoveAnalysis(js, res);
         expect(js.str().find("\"forbidden\":true") != std::string::npos,
-               "R1 #1: JSON output contains forbidden:true");
+               "JSON output contains forbidden:true");
     }
 
-    // R1 #2: Playing an irrelevant corner move when holding a forced open-3 win must set
-    // playedMissedForcedWin=true, while playing the alternative winning end must keep it false.
+    // Ignoring an open-three win is a miss; playing the other winning end is not.
     {
         omok::Board b;
         const std::vector<omok::Move> seq = {
@@ -212,13 +231,13 @@ void testReviewRegressionsR1() {
             s = omok::opposite(s);
         }
         const auto missed = analyzer->analyze(b, omok::Stone::Black, {14,14});
-        expect(missed.forced == "win", "R1 #2: open-3 position has forced win");
-        expect(missed.playedMissedForcedWin, "R1 #2: irrelevant move [14,14] misses forced win");
+        expect(missed.forced == "win", "open-three position has forced win");
+        expect(missed.playedMissedForcedWin, "irrelevant corner move misses forced win");
 
         const omok::Move otherEnd = (missed.best == omok::Move{7,6}) ? omok::Move{7,10} : omok::Move{7,6};
         const auto kept = analyzer->analyze(b, omok::Stone::Black, otherEnd);
-        expect(kept.forced == "win", "R1 #2: open-3 position has forced win (alt end)");
-        expect(!kept.playedMissedForcedWin, "R1 #2: alternative winning end preserves forced win");
+        expect(kept.forced == "win", "other end is also a forced win");
+        expect(!kept.playedMissedForcedWin, "alternative winning end preserves forced win");
     }
 }
 }  // namespace
@@ -229,7 +248,8 @@ int main() {
     testStreamAndTiming();
     testCriticalGame2();
     testForbiddenAndTerminal();
-    testReviewRegressionsR1();
+    testRefutedShortlistAndImmediateLoss();
+    testReviewRegressions();
     std::cout << "Analyzer failures: " << failures << '\n';
     return failures == 0 ? 0 : 1;
 }

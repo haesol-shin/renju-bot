@@ -15,7 +15,7 @@ from collections import Counter
 
 DEFAULT_SCALE = 2000.0
 CALIBRATION_PATH = Path(__file__).with_name("review_calibration.json")
-LABELS = {"best": "최선", "excellent": "우수", "good": "좋음", "inaccuracy": "부정확", "mistake": "실수", "blunder": "블런더", "forced_blunder": "블런더 확정", "miss": "놓침", "great": "묘수", "book": "정석"}
+LABELS = {"best": "최선", "excellent": "우수", "good": "좋음", "inaccuracy": "부정확", "mistake": "실수", "blunder": "블런더", "forced_blunder": "블런더 확정", "miss": "놓침", "great": "묘수", "book": "정석", "unverified": "판정 보류"}
 
 
 def score_to_ep(score: float, scale: float = DEFAULT_SCALE) -> float:
@@ -47,7 +47,8 @@ def review_move(row: dict, scale: float = DEFAULT_SCALE) -> dict:
         played = 0.0
     loss = max(0.0, before - played)
     already_lost = row.get("forced") == "loss" and not row.get("played_missed_forced_win")
-    if not is_forbidden and (already_lost or row["played"] == row["best"]):
+    no_alternative = row.get("forced") == "no_alternative"
+    if not is_forbidden and not no_alternative and (already_lost or row["played"] == row["best"]):
         loss = 0.0  # a lost position or the engine's own choice cannot lose expected points
         played = before
     kind = classify_loss(loss)
@@ -56,6 +57,9 @@ def review_move(row: dict, scale: float = DEFAULT_SCALE) -> dict:
         explanation = "이미 상대의 강제승이 성립한 국면"
     if is_forbidden:
         kind, explanation = "forced_blunder", "렌주 금수 반칙패"
+    elif no_alternative:
+        kind, explanation = "unverified", "확인한 후보에서 상대의 강제승을 피할 수를 찾지 못함"
+        loss = None
     elif row.get("played_allows_forced_loss") and not already_lost and row["played"] != row["best"]:
         kind, explanation = "forced_blunder", "상대의 VCF/VCT 필승을 허용"
     elif row.get("played_missed_forced_win"):
@@ -71,7 +75,7 @@ def review_move(row: dict, scale: float = DEFAULT_SCALE) -> dict:
 
 
 def summarize(rows: list[dict]) -> dict:
-    return {side: {"accuracy": accuracy([r["ep_loss"] for r in rows if r["side"] == side]),
+    return {side: {"accuracy": accuracy([r["ep_loss"] for r in rows if r["side"] == side and r["ep_loss"] is not None]),
                    "counts": dict(Counter(r["classification"] for r in rows if r["side"] == side))}
             for side in ("B", "W")}
 

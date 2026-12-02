@@ -127,9 +127,26 @@ MoveAnalysis GameAnalyzer::analyze(const Board& position, Stone side, Move playe
             [&](const ScoredMove& entry) { return entry.move == result.best; });
         if (found != result.top.end()) result.top.erase(found);
         result.top.insert(result.top.begin(), {result.best, result.scoreBefore});
-    } else if (result.scoreBefore <= -kMateThreshold) {
-        result.forced = "loss";
-        result.forcedLen = kMate + result.scoreBefore;
+    } else {
+        // A mate score from a selective search is not a proof for every legal move.
+        // An immediate threat is different: without our own win, its square is
+        // the only possible defense. If even that defense fails, the loss is proved.
+        const Stone opp = opposite(side);
+        Move block, ownWin, secondWin;
+        if (tactics_.hasImmediateWin(board, opp, block) &&
+            !tactics_.hasImmediateWin(board, side, ownWin)) {
+            bool forcedLoss = renju_.isForbidden(board, block, side);
+            if (!forcedLoss) {
+                board.makeMove(block, side);
+                forcedLoss = tactics_.hasImmediateWin(board, opp, secondWin);
+                board.unmakeMove();
+            }
+            if (forcedLoss) {
+                result.forced = "loss";
+                result.forcedLen = 2;
+                result.scoreBefore = -kMate + result.forcedLen;
+            }
+        }
     }
     if (result.top.size() > static_cast<std::size_t>(config_.multiPv)) {
         result.top.resize(static_cast<std::size_t>(config_.multiPv));
@@ -174,9 +191,7 @@ MoveAnalysis GameAnalyzer::analyze(const Board& position, Stone side, Move playe
                 result.playedMissedForcedWin = false;
             }
         }
-        // The played move hands the opponent a proven win. It is a blunder only if some
-        // alternative survives; if every candidate the engine considered also loses, the
-        // position was already lost and the played move is forced.
+        // Look for an unrefuted alternative. The search shortlist is not exhaustive.
         if (reply.found && !winning.found && result.forced != "loss") {
             Move safeAlternative = kInvalidMove;
             int safeAlternativeScore = result.scoreBefore;
@@ -199,7 +214,10 @@ MoveAnalysis GameAnalyzer::analyze(const Board& position, Stone side, Move playe
                 refutedCandidates.push_back(m);
             }
             if (safeAlternative.isValid()) {
-                result.best = safeAlternative;  // the engine's first choice was refuted
+                if (result.best != safeAlternative) {
+                    result.best = safeAlternative;
+                    result.pv.assign(1, safeAlternative);
+                }
                 result.scoreBefore = safeAlternativeScore;
                 const int refutedScore = -kMate + 2;
                 for (auto& entry : result.top) {
@@ -220,8 +238,7 @@ MoveAnalysis GameAnalyzer::analyze(const Board& position, Stone side, Move playe
                     result.top.resize(static_cast<std::size_t>(config_.multiPv));
                 }
             } else {
-                result.forced = "loss";
-                result.forcedLen = std::max(2, static_cast<int>(reply.pv.size()) + 1);
+                result.forced = "no_alternative";
             }
         }
     }
