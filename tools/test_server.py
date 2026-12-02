@@ -685,6 +685,251 @@ class MatchServerIntegrationTests(unittest.TestCase):
         self.assertEqual(cfg.args, ("--level", "3", "--no-book", "--debug"))
         self.assertIn("Lv.3", cfg.name)
 
+    # ------------------------------------------------------------------
+    # 7. Embedded Bridge API: Two Local Servers + Built-in C++ Engine
+    # ------------------------------------------------------------------
+    def _http_json_url(
+        self,
+        base_url: str,
+        method: str,
+        path: str,
+        payload: dict | None = None,
+        timeout: float = 15.0,
+    ) -> tuple[int, dict]:
+        data = None
+        headers = {}
+        if payload is not None:
+            data = json.dumps(payload).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(base_url + path, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read()
+                return resp.status, json.loads(raw.decode("utf-8")) if raw else {}
+        except urllib.error.HTTPError as exc:
+            raw = exc.read()
+            return exc.code, json.loads(raw.decode("utf-8")) if raw else {}
+
+    def test_embedded_bridge_two_servers_full_game(self) -> None:
+        # Locate built C++ engine (build/release/omok_bot.exe or fallback build artifact)
+        engine_path: Path | None = None
+        for rel in (
+            "build/release/omok_bot.exe",
+            "build/Release/omok_bot.exe",
+            "build/debug/omok_bot.exe",
+            "build/Debug/omok_bot.exe",
+            "build/release/omok_bot",
+        ):
+            cand = _REPO_ROOT / rel
+            if cand.is_file():
+                engine_path = cand
+                break
+        if engine_path is None:
+            self.skipTest("Built omok_bot executable not found under build/")
+
+        # Spawn two additional local servers (simulating two Omok.exe launcher instances)
+        # while self.server acts as the remote match host.
+        client_a = create_server(host="127.0.0.1", port=0, repo_root=_REPO_ROOT, quiet=True)
+        client_b = create_server(host="127.0.0.1", port=0, repo_root=_REPO_ROOT, quiet=True)
+        url_a = f"http://127.0.0.1:{client_a.server_address[1]}"
+        url_b = f"http://127.0.0.1:{client_b.server_address[1]}"
+        t_a = threading.Thread(target=client_a.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        t_b = threading.Thread(target=client_b.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        t_a.start()
+        t_b.start()
+
+        try:
+            # Verify /api/local-bots advertises embedded_bridge=True and discovers the built-in engine
+            st, bots_info = self._http_json_url(url_a, "GET", "/api/local-bots")
+            self.assertEqual(st, 200)
+            self.assertTrue(bots_info.get("embedded_bridge"))
+            self.assertGreaterEqual(len(bots_info.get("executables", [])), 1)
+
+            # Initial bridge status is idle
+            st, init_st = self._http_json_url(url_a, "GET", "/api/bridge/status")
+            self.assertEqual(st, 200)
+            self.assertFalse(init_st["running"])
+            self.assertEqual(init_st["status"], "idle")
+
+            # Host (self.server) creates a remote_bot_vs_bot room for 1 game
+            st, created = self._http_json(
+                "POST",
+                "/api/rooms",
+                {
+                    "mode": "remote_bot_vs_bot",
+                    "games": 1,
+                    "swap_colors": False,
+                    "opening_mode": "none",
+                    "time_limit_ms": 5000,
+                    "delay_ms": 0,
+                },
+            )
+            self.assertEqual(st, 201)
+            code = created["code"]
+
+            # Client A & Client B join via embedded bridge API using default built-in engine + level=1
+            st, start_a = self._http_json_url(
+                url_a,
+                "POST",
+                "/api/bridge/start",
+                {
+                    "server_url": self.base_url,
+                    "room_code": code,
+                    "level": 1,
+                    "name": "BuiltinLv1-A",
+                    "slot": "A",
+                },
+            )
+            self.assertEqual(st, 200, start_a)
+            self.assertIn("--level", start_a["bot_args"])
+            self.assertIn("1", start_a["bot_args"])
+
+            # Starting a second time while running returns 409 Conflict
+            st_dup, _ = self._http_json_url(
+                url_a,
+                "POST",
+                "/api/bridge/start",
+                {"server_url": self.base_url, "room_code": code, "level": 1},
+            )
+            self.assertEqual(st_dup, 409)
+
+            st, start_b = self._http_json_url(
+                url_b,
+                "POST",
+                "/api/bridge/start",
+                {
+                    "server_url": self.base_url,
+                    "room_code": code,
+                    "level": 1,
+                    "name": "BuiltinLv1-B",
+                    "slot": "B",
+                },
+            )
+            self.assertEqual(st, 200, start_b)
+
+            # Wait for both bridges to reach "waiting" state and connect to the host room
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline:
+                _, st_a = self._http_json_url(url_a, "GET", "/api/bridge/status")
+                _, st_b = self._http_json_url(url_b, "GET", "/api/bridge/status")
+                if st_a["status"] == "waiting" and st_b["status"] == "waiting":
+                    break
+                time.sleep(0.05)
+            else:
+                self.fail(f"Bridges failed to reach waiting state: A={st_a}, B={st_b}")
+
+            self.assertEqual(st_a["status_label"], "대기")
+            self.assertEqual(st_a["slot"], "A")
+            self.assertEqual(st_b["slot"], "B")
+
+            # Start the match on Host and wait for 1 full game to finish
+            st, _ = self._http_json("POST", f"/api/rooms/{code}/start")
+            self.assertEqual(st, 200)
+
+            snap = self._wait_room_finished(code, timeout_s=45.0)
+            self.assertEqual(snap["status"], "finished")
+            self.assertEqual(len(snap["games"]), 1)
+            g1 = snap["games"][0]
+            self.assertIn(g1["reason"], ("FIVE_IN_A_ROW", "DRAW", "FORBIDDEN_BLACK"))
+            self.assertGreaterEqual(len(g1["moves"]), 9)
+
+            # Verify bridge status reflects played moves and returns to waiting for next round
+            _, st_a_after = self._http_json_url(url_a, "GET", "/api/bridge/status")
+            self.assertTrue(st_a_after["running"])
+            self.assertGreaterEqual(st_a_after["moves_played"], 1)
+
+            # Stop both bridges via API and verify clean shutdown & slot release
+            st, stopped_a = self._http_json_url(url_a, "POST", "/api/bridge/stop")
+            self.assertEqual(st, 200)
+            self.assertFalse(stopped_a["running"])
+            self.assertEqual(stopped_a["status"], "stopped")
+
+            st, stopped_b = self._http_json_url(url_b, "POST", "/api/bridge/stop")
+            self.assertEqual(st, 200)
+            self.assertFalse(stopped_b["running"])
+
+            _, room_after = self._http_json("GET", f"/api/rooms/{code}")
+            self.assertFalse(room_after["slots"]["A"]["connected"])
+            self.assertFalse(room_after["slots"]["B"]["connected"])
+        finally:
+            for srv, th in ((client_a, t_a), (client_b, t_b)):
+                srv.shutdown_rooms()
+                srv.shutdown()
+                srv.server_close()
+                th.join(timeout=3.0)
+
+    def test_embedded_bridge_validation_and_error_states(self) -> None:
+        # Validation errors on local server
+        st, body = self._http_json("POST", "/api/bridge/start", {"server_url": "ftp://bad", "room_code": "ABCD"})
+        self.assertEqual(st, 400)
+        self.assertIn("http://", body["error"])
+
+        st, body = self._http_json("POST", "/api/bridge/start", {"server_url": self.base_url, "room_code": "!"})
+        self.assertEqual(st, 400)
+        self.assertIn("방 코드", body["error"])
+
+        st, body = self._http_json(
+            "POST",
+            "/api/bridge/start",
+            {"server_url": self.base_url, "room_code": "ABCD", "level": 9},
+        )
+        self.assertEqual(st, 400)
+        self.assertIn("레벨", body["error"])
+
+        # Joining a non-existent room transitions to Korean error state
+        st, started = self._http_json(
+            "POST",
+            "/api/bridge/start",
+            {
+                "server_url": self.base_url,
+                "room_code": "ZZZZ",
+                "bot": {
+                    "executable": sys.executable,
+                    "args": f'"{self.mock_bot_path}"',
+                    "name": "ErrBot",
+                },
+            },
+        )
+        self.assertEqual(st, 200, started)
+        deadline = time.monotonic() + 5.0
+        cur = started
+        while time.monotonic() < deadline:
+            _, cur = self._http_json("GET", "/api/bridge/status")
+            if not cur["running"] and cur["status"] == "error":
+                break
+            time.sleep(0.05)
+        self.assertEqual(cur["status"], "error")
+        self.assertEqual(cur["status_label"], "오류")
+        self.assertIn("찾을 수 없습니다", cur["message"])
+        self.assertIn("찾을 수 없습니다", cur["last_error"])
+
+        # remote_only server rejects embedded bridge endpoints with 403
+        remote_srv = create_server(host="127.0.0.1", port=0, remote_only=True, quiet=True)
+        r_url = f"http://127.0.0.1:{remote_srv.server_address[1]}"
+        r_th = threading.Thread(target=remote_srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        r_th.start()
+        try:
+            st, info = self._http_json_url(r_url, "GET", "/api/local-bots")
+            self.assertEqual(st, 200)
+            self.assertFalse(info["embedded_bridge"])
+
+            st, _ = self._http_json_url(r_url, "GET", "/api/bridge/status")
+            self.assertEqual(st, 403)
+            st, _ = self._http_json_url(
+                r_url,
+                "POST",
+                "/api/bridge/start",
+                {"server_url": self.base_url, "room_code": "ABCD"},
+            )
+            self.assertEqual(st, 403)
+            st, _ = self._http_json_url(r_url, "POST", "/api/bridge/stop")
+            self.assertEqual(st, 403)
+        finally:
+            remote_srv.shutdown_rooms()
+            remote_srv.shutdown()
+            remote_srv.server_close()
+            r_th.join(timeout=2.0)
+
 
 if __name__ == "__main__":
     unittest.main()

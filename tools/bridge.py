@@ -31,7 +31,7 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -79,6 +79,10 @@ class LocalBotProcess:
         self._stderr_lock = threading.Lock()
         self._closed = False
 
+        popen_kwargs: dict[str, Any] = {}
+        if os.name == "nt":
+            popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
         self.proc = subprocess.Popen(
             command,
             stdin=subprocess.PIPE,
@@ -88,6 +92,7 @@ class LocalBotProcess:
             encoding="utf-8",
             errors="replace",
             bufsize=1,
+            **popen_kwargs,
         )
 
         self._stdout_thread = threading.Thread(
@@ -191,7 +196,7 @@ class LocalBotProcess:
                 }
 
             t_recv, line = item
-            elapsed_ms = (t_recv - t_start) * 1000.0
+            elapsed_ms = max(0.0, (t_recv - t_start) * 1000.0)
             stripped = line.strip()
             if not stripped:
                 continue
@@ -359,6 +364,32 @@ class HttpJsonClient:
             return exc.code, body if isinstance(body, dict) else {"error": str(body)}
 
 
+STATUS_LABELS: dict[str, str] = {
+    "idle": "미연결",
+    "connecting": "연결 중",
+    "waiting": "대기",
+    "playing": "대국 중",
+    "stopped": "종료",
+    "error": "오류",
+}
+
+
+def _format_ko_error(status: Optional[int], err: str, room_code: str) -> str:
+    """Format a bridge HTTP or network error as a clear Korean message."""
+    low = (err or "").lower()
+    if status == 404 or "not found" in low:
+        return f"방 '{room_code}'을(를) 찾을 수 없습니다."
+    if status == 409 or "occupied" in low or "full" in low:
+        return "방이 가득 찼거나 선택한 슬롯이 이미 사용 중입니다."
+    if status == 400 and "remote_bot_vs_bot" in low:
+        return "해당 방은 원격 대전 방이 아닙니다."
+    if status == 401:
+        return "인증 토큰이 유효하지 않습니다."
+    if status is None:
+        return f"원격 서버에 연결할 수 없습니다: {err}"
+    return f"방 {room_code} 연결 오류 (HTTP {status}): {err}"
+
+
 class RemoteBridge:
     """Coordinates HTTP Long Polling with a local Omok bot subprocess."""
 
@@ -374,6 +405,9 @@ class RemoteBridge:
         poll_timeout_s: float = 25.0,
         quiet: bool = False,
         exit_after_match: bool = False,
+        poll_hold_s: Optional[float] = None,
+        max_join_retries: Optional[int] = None,
+        on_status: Optional[Callable[[dict[str, Any]], None]] = None,
     ) -> None:
         self.client = HttpJsonClient(server_url)
         self.room_code = room_code.strip().upper()
@@ -383,6 +417,9 @@ class RemoteBridge:
         self.preferred_slot = preferred_slot
         self.use_opening_flag = use_opening_flag
         self.poll_timeout_s = poll_timeout_s
+        self.poll_hold_s = poll_hold_s
+        self.max_join_retries = max_join_retries
+        self.on_status = on_status
         self.quiet = quiet
 
         self.slot: str = ""
@@ -390,11 +427,50 @@ class RemoteBridge:
         self.last_error: str = ""
         self.exit_after_match = exit_after_match
         self._stop_event = threading.Event()
+        self._state_lock = threading.Lock()
+        self._status: str = "idle"
+        self._message: str = "원격 방에 연결되어 있지 않습니다."
+        self._my_color: str = ""
+        self._moves_played: int = 0
+        self._left_room: bool = False
         self._proc: Optional[LocalBotProcess] = None
         self._role_code: str = "0"
         self._role_sent: bool = False
         self._turn_cache: dict[str, dict[str, Any]] = {}
         self._current_game_index: int = 0
+
+    def _set_status(self, status: str, message: str, *, error: Optional[str] = None) -> None:
+        with self._state_lock:
+            self._status = status
+            self._message = message
+            if error is not None:
+                self.last_error = error
+            snap = self._build_snapshot_locked()
+        if self.on_status is not None:
+            try:
+                self.on_status(snap)
+            except Exception:
+                pass
+
+    def _build_snapshot_locked(self) -> dict[str, Any]:
+        return {
+            "status": self._status,
+            "status_label": STATUS_LABELS.get(self._status, self._status),
+            "message": self._message,
+            "server_url": self.client.base_url,
+            "room_code": self.room_code,
+            "slot": self.slot,
+            "bot_name": self.bot_name,
+            "game_index": self._current_game_index,
+            "my_color": self._my_color,
+            "moves_played": self._moves_played,
+            "last_error": self.last_error,
+        }
+
+    def status_snapshot(self) -> dict[str, Any]:
+        """Thread-safe snapshot of current bridge state."""
+        with self._state_lock:
+            return self._build_snapshot_locked()
 
     def log(self, msg: str) -> None:
         if not self.quiet:
@@ -407,6 +483,7 @@ class RemoteBridge:
     def stop(self) -> None:
         self._stop_event.set()
         self._close_bot()
+        self._leave_room()
 
     def _close_bot(self) -> None:
         if self._proc is not None:
@@ -415,12 +492,15 @@ class RemoteBridge:
         self._role_sent = False
 
     def _join_room(self) -> None:
+        self._set_status("connecting", f"방 {self.room_code}에 연결 중...")
         payload: dict[str, Any] = {"name": self.bot_name}
         if self.preferred_slot:
             payload["slot"] = self.preferred_slot.upper()
 
         backoff = 0.5
+        attempts = 0
         while not self._stop_event.is_set():
+            attempts += 1
             try:
                 status, body = self.client.request_json(
                     "POST",
@@ -429,14 +509,25 @@ class RemoteBridge:
                     timeout=10.0,
                 )
             except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                ko_err = _format_ko_error(None, str(exc), self.room_code)
+                if self.max_join_retries is not None and attempts >= self.max_join_retries:
+                    raise BridgeError(ko_err) from exc
+                self._set_status("connecting", f"{ko_err} ({backoff:.1f}초 후 재시도)")
                 self.log(f"Connection error joining room {self.room_code}: {exc} (retry in {backoff:.1f}s)")
                 self._stop_event.wait(backoff)
                 backoff = min(backoff * 2.0, 5.0)
                 continue
 
             if 200 <= status < 300:
-                self.slot = str(body["slot"])
-                self.token = str(body["token"])
+                with self._state_lock:
+                    self.slot = str(body["slot"])
+                    self.token = str(body["token"])
+                    self._left_room = False
+                self._set_status(
+                    "waiting",
+                    f"방 {self.room_code} (Slot {self.slot}) 연결 완료 — 대국 시작 대기 중",
+                    error="",
+                )
                 self.log(
                     f"[연결 완료] 방 {self.room_code} - Slot {self.slot} ({self.bot_name}) 입장!\n"
                     f"  ▶ 브라우저 관전 화면으로 돌아가세요. 방장이 [원격 대전 시작]을 누르면 자동 진행됩니다.\n"
@@ -444,10 +535,14 @@ class RemoteBridge:
                 )
                 return
 
-            err = body.get("error", f"HTTP {status}")
+            err = str(body.get("error", f"HTTP {status}"))
             if 400 <= status < 500:
-                raise BridgeError(f"Failed to join room {self.room_code}: {err}")
+                raise BridgeError(_format_ko_error(status, err, self.room_code))
 
+            ko_err = _format_ko_error(status, err, self.room_code)
+            if self.max_join_retries is not None and attempts >= self.max_join_retries:
+                raise BridgeError(ko_err)
+            self._set_status("connecting", f"{ko_err} ({backoff:.1f}초 후 재시도)")
             self.log(f"Server error {status} joining room: {err} (retry in {backoff:.1f}s)")
             self._stop_event.wait(backoff)
             backoff = min(backoff * 2.0, 5.0)
@@ -469,6 +564,8 @@ class RemoteBridge:
 
         self._role_code = "0" if my_color == "BLACK" else "1"
         self._role_sent = False
+        with self._state_lock:
+            self._my_color = my_color
 
         cmd = self._build_bot_command(opening_arg)
         expect_debug = "--debug" in cmd
@@ -478,9 +575,14 @@ class RemoteBridge:
         try:
             self._proc = LocalBotProcess(cmd, expect_debug=expect_debug)
         except OSError as exc:
+            err_msg = f"봇 실행 실패: {exc}"
+            self._set_status("error", err_msg, error=err_msg)
             self.log(f"Failed to launch bot {cmd}: {exc}")
             self._proc = None
             return
+
+        color_ko = "흑" if my_color == "BLACK" else "백"
+        self._set_status("playing", f"대국 중 (Game #{self._current_game_index}, {color_ko})")
 
         # If opponent moves first, send our role now so the bot initializes and blocks on stdin.
         # If we move first, defer sending role until `your_turn` arrives for exact turn timing.
@@ -590,6 +692,8 @@ class RemoteBridge:
 
             if 200 <= status < 300:
                 if "row" in payload and "col" in payload:
+                    with self._state_lock:
+                        self._moves_played += 1
                     self.log(
                         f"Game #{self._current_game_index} played ({payload['row']}, {payload['col']}) "
                         f"in {payload['bot_time_ms']:.1f}ms"
@@ -612,17 +716,21 @@ class RemoteBridge:
     def run(self) -> int:
         try:
             self._join_room()
+            if self._stop_event.is_set():
+                self._set_status("stopped", "원격 참가를 중지했습니다.")
+                return 0
             after_seq = 0
             backoff = 0.5
 
             while not self._stop_event.is_set():
-                qs = urllib.parse.urlencode(
-                    {
-                        "slot": self.slot,
-                        "token": self.token,
-                        "after_seq": str(after_seq),
-                    }
-                )
+                params = {
+                    "slot": self.slot,
+                    "token": self.token,
+                    "after_seq": str(after_seq),
+                }
+                if self.poll_hold_s is not None:
+                    params["timeout"] = f"{self.poll_hold_s:.2f}"
+                qs = urllib.parse.urlencode(params)
                 path = f"/api/rooms/{urllib.parse.quote(self.room_code)}/poll?{qs}"
 
                 try:
@@ -638,6 +746,10 @@ class RemoteBridge:
                     continue
 
                 if status in (401, 404, 410):
+                    if self._stop_event.is_set():
+                        self._set_status("stopped", "원격 참가를 중지했습니다.")
+                    else:
+                        self._set_status("stopped", "서버에서 연결이 종료되었습니다.")
                     self.log(f"Session ended by server ({status}): {event.get('error', '')}")
                     return 0
                 if status >= 500:
@@ -646,6 +758,8 @@ class RemoteBridge:
                     backoff = min(backoff * 2.0, 5.0)
                     continue
                 if status >= 400:
+                    ko_err = _format_ko_error(status, str(event.get("error", event)), self.room_code)
+                    self._set_status("error", ko_err, error=ko_err)
                     self.log(f"Client error {status} during poll: {event}")
                     return 1
 
@@ -667,16 +781,23 @@ class RemoteBridge:
                     self._close_bot()
                     winner = event.get("winner_name") or "DRAW"
                     reason = event.get("reason", "")
+                    g_idx = event.get("game_index", self._current_game_index)
+                    self._set_status("waiting", f"Game #{g_idx} 종료 ({winner}) — 다음 대국 대기 중")
                     self.log(
-                        f"Game #{event.get('game_index', self._current_game_index)} over: "
+                        f"Game #{g_idx} over: "
                         f"{winner} [{reason}]"
                     )
                     after_seq = max(after_seq, ev_seq)
                 elif ev_type == "match_over":
                     self._close_bot()
                     if self.exit_after_match:
+                        self._set_status("stopped", "대국이 완료되어 연결을 종료했습니다.")
                         self.log("Match finished. Exiting cleanly.")
                         return 0
+                    self._set_status(
+                        "waiting",
+                        f"방 {self.room_code} (Slot {self.slot}) 라운드 종료 — 다음 라운드 대기 중",
+                    )
                     self.log(
                         "[라운드 종료] 연결을 유지한 채 다음 라운드를 기다립니다.\n"
                         "  ▶ 방장이 새 라운드를 시작하면 자동으로 이어집니다. 나가려면 Ctrl+C 또는 창 닫기."
@@ -685,12 +806,14 @@ class RemoteBridge:
                 else:
                     after_seq = max(after_seq, ev_seq)
 
+            self._set_status("stopped", "원격 참가를 중지했습니다.")
             return 0
         except BridgeError as exc:
-            self.last_error = str(exc)
+            self._set_status("error", str(exc), error=str(exc))
             self.log(f"[오류] {exc}")
             return 1
         except KeyboardInterrupt:
+            self._set_status("stopped", "원격 참가를 중지했습니다.")
             self.log("Interrupted by user. Shutting down...")
             return 0
         finally:
@@ -699,13 +822,16 @@ class RemoteBridge:
 
     def _leave_room(self) -> None:
         """Best-effort: release our slot so the room can be re-joined immediately."""
-        if not getattr(self, "token", None):
-            return
+        with self._state_lock:
+            token = getattr(self, "token", "")
+            if not token or self._left_room:
+                return
+            self._left_room = True
         try:
             self.client.request_json(
                 "POST",
                 f"/api/rooms/{urllib.parse.quote(self.room_code)}/leave",
-                payload={"token": self.token},
+                payload={"token": token},
                 timeout=3.0,
             )
         except Exception:  # noqa: BLE001 - shutting down anyway

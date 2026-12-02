@@ -893,5 +893,39 @@ class TestPbrain(unittest.TestCase):
         self.assertEqual(PRESETS["ltc"]["time_limit_ms"], 2000)
 
 
+class TestBridgeModule(unittest.TestCase):
+    def test_bridge_import_status_and_ko_errors(self) -> None:
+        from tools.bridge import RemoteBridge, STATUS_LABELS, _format_ko_error
+
+        self.assertEqual(STATUS_LABELS["connecting"], "연결 중")
+        self.assertEqual(STATUS_LABELS["waiting"], "대기")
+        self.assertEqual(STATUS_LABELS["playing"], "대국 중")
+        self.assertEqual(STATUS_LABELS["error"], "오류")
+
+        self.assertIn("찾을 수 없습니다", _format_ko_error(404, "Room 'ABCD' not found.", "ABCD"))
+        self.assertIn("가득 찼거나", _format_ko_error(409, "Room is full", "ABCD"))
+        self.assertIn("연결할 수 없습니다", _format_ko_error(None, "connection refused", "ABCD"))
+
+        events: list[dict] = []
+        bridge = RemoteBridge(
+            server_url="http://127.0.0.1:9999",
+            room_code="ab12",
+            bot_executable="omok_bot.exe",
+            bot_args=["--level", "2"],
+            bot_name="TestBot",
+            quiet=True,
+            on_status=events.append,
+        )
+        snap = bridge.status_snapshot()
+        self.assertEqual(snap["status"], "idle")
+        self.assertEqual(snap["room_code"], "AB12")
+        self.assertEqual(snap["bot_name"], "TestBot")
+
+        bridge._set_status("connecting", "방 AB12에 연결 중...")
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["status"], "connecting")
+        self.assertEqual(events[0]["status_label"], "연결 중")
+
+
 if __name__ == "__main__":
     unittest.main()

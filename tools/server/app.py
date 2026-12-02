@@ -32,7 +32,7 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from tools.renju_referee import MoveOutcome, RenjuBoard, in_bounds
-from tools.server.engine import RoomManager, discover_local_bots, parse_strict_int
+from tools.server.engine import EmbeddedBridgeManager, RoomManager, discover_local_bots, parse_strict_int
 from tools.server.experiments import EventError, ExperimentRegistry, valid_experiment_id
 
 
@@ -122,6 +122,7 @@ class OmokHTTPServer(ThreadingHTTPServer):
             allowed_executables=allowed_executables,
             trusted_executables=trusted_executables,
         )
+        self.bridge_manager = EmbeddedBridgeManager(self.room_manager)
         self.quiet = quiet
         # Set by the desktop launcher: hook(+1)/hook(-1) as a tab opens/closes its heartbeat
         # stream; also makes the index page open /api/heartbeat.
@@ -130,6 +131,7 @@ class OmokHTTPServer(ThreadingHTTPServer):
         super().__init__(server_address, OmokRequestHandler)
 
     def shutdown_rooms(self) -> None:
+        self.bridge_manager.shutdown()
         self.room_manager.shutdown_all()
 
 
@@ -328,7 +330,18 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
             if not local_allowed:
                 info["executables"] = []
             info["remote_only"] = self.omok_server.remote_only
+            info["embedded_bridge"] = local_allowed
             self._send_json(HTTPStatus.OK, info)
+            return
+
+        if path == "/api/bridge/status":
+            if self.omok_server.remote_only or not self._is_direct_loopback_request():
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {"error": "로컬 실행 모드에서만 원격 참가 브리지 상태를 조회할 수 있습니다."},
+                )
+                return
+            self._send_json(HTTPStatus.OK, self.omok_server.bridge_manager.status())
             return
 
         round_route = re.fullmatch(r"/api/rooms/([A-Za-z0-9]{4,6})/rounds/(\d{1,3})", path)
@@ -451,6 +464,21 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": "선택한 파일을 찾을 수 없습니다."})
                 return
             self._send_json(HTTPStatus.OK, {"cancelled": False, **entry})
+            return
+
+        if path == "/api/bridge/start":
+            status, payload = self.omok_server.bridge_manager.start(
+                body,
+                is_local_client=self._is_direct_loopback_request(),
+            )
+            self._send_json(status, payload)
+            return
+
+        if path == "/api/bridge/stop":
+            status, payload = self.omok_server.bridge_manager.stop(
+                is_local_client=self._is_direct_loopback_request(),
+            )
+            self._send_json(status, payload)
             return
 
         if path == "/api/rooms":

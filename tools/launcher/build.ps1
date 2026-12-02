@@ -34,7 +34,7 @@ if ($LASTEXITCODE -ne 0) {
 $args = @(
     "-m", "nuitka", "--onefile", "--assume-yes-for-downloads", "--remove-output",
     "--output-dir=$Dist", "--output-filename=Omok.exe",
-    "--include-package=tools.server", "--include-module=tools.renju_referee", "--include-module=tools",
+    "--include-package=tools.server", "--include-module=tools.renju_referee", "--include-module=tools.bridge", "--include-module=tools",
     "--include-data-dir=$Repo\tools\server\static=tools/server/static",
     "--include-data-files=$Repo\tools\bridge.py=tools/bridge.py",
     "--nofollow-import-to=tkinter", "--nofollow-import-to=unittest", "--nofollow-import-to=test",

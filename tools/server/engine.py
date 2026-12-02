@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 from typing import Any, Iterable, Optional, Sequence
+import urllib.parse
 import uuid
 
 # Support both `python -m tools.server.app` and `python tools/server/app.py`
@@ -23,6 +24,8 @@ _TOOLS_DIR = Path(__file__).resolve().parent.parent
 _REPO_ROOT = _TOOLS_DIR.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
+
+from tools.bridge import RemoteBridge, STATUS_LABELS
 
 from tools.arena import (
     ALL_END_REASONS,
@@ -2255,3 +2258,204 @@ class RoomManager:
                 room.stop()
             except Exception:
                 pass
+
+
+_BRIDGE_ROOM_CODE_RE = re.compile(r"^[A-Z0-9]{4,6}$")
+
+
+class EmbeddedBridgeManager:
+    """Manages an in-process RemoteBridge thread inside the local/launcher server.
+
+    Runs entirely inside the current process (no Python subprocesses), allowing
+    packaged executables (Omok.exe) to join remote match rooms directly via HTTP API.
+    """
+
+    def __init__(self, room_manager: RoomManager) -> None:
+        self.room_manager = room_manager
+        self._lock = threading.RLock()
+        self._bridge: Optional[RemoteBridge] = None
+        self._thread: Optional[threading.Thread] = None
+        self._exit_code: Optional[int] = None
+        self._started_at: Optional[float] = None
+        self._bot_executable: str = ""
+        self._bot_args: list[str] = []
+
+    def _is_running_locked(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def status(self) -> dict[str, Any]:
+        with self._lock:
+            running = self._is_running_locked()
+            bridge = self._bridge
+            exit_code = self._exit_code
+            started_at = self._started_at
+            bot_executable = self._bot_executable
+            bot_args = list(self._bot_args)
+
+        if bridge is None:
+            return {
+                "running": False,
+                "status": "idle",
+                "status_label": STATUS_LABELS["idle"],
+                "message": "원격 방에 연결되어 있지 않습니다.",
+                "server_url": "",
+                "room_code": "",
+                "slot": "",
+                "bot_name": "",
+                "bot_executable": "",
+                "bot_args": [],
+                "game_index": 0,
+                "my_color": "",
+                "moves_played": 0,
+                "last_error": "",
+                "exit_code": None,
+                "started_at": None,
+            }
+
+        snap = bridge.status_snapshot()
+        snap["running"] = running
+        snap["bot_executable"] = bot_executable
+        snap["bot_args"] = bot_args
+        snap["exit_code"] = exit_code
+        snap["started_at"] = round(started_at, 2) if started_at is not None else None
+        return snap
+
+    def start(
+        self,
+        body: dict[str, Any],
+        *,
+        is_local_client: bool = True,
+    ) -> tuple[int, dict[str, Any]]:
+        if self.room_manager.remote_only or not is_local_client:
+            return 403, {"error": "로컬 실행 모드에서만 원격 참가 브리지를 사용할 수 있습니다."}
+
+        server_url = str(body.get("server_url") or body.get("server") or "").strip()
+        parsed = urllib.parse.urlsplit(server_url)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            return 400, {"error": "원격 서버 주소는 http:// 또는 https:// 로 시작해야 합니다."}
+
+        room_code = str(body.get("room_code") or body.get("room") or "").strip().upper()
+        if not _BRIDGE_ROOM_CODE_RE.match(room_code):
+            return 400, {"error": "방 코드는 영문/숫자 4~6자입니다."}
+
+        raw_slot = body.get("slot")
+        preferred_slot: Optional[str] = None
+        if raw_slot is not None and str(raw_slot).strip():
+            slot_str = str(raw_slot).strip().upper()
+            if slot_str not in ("A", "B"):
+                return 400, {"error": "슬롯은 'A' 또는 'B'만 지정할 수 있습니다."}
+            preferred_slot = slot_str
+
+        # Build bot payload from either nested `bot` object or top-level convenience fields.
+        raw_bot = body.get("bot")
+        if raw_bot is not None and not isinstance(raw_bot, dict):
+            return 400, {"error": "bot 필드는 JSON 객체여야 합니다."}
+        bot_spec: dict[str, Any] = dict(raw_bot) if isinstance(raw_bot, dict) else {}
+
+        for key in ("executable", "strategy", "args", "debug", "name", "level"):
+            if key not in bot_spec and key in body and body[key] is not None:
+                bot_spec[key] = body[key]
+
+        if "level" in bot_spec and bot_spec["level"] not in (None, ""):
+            try:
+                lvl = parse_strict_int(bot_spec["level"], "level", min_value=1, max_value=5)
+            except ValueError:
+                return 400, {"error": "레벨(level)은 1~5 사이의 정수여야 합니다."}
+            if not str(bot_spec.get("strategy") or "").strip():
+                bot_spec["strategy"] = f"level:{lvl}"
+
+        if not str(bot_spec.get("executable") or "").strip():
+            discovered = self.room_manager.list_local_bots()
+            exes = discovered.get("executables") or []
+            if not exes:
+                return 400, {"error": "사용할 수 있는 내장 봇 실행 파일(omok_bot.exe)을 찾을 수 없습니다."}
+            bot_spec["executable"] = str(exes[0]["path"])
+            if "debug" not in bot_spec:
+                bot_spec["debug"] = True
+
+        try:
+            bot_cfg = parse_bot_config(bot_spec, "OmokBot")
+        except ValueError as exc:
+            return 400, {"error": f"봇 인자 형식이 올바르지 않습니다: {exc}"}
+
+        validated_cfg, val_err = self.room_manager._validate_local_bot(bot_cfg)
+        if val_err is not None or validated_cfg is None:
+            return 403, {"error": val_err or "허용되지 않은 봇 실행 파일입니다."}
+
+        explicit_name = str(body.get("name") or "").strip()[:64]
+        bot_name = explicit_name or validated_cfg.display_name[:64]
+
+        opening_flag = bool(body.get("opening_flag", True))
+        exit_after_match = bool(body.get("exit_after_match", False))
+
+        with self._lock:
+            if self._is_running_locked():
+                return 409, {
+                    "error": "이미 원격 방에 참가 중입니다. 먼저 중지해 주세요.",
+                    "bridge": self.status(),
+                }
+
+            bridge = RemoteBridge(
+                server_url=server_url,
+                room_code=room_code,
+                bot_executable=validated_cfg.executable,
+                bot_args=list(validated_cfg.args),
+                bot_name=bot_name,
+                preferred_slot=preferred_slot,
+                use_opening_flag=opening_flag,
+                poll_timeout_s=10.0,
+                poll_hold_s=2.0,
+                max_join_retries=3,
+                quiet=True,
+                exit_after_match=exit_after_match,
+            )
+            bridge._set_status("connecting", f"방 {room_code}에 연결 중...")
+
+            self._bridge = bridge
+            self._exit_code = None
+            self._started_at = time.time()
+            self._bot_executable = validated_cfg.executable
+            self._bot_args = list(validated_cfg.args)
+
+            def _worker() -> None:
+                rc = bridge.run()
+                with self._lock:
+                    if self._bridge is bridge:
+                        self._exit_code = rc
+
+            thread = threading.Thread(
+                target=_worker,
+                name=f"embedded-bridge-{room_code}",
+                daemon=True,
+            )
+            self._thread = thread
+            thread.start()
+
+        return 200, self.status()
+
+    def stop(self, *, is_local_client: bool = True) -> tuple[int, dict[str, Any]]:
+        if self.room_manager.remote_only or not is_local_client:
+            return 403, {"error": "로컬 실행 모드에서만 원격 참가 브리지를 제어할 수 있습니다."}
+
+        with self._lock:
+            bridge = self._bridge
+            thread = self._thread
+
+        if bridge is not None:
+            bridge.stop()
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=3.0)
+
+        return 200, self.status()
+
+    def shutdown(self) -> None:
+        with self._lock:
+            bridge = self._bridge
+            thread = self._thread
+        if bridge is not None:
+            try:
+                bridge.stop()
+            except Exception:
+                pass
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=3.0)
