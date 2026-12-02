@@ -95,6 +95,43 @@ HEARTBEAT_SNIPPET = (
 )
 
 
+MAX_BOT_UPLOAD_BYTES = 100 * 1024 * 1024  # 100 MiB
+_UNSAFE_FILENAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
+
+def default_user_bots_dir() -> Path:
+    """Return %APPDATA%/Omok/bots (user-uploaded custom bots directory)."""
+    base = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
+    return Path(base) / "Omok" / "bots"
+
+
+def default_exe_bots_dir() -> Path:
+    """Return the bots/ directory next to the running executable or script."""
+    argv0 = sys.argv[0] if sys.argv else __file__
+    try:
+        return Path(os.path.abspath(argv0)).parent / "bots"
+    except OSError:
+        return _REPO_ROOT / "bots"
+
+
+def sanitize_bot_filename(raw_name: str) -> Optional[str]:
+    """Sanitize an uploaded bot filename to a safe basename ending with .exe."""
+    name = (raw_name or "").strip().replace("\\", "/")
+    if "/" in name:
+        name = name.rsplit("/", 1)[-1]
+    name = name.strip()
+    if not name or name in (".", "..") or len(name) > 120:
+        return None
+    if _UNSAFE_FILENAME_RE.search(name):
+        return None
+    if not name.lower().endswith(".exe"):
+        return None
+    stem = name[:-4].strip(" .")
+    if not stem:
+        return None
+    return name
+
+
 class OmokHTTPServer(ThreadingHTTPServer):
     """ThreadingHTTPServer holding shared RoomManager state."""
 
@@ -112,10 +149,29 @@ class OmokHTTPServer(ThreadingHTTPServer):
         allowed_executables: Optional[Iterable[str | Path]] = None,
         trusted_executables: Optional[Iterable[str | Path]] = None,
         publish_token: Optional[str] = None,
+        bots_upload_dir: Optional[Path] = None,
+        extra_bot_dirs: Optional[Iterable[str | Path]] = None,
     ) -> None:
         self.repo_root = repo_root or _REPO_ROOT
         self.remote_only = bool(remote_only)
         self.publish_token = publish_token or None
+        self.bots_upload_dir = (
+            Path(bots_upload_dir) if bots_upload_dir is not None else default_user_bots_dir()
+        )
+        raw_dirs: list[Path] = [self.bots_upload_dir, default_exe_bots_dir()]
+        for d in extra_bot_dirs or ():
+            raw_dirs.append(Path(d))
+        dedup_dirs: list[Path] = []
+        seen_dirs: set[str] = set()
+        for d in raw_dirs:
+            try:
+                key = os.path.normcase(os.path.abspath(str(d)))
+            except OSError:
+                continue
+            if key not in seen_dirs:
+                seen_dirs.add(key)
+                dedup_dirs.append(d)
+        self.extra_bot_dirs = dedup_dirs
         self.room_manager = RoomManager(
             repo_root=self.repo_root,
             remote_only=self.remote_only,
@@ -128,7 +184,23 @@ class OmokHTTPServer(ThreadingHTTPServer):
         # stream; also makes the index page open /api/heartbeat.
         self.heartbeat_hook: Optional[Any] = None
         self.experiments = ExperimentRegistry()
+        if not self.remote_only:
+            self.sync_extra_local_bots()
         super().__init__(server_address, OmokRequestHandler)
+
+    def sync_extra_local_bots(self) -> None:
+        """Register any .exe files in extra bot directories (e.g. %APPDATA%/Omok/bots, exe/bots)."""
+        if self.remote_only:
+            return
+        for bot_dir in self.extra_bot_dirs:
+            try:
+                if not bot_dir.is_dir():
+                    continue
+                for p in sorted(bot_dir.glob("*.exe")):
+                    if p.is_file():
+                        self.room_manager.register_local_executable(str(p))
+            except OSError:
+                continue
 
     def shutdown_rooms(self) -> None:
         self.bridge_manager.shutdown()
@@ -325,10 +397,15 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/local-bots":
-            info = self.omok_server.room_manager.list_local_bots()
             local_allowed = (not self.omok_server.remote_only) and self._is_direct_loopback_request()
+            if local_allowed:
+                self.omok_server.sync_extra_local_bots()
+            info = self.omok_server.room_manager.list_local_bots()
             if not local_allowed:
                 info["executables"] = []
+            else:
+                info["bots_dir"] = str(self.omok_server.bots_upload_dir)
+                info["bot_search_dirs"] = [str(d) for d in self.omok_server.extra_bot_dirs]
             info["remote_only"] = self.omok_server.remote_only
             info["embedded_bridge"] = local_allowed
             self._send_json(HTTPStatus.OK, info)
@@ -393,9 +470,87 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
 
         self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Not found: {path}"})
 
+    def _handle_upload_local_bot(self, qs: dict[str, list[str]]) -> None:
+        if self.omok_server.remote_only or not self._is_direct_loopback_request():
+            self._send_json(
+                HTTPStatus.FORBIDDEN,
+                {"error": "로컬 실행 모드에서만 봇 파일을 업로드할 수 있습니다."},
+            )
+            return
+
+        raw_name = (qs.get("filename") or [""])[0] or (self.headers.get("X-Filename") or "")
+        raw_name = urllib.parse.unquote(raw_name)
+        safe_name = sanitize_bot_filename(raw_name)
+        if not safe_name:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "올바른 .exe 실행 파일만 업로드할 수 있습니다."},
+            )
+            return
+
+        raw_len = self.headers.get("Content-Length")
+        if not raw_len:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "업로드 파일 크기(Content-Length)가 없습니다."})
+            return
+        try:
+            length = int(raw_len)
+        except ValueError:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "올바르지 않은 Content-Length 헤더입니다."})
+            return
+        if length <= 0:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "비어 있는 파일은 업로드할 수 없습니다."})
+            return
+        if length > MAX_BOT_UPLOAD_BYTES:
+            self._send_json(
+                HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                {"error": "파일 크기가 너무 큽니다 (최대 100MB)."},
+            )
+            return
+
+        data = self.rfile.read(length)
+        if len(data) != length:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "파일 전송이 중간에 끊어졌습니다."})
+            return
+
+        dest_dir = self.omok_server.bots_upload_dir
+        try:
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            dest_path = dest_dir / safe_name
+            dest_path.write_bytes(data)
+        except OSError as exc:
+            self._send_json(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                {"error": f"봇 파일 저장에 실패했습니다: {exc}"},
+            )
+            return
+
+        entry = self.omok_server.room_manager.register_local_executable(str(dest_path))
+        if entry is None:
+            self._send_json(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                {"error": "저장된 봇 파일을 등록하지 못했습니다."},
+            )
+            return
+        self._send_json(
+            HTTPStatus.OK,
+            {
+                "uploaded": True,
+                "cancelled": False,
+                "label": f"bots/{safe_name}",
+                "path": entry["path"],
+                "exists": True,
+                "bots_dir": str(dest_dir),
+            },
+        )
+
     def do_POST(self) -> None:
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
+        qs = urllib.parse.parse_qs(parsed.query)
+
+        if path == "/api/upload-local-bot":
+            self._handle_upload_local_bot(qs)
+            return
 
         body, err = self._read_json_body()
         if err is not None or body is None:
@@ -415,53 +570,26 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, payload)
             return
 
-        if path == "/api/pick-local-bot":
+        if path in ("/api/pick-local-bot", "/api/register-local-bot"):
             if self.omok_server.remote_only or not self._is_direct_loopback_request():
-                self._send_json(HTTPStatus.FORBIDDEN, {"error": "로컬 실행 모드에서만 파일 찾기를 사용할 수 있습니다."})
-                return
-            import os
-            import subprocess
-
-            picker_code = (
-                "import sys, tkinter as tk\n"
-                "from tkinter import filedialog\n"
-                "sys.stdout.reconfigure(encoding='utf-8')\n"
-                "r = tk.Tk()\n"
-                "r.withdraw()\n"
-                "r.attributes('-topmost', True)\n"
-                "p = filedialog.askopenfilename("
-                "title='봇 실행 파일(.exe) 선택', "
-                "filetypes=[('실행 파일', '*.exe'), ('모든 파일', '*.*')])\n"
-                "r.destroy()\n"
-                "print(p or '', end='')\n"
-            )
-            env = dict(os.environ)
-            env["PYTHONUTF8"] = "1"
-            env["PYTHONIOENCODING"] = "utf-8"
-            try:
-                proc = subprocess.run(
-                    [sys.executable, "-c", picker_code],
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    env=env,
-                    timeout=120,
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {"error": "로컬 실행 모드에서만 내 봇을 연결할 수 있습니다."},
                 )
-            except (OSError, subprocess.SubprocessError) as exc:
-                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"파일 선택창 오류: {exc}"})
                 return
-            if proc.returncode != 0:
-                detail = (proc.stderr or "").strip() or f"exit code {proc.returncode}"
-                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"파일 선택창 실행 실패: {detail}"})
-                return
-            chosen = (proc.stdout or "").strip()
+            chosen = str(body.get("path") or "").strip()
             if not chosen:
-                self._send_json(HTTPStatus.OK, {"cancelled": True})
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": "브라우저에서 .exe 파일을 선택해 업로드하거나 경로를 직접 입력해 주세요."},
+                )
                 return
             entry = self.omok_server.room_manager.register_local_executable(chosen)
             if entry is None:
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "선택한 파일을 찾을 수 없습니다."})
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": "지정한 경로에서 실행 파일을 찾을 수 없습니다."},
+                )
                 return
             self._send_json(HTTPStatus.OK, {"cancelled": False, **entry})
             return
@@ -482,6 +610,8 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/rooms":
+            if (not self.omok_server.remote_only) and self._is_direct_loopback_request():
+                self.omok_server.sync_extra_local_bots()
             status, payload = self.omok_server.room_manager.create_room(
                 body,
                 is_local_client=self._is_direct_loopback_request(),
@@ -598,6 +728,8 @@ def create_server(
     allowed_executables: Optional[Iterable[str | Path]] = None,
     trusted_executables: Optional[Iterable[str | Path]] = None,
     publish_token: Optional[str] = None,
+    bots_upload_dir: Optional[Path] = None,
+    extra_bot_dirs: Optional[Iterable[str | Path]] = None,
 ) -> OmokHTTPServer:
     """Create a configured OmokHTTPServer instance."""
     return OmokHTTPServer(
@@ -608,6 +740,8 @@ def create_server(
         allowed_executables=allowed_executables,
         trusted_executables=trusted_executables,
         publish_token=publish_token,
+        bots_upload_dir=bots_upload_dir,
+        extra_bot_dirs=extra_bot_dirs,
     )
 
 

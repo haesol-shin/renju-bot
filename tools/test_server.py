@@ -686,7 +686,121 @@ class MatchServerIntegrationTests(unittest.TestCase):
         self.assertIn("Lv.3", cfg.name)
 
     # ------------------------------------------------------------------
-    # 7. Embedded Bridge API: Two Local Servers + Built-in C++ Engine
+    # 7. Bot Upload, Direct Path Registration, and Extra bots/ Discovery
+    # ------------------------------------------------------------------
+    def test_upload_register_and_extra_bots_dir_discovery(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            upload_dir = tmp_path / "appdata_bots"
+            exe_side_bots_dir = tmp_path / "exe_bots"
+            exe_side_bots_dir.mkdir(parents=True, exist_ok=True)
+            side_bot = exe_side_bots_dir / "side_custom_bot.exe"
+            side_bot.write_bytes(b"MZ_FAKE_SIDE_BOT")
+
+            direct_bot = tmp_path / "direct_bot.exe"
+            direct_bot.write_bytes(b"MZ_FAKE_DIRECT_BOT")
+
+            srv = create_server(
+                host="127.0.0.1",
+                port=0,
+                repo_root=tmp_path / "empty_root",
+                quiet=True,
+                bots_upload_dir=upload_dir,
+                extra_bot_dirs=[exe_side_bots_dir],
+            )
+            port = srv.server_address[1]
+            base = f"http://127.0.0.1:{port}"
+            th = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+            th.start()
+            try:
+                def req_json(method: str, path: str, body: bytes | dict | None = None, headers: dict | None = None):
+                    hdrs = dict(headers or {})
+                    data = None
+                    if isinstance(body, dict):
+                        data = json.dumps(body).encode("utf-8")
+                        hdrs.setdefault("Content-Type", "application/json")
+                    elif isinstance(body, (bytes, bytearray)):
+                        data = bytes(body)
+                    r = urllib.request.Request(base + path, data=data, headers=hdrs, method=method)
+                    try:
+                        with urllib.request.urlopen(r, timeout=10.0) as resp:
+                            return resp.status, json.loads(resp.read().decode("utf-8"))
+                    except urllib.error.HTTPError as exc:
+                        return exc.code, json.loads(exc.read().decode("utf-8"))
+
+                # 1) Auto-discovers .exe placed in exe-beside bots/ directory
+                st, info = req_json("GET", "/api/local-bots")
+                self.assertEqual(st, 200)
+                paths = [Path(e["path"]).resolve() for e in info["executables"]]
+                self.assertIn(side_bot.resolve(), paths)
+                self.assertEqual(Path(info["bots_dir"]).resolve(), upload_dir.resolve())
+
+                # 2) Upload a custom .exe via browser-style raw binary POST
+                st, up = req_json(
+                    "POST",
+                    "/api/upload-local-bot?filename=uploaded_bot.exe",
+                    body=b"MZ_FAKE_UPLOADED_BOT",
+                    headers={"Content-Type": "application/octet-stream"},
+                )
+                self.assertEqual(st, 200, up)
+                self.assertTrue(up["uploaded"])
+                saved_path = upload_dir / "uploaded_bot.exe"
+                self.assertTrue(saved_path.is_file())
+                self.assertEqual(saved_path.read_bytes(), b"MZ_FAKE_UPLOADED_BOT")
+
+                # Uploaded bot now appears in /api/local-bots
+                st, info2 = req_json("GET", "/api/local-bots")
+                self.assertEqual(st, 200)
+                paths2 = [Path(e["path"]).resolve() for e in info2["executables"]]
+                self.assertIn(saved_path.resolve(), paths2)
+
+                # 3) Upload validation: reject non-.exe and empty file
+                st, bad_ext = req_json(
+                    "POST",
+                    "/api/upload-local-bot?filename=evil.bat",
+                    body=b"echo hi",
+                    headers={"Content-Type": "application/octet-stream"},
+                )
+                self.assertEqual(st, 400)
+                self.assertIn("error", bad_ext)
+
+                st, empty_res = req_json(
+                    "POST",
+                    "/api/upload-local-bot?filename=empty.exe",
+                    body=b"",
+                    headers={"Content-Type": "application/octet-stream"},
+                )
+                self.assertEqual(st, 400)
+                self.assertIn("error", empty_res)
+
+                # 4) Direct path registration & legacy /api/pick-local-bot (no tkinter!)
+                st, reg = req_json("POST", "/api/register-local-bot", {"path": str(direct_bot)})
+                self.assertEqual(st, 200, reg)
+                self.assertEqual(Path(reg["path"]).resolve(), direct_bot.resolve())
+
+                st, missing = req_json("POST", "/api/register-local-bot", {"path": str(tmp_path / "nope.exe")})
+                self.assertEqual(st, 400)
+                self.assertIn("error", missing)
+
+                st, no_path = req_json("POST", "/api/pick-local-bot", {})
+                self.assertEqual(st, 400)
+                self.assertIn("error", no_path)
+
+                # 5) Dynamic discovery: adding a new .exe after server startup is picked up
+                late_bot = exe_side_bots_dir / "late_added_bot.exe"
+                late_bot.write_bytes(b"MZ_LATE")
+                st, info3 = req_json("GET", "/api/local-bots")
+                self.assertEqual(st, 200)
+                paths3 = [Path(e["path"]).resolve() for e in info3["executables"]]
+                self.assertIn(late_bot.resolve(), paths3)
+            finally:
+                srv.shutdown_rooms()
+                srv.shutdown()
+                srv.server_close()
+                th.join(timeout=2.0)
+
+    # ------------------------------------------------------------------
+    # 8. Embedded Bridge API: Two Local Servers + Built-in C++ Engine
     # ------------------------------------------------------------------
     def _http_json_url(
         self,
