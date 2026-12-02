@@ -6,6 +6,7 @@ Pure Python 3.12 standard library, cleanly reusing tools/renju_referee.py and to
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import json
 import math
 import os
 from pathlib import Path
@@ -15,7 +16,7 @@ import secrets
 import sys
 import threading
 import time
-from typing import Any, Iterable, Optional, Sequence
+from typing import Any, Callable, Iterable, Optional, Sequence
 import urllib.parse
 import uuid
 
@@ -47,6 +48,11 @@ from tools.arena import (
     format_markdown_summary,
     split_cli_args,
 )
+from tools.ladder import (
+    interpolate_elo_for_strength,
+    interpolate_strength_for_elo,
+    select_equal_spaced_levels,
+)
 from tools.renju_referee import (
     BOARD_SIZE,
     OPENING_SUITE_10,
@@ -61,11 +67,65 @@ from tools.renju_referee import (
 ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 KNOWN_STRATEGIES: tuple[str, ...] = ("best", "greedy", "alphabeta", "id_tt", "vcf")
 
-ALLOWED_LOCAL_BOT_BOOL_FLAGS: frozenset[str] = frozenset({"--debug", "--show-board", "--no-book"})
+ALLOWED_LOCAL_BOT_BOOL_FLAGS: frozenset[str] = frozenset({"--debug", "--show-board", "--no-book", "--no-ponder"})
 ALLOWED_LOCAL_BOT_VALUE_FLAGS: frozenset[str] = frozenset(
-    {"--strategy", "--level", "--nodes", "--time-ms", "--soft-time-ms", "--tt-mb"}
+    {"--strategy", "--level", "--strength", "--seed", "--nodes", "--time-ms", "--soft-time-ms", "--tt-mb"}
 )
 _SAFE_STRATEGY_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+
+DEFAULT_LADDER_POINTS: tuple[dict[str, Any], ...] = (
+    {"strength": 0, "elo": 0.0},
+    {"strength": 10, "elo": 147.2},
+    {"strength": 20, "elo": 182.1},
+    {"strength": 30, "elo": 329.2},
+    {"strength": 40, "elo": 476.4},
+    {"strength": 50, "elo": 546.9},
+    {"strength": 60, "elo": 737.7},
+    {"strength": 70, "elo": 952.6},
+    {"strength": 80, "elo": 987.4},
+    {"strength": 90, "elo": 1057.9},
+    {"strength": 100, "elo": 1439.6},
+)
+LADDER_RATING_NOTE = "우리 엔진 기준 상대 Elo (s=0 기준 0, 사람 레이팅과 다를 수 있음)"
+
+
+def load_ladder_data(repo_root: Optional[Path] = None) -> dict[str, Any]:
+    """Load strength->Elo calibration from tools/out/ladder.json with safe fallback."""
+    root = repo_root or _REPO_ROOT
+    ladder_path = root / "tools" / "out" / "ladder.json"
+    points: list[dict[str, Any]] = [dict(p) for p in DEFAULT_LADDER_POINTS]
+    source = "builtin"
+    if ladder_path.is_file():
+        try:
+            raw = json.loads(ladder_path.read_text(encoding="utf-8"))
+            raw_pts = raw.get("points") if isinstance(raw, dict) else None
+            if isinstance(raw_pts, list) and len(raw_pts) >= 2:
+                parsed_pts: list[dict[str, Any]] = []
+                for item in raw_pts:
+                    if isinstance(item, dict) and "strength" in item and "elo" in item:
+                        parsed_pts.append(
+                            {
+                                "strength": max(0, min(100, int(item["strength"]))),
+                                "elo": round(float(item["elo"]), 1),
+                            }
+                        )
+                if len(parsed_pts) >= 2:
+                    points = parsed_pts
+                    source = "ladder.json"
+        except (OSError, ValueError, TypeError):
+            pass
+
+    levels = select_equal_spaced_levels(points, count=5)
+    min_elo = interpolate_elo_for_strength(points, 0)
+    max_elo = interpolate_elo_for_strength(points, 100)
+    return {
+        "source": source,
+        "points": points,
+        "levels": levels,
+        "min_elo": min_elo,
+        "max_elo": max_elo,
+        "note": LADDER_RATING_NOTE,
+    }
 
 _METRICS_INT_FIELDS: tuple[str, ...] = ("turn", "depth", "nodes", "candidates")
 _METRICS_FLOAT_FIELDS: tuple[str, ...] = ("time_ms", "nps", "score", "tt_hit_rate")
@@ -245,6 +305,12 @@ def validate_local_bot_args(args: Sequence[str]) -> tuple[bool, str]:
             elif flag == "--level":
                 if not (1 <= num <= 5):
                     return False, "Flag --level must be between 1 and 5."
+            elif flag == "--strength":
+                if not (0 <= num <= 100):
+                    return False, "Flag --strength must be between 0 and 100."
+            elif flag == "--seed":
+                if not (0 <= num <= (1 << 64) - 1):
+                    return False, "Flag --seed must be a non-negative 64-bit integer."
             elif flag == "--nodes":
                 if not (0 <= num <= 1000000000):
                     return False, "Flag --nodes must be between 0 and 1000000000."
@@ -294,6 +360,7 @@ def discover_local_bots(repo_root: Optional[Path] = None) -> dict[str, Any]:
     return {
         "executables": executables,
         "strategies": list(KNOWN_STRATEGIES),
+        "ladder": load_ladder_data(root),
         "openings": [
             {
                 "name": op.name,
@@ -329,6 +396,28 @@ def parse_bot_config(raw: Optional[dict[str, Any]], default_name: str) -> Option
         if lvl_str in ("1", "2", "3", "4", "5") and "--level" not in args_list:
             args_list = ["--level", lvl_str, *args_list]
             display_tag = f"Lv.{lvl_str}"
+    elif strategy.lower().startswith("strength:"):
+        s_str = strategy.split(":", 1)[1].strip()
+        try:
+            s_val = int(s_str)
+        except ValueError as exc:
+            raise ValueError(f"Invalid strength strategy: {strategy!r}") from exc
+        if not (0 <= s_val <= 100):
+            raise ValueError("Strength must be between 0 and 100.")
+        if "--strength" not in args_list:
+            args_list = ["--strength", str(s_val), *args_list]
+            display_tag = f"S{s_val}"
+    elif strategy.lower().startswith("rating:"):
+        r_str = strategy.split(":", 1)[1].strip()
+        try:
+            r_val = float(r_str)
+        except ValueError as exc:
+            raise ValueError(f"Invalid rating strategy: {strategy!r}") from exc
+        ladder = load_ladder_data()
+        s_val = interpolate_strength_for_elo(ladder["points"], r_val)
+        if "--strength" not in args_list:
+            args_list = ["--strength", str(s_val), *args_list]
+            display_tag = f"봇 레이팅 {int(round(r_val))}"
     elif strategy and strategy.lower() not in ("none", "custom") and "--strategy" not in args_list:
         args_list.extend(["--strategy", strategy])
         display_tag = strategy
@@ -491,6 +580,10 @@ class MatchRoom:
         bot_a: Optional[BotConfig] = None,
         bot_b: Optional[BotConfig] = None,
         initial_moves: Optional[list[tuple[int, int]]] = None,
+        adaptive: bool = False,
+        bot_strength: Optional[int] = None,
+        bot_rating: Optional[int] = None,
+        on_human_game_finished: Optional[Callable[[Optional[bool], int], None]] = None,
     ) -> None:
         self.code = code
         self.mode = mode
@@ -502,6 +595,10 @@ class MatchRoom:
         self.delay_ms = max(0, min(2000, int(delay_ms)))
         self.human_color = "WHITE" if str(human_color).upper() == "WHITE" else "BLACK"
         self.initial_moves: list[tuple[int, int]] = list(initial_moves or [])
+        self.adaptive = bool(adaptive)
+        self.bot_strength = bot_strength
+        self.bot_rating = bot_rating
+        self._on_human_game_finished = on_human_game_finished
 
         self.created_at = time.time()
         self.last_activity = time.monotonic()
@@ -708,6 +805,16 @@ class MatchRoom:
             g.winner_name = None
         rec = g.to_game_record()
         self.games.append(rec)
+        if self.mode == "human_vs_bot" and self.adaptive and self._on_human_game_finished is not None:
+            human_won: Optional[bool] = None
+            if g.winner == "A":
+                human_won = True
+            elif g.winner == "B":
+                human_won = False
+            self._on_human_game_finished(
+                human_won,
+                int(self.bot_strength) if self.bot_strength is not None else 50,
+            )
         self._bump_seq()
         return rec
 
@@ -831,7 +938,13 @@ class MatchRoom:
                 "error": self.error_message,
                 "bot_thinking": self.bot_thinking,
                 "seq": self.seq,
-                "config": {**self._config_dict(), "human_color": self.human_color},
+                "config": {
+                    **self._config_dict(),
+                    "human_color": self.human_color,
+                    "adaptive": self.adaptive,
+                    "bot_strength": self.bot_strength,
+                    "bot_rating": self.bot_rating,
+                },
                 "rounds": [
                     {"round": rd["round"], "config": rd["config"], "summary": rd["summary"], "games": len(rd["games"])}
                     for rd in self.rounds
@@ -1944,6 +2057,97 @@ class RoomManager:
                 self._extra_allowed_executables[key] = real
         self._lock = threading.RLock()
         self._rooms: dict[str, MatchRoom] = {}
+        # Server-side adaptive bot strength state (starts at Lv.3 midpoint).
+        ladder = load_ladder_data(self.repo_root)
+        lv3 = next((lv for lv in ladder["levels"] if lv["level"] == 3), None)
+        self._adaptive_default_strength = int(lv3["strength"]) if lv3 else 50
+        self._adaptive_strength = self._adaptive_default_strength
+        self._adaptive_games = 0
+        self._adaptive_wins = 0
+        self._adaptive_losses = 0
+        self._adaptive_draws = 0
+        self._adaptive_history: list[dict[str, Any]] = []
+
+    def get_adaptive_state(self) -> dict[str, Any]:
+        """Return current server-side adaptive bot strength & Elo state."""
+        ladder = load_ladder_data(self.repo_root)
+        with self._lock:
+            s = self._adaptive_strength
+            elo = interpolate_elo_for_strength(ladder["points"], s)
+            return {
+                "strength": s,
+                "elo": elo,
+                "games": self._adaptive_games,
+                "wins": self._adaptive_wins,
+                "losses": self._adaptive_losses,
+                "draws": self._adaptive_draws,
+                "history": list(self._adaptive_history[-10:]),
+                "note": ladder["note"],
+            }
+
+    def update_adaptive_state(
+        self,
+        *,
+        strength: Optional[int] = None,
+        rating: Optional[float] = None,
+        reset: bool = False,
+    ) -> dict[str, Any]:
+        """Manually adjust or reset server-side adaptive strength state."""
+        ladder = load_ladder_data(self.repo_root)
+        with self._lock:
+            if reset:
+                self._adaptive_strength = self._adaptive_default_strength
+                self._adaptive_games = 0
+                self._adaptive_wins = 0
+                self._adaptive_losses = 0
+                self._adaptive_draws = 0
+                self._adaptive_history.clear()
+            if rating is not None:
+                self._adaptive_strength = interpolate_strength_for_elo(ladder["points"], float(rating))
+            if strength is not None:
+                self._adaptive_strength = max(0, min(100, int(strength)))
+        return self.get_adaptive_state()
+
+    def record_adaptive_result(self, human_won: Optional[bool], bot_strength: int) -> dict[str, Any]:
+        """Adjust server-side adaptive strength after a completed human-vs-bot game."""
+        ladder = load_ladder_data(self.repo_root)
+        with self._lock:
+            old_s = self._adaptive_strength
+            old_elo = interpolate_elo_for_strength(ladder["points"], old_s)
+            self._adaptive_games += 1
+            if human_won is True:
+                self._adaptive_wins += 1
+                target_elo = old_elo + 120
+                new_s = interpolate_strength_for_elo(ladder["points"], target_elo)
+                if new_s <= old_s and old_s < 100:
+                    new_s = min(100, old_s + 5)
+                outcome = "win"
+            elif human_won is False:
+                self._adaptive_losses += 1
+                target_elo = old_elo - 120
+                new_s = interpolate_strength_for_elo(ladder["points"], target_elo)
+                if new_s >= old_s and old_s > 0:
+                    new_s = max(0, old_s - 5)
+                outcome = "loss"
+            else:
+                self._adaptive_draws += 1
+                new_s = old_s
+                outcome = "draw"
+            self._adaptive_strength = max(0, min(100, int(new_s)))
+            new_elo = interpolate_elo_for_strength(ladder["points"], self._adaptive_strength)
+            self._adaptive_history.append(
+                {
+                    "game": self._adaptive_games,
+                    "outcome": outcome,
+                    "played_strength": bot_strength,
+                    "old_strength": old_s,
+                    "new_strength": self._adaptive_strength,
+                    "new_elo": new_elo,
+                }
+            )
+            if len(self._adaptive_history) > 20:
+                self._adaptive_history = self._adaptive_history[-20:]
+        return self.get_adaptive_state()
 
     def register_local_executable(self, executable: str) -> Optional[dict[str, Any]]:
         """Register a locally-picked executable path in the runtime allowlist."""
@@ -2068,6 +2272,10 @@ class RoomManager:
         if human_color not in ("BLACK", "WHITE"):
             return 400, {"error": "human_color must be 'BLACK' or 'WHITE'."}
 
+        adaptive = bool(body.get("adaptive", False)) and mode == "human_vs_bot"
+        bot_strength: Optional[int] = None
+        bot_rating: Optional[int] = None
+
         bot_a: Optional[BotConfig] = None
         bot_b: Optional[BotConfig] = None
         if is_local_mode:
@@ -2086,6 +2294,31 @@ class RoomManager:
                         args=("--debug",),
                         name="LocalBot",
                     )
+
+            if adaptive and bot_b is not None:
+                st_info = self.get_adaptive_state()
+                bot_strength = int(st_info["strength"])
+                bot_rating = int(st_info["elo"])
+                # Strip any existing --level / --strength flags and inject adaptive --strength.
+                cleaned_args: list[str] = []
+                i = 0
+                raw_args = list(bot_b.args)
+                while i < len(raw_args):
+                    tok = raw_args[i]
+                    if tok in ("--level", "--strength"):
+                        i += 2
+                        continue
+                    if tok.startswith("--level=") or tok.startswith("--strength="):
+                        i += 1
+                        continue
+                    cleaned_args.append(tok)
+                    i += 1
+                cleaned_args = ["--strength", str(bot_strength), *cleaned_args]
+                bot_b = BotConfig(
+                    executable=bot_b.executable,
+                    args=tuple(cleaned_args),
+                    name=f"적응형 봇 (레이팅 {bot_rating})",
+                )
 
             bot_a, err_a = self._validate_local_bot(bot_a)
             if err_a is not None:
@@ -2127,6 +2360,10 @@ class RoomManager:
                     bot_a=bot_a,
                     bot_b=bot_b,
                     initial_moves=initial_moves,
+                    adaptive=adaptive,
+                    bot_strength=bot_strength,
+                    bot_rating=bot_rating,
+                    on_human_game_finished=(self.record_adaptive_result if adaptive else None),
                 )
             except ValueError as exc:
                 return 400, {"error": str(exc)}

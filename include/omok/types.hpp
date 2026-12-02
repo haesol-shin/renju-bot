@@ -115,6 +115,11 @@ struct BotConfig {
     bool enableVcf = true;   // false => skip attack/defense VCF + VCT stages (pure Alpha-Beta).
     bool enableBook = true;  // false => OpeningBook disabled (--no-book).
     bool enablePonder = true;
+    int strength = 100;           // Continuous strength knob 0..100 (100 = full engine).
+    double rootTemp = 0.0;        // Softmax temperature for root sampling (0.0 = deterministic).
+    int rootTopK = 1;             // Top-K root candidates considered for softmax sampling.
+    double missFourBlockProb = 0.0;  // Probability of missing opponent's 4-in-a-row defense.
+    std::uint64_t seed = 0ULL;    // RNG seed (0 = time-based auto-seed when stochastic).
     bool analyze = false;
     int analyzeMs = 1650;
     int multiPv = 3;
@@ -166,6 +171,10 @@ struct SearchContext {
     int turnNumber = 1;
     bool enableVcf = true;
     bool enableBook = true;
+    double rootTemp = 0.0;
+    int rootTopK = 1;
+    double missFourBlockProb = 0.0;
+    std::uint64_t seed = 0ULL;
 };
 
 }  // namespace omok

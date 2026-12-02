@@ -234,6 +234,10 @@ int GameEngine::run(const BotConfig& config) {
             ctx.maxNodes = config.maxNodes;
             ctx.enableVcf = config.enableVcf;
             ctx.enableBook = config.enableBook;
+            ctx.rootTemp = config.rootTemp;
+            ctx.rootTopK = config.rootTopK;
+            ctx.missFourBlockProb = config.missFourBlockProb;
+            ctx.seed = config.seed;
             ctx.turnNumber = board_.moveCount() + 1;
 
             SearchResult searchResult = strategy_->chooseMove(board_, botStone, ctx);

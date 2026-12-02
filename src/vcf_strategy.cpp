@@ -102,6 +102,57 @@ std::uint64_t splitMix64(std::uint64_t& state) noexcept {
     return z ^ (z >> 31U);
 }
 
+std::uint64_t makeTurnRngState(std::uint64_t seed, std::uint64_t boardHash,
+                               int turnNumber) noexcept {
+    std::uint64_t s = seed;
+    if (s == 0ULL) {
+        thread_local std::uint64_t autoNonce = 0ULL;
+        ++autoNonce;
+        const auto ticks = static_cast<std::uint64_t>(Clock::now().time_since_epoch().count());
+        s = ticks ^ (autoNonce * 0x9E3779B97F4A7C15ULL);
+    }
+    s ^= boardHash * 0x9E3779B97F4A7C15ULL;
+    s ^= static_cast<std::uint64_t>(turnNumber) * 0xBF58476D1CE4E5B9ULL;
+    return splitMix64(s);
+}
+
+double nextUniform01(std::uint64_t& rng) noexcept {
+    return static_cast<double>(splitMix64(rng) >> 11U) * (1.0 / 9007199254740992.0);
+}
+
+std::size_t sampleSoftmaxIndex(const std::vector<ScoredMove>& pool, double temperature,
+                               std::uint64_t& rng) noexcept {
+    if (pool.size() <= 1U || temperature <= 0.0) {
+        return 0U;
+    }
+    constexpr int kScoreClamp = 30000;
+    int maxScore = std::clamp(pool.front().score, -kScoreClamp, kScoreClamp);
+    for (std::size_t i = 1U; i < pool.size(); ++i) {
+        maxScore = std::max(maxScore, std::clamp(pool[i].score, -kScoreClamp, kScoreClamp));
+    }
+    double sumW = 0.0;
+    std::vector<double> weights(pool.size(), 0.0);
+    for (std::size_t i = 0U; i < pool.size(); ++i) {
+        const double diff =
+            static_cast<double>(std::clamp(pool[i].score, -kScoreClamp, kScoreClamp) - maxScore);
+        const double scaled = diff / temperature;
+        const double w = (scaled < -60.0) ? 0.0 : std::exp(scaled);
+        weights[i] = w;
+        sumW += w;
+    }
+    if (sumW <= 0.0) {
+        return 0U;
+    }
+    double target = nextUniform01(rng) * sumW;
+    for (std::size_t i = 0U; i < weights.size(); ++i) {
+        target -= weights[i];
+        if (target <= 0.0) {
+            return i;
+        }
+    }
+    return weights.size() - 1U;
+}
+
 }  // namespace
 
 constexpr VcfSearchStrategy::OpenThreeMode VcfSearchStrategy::kOpenThreeMode =
@@ -1930,8 +1981,69 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
     work = board;
     mainWorker_.evaluator->reset(work);
 
-    if (candidates.size() == 1U ||
-        winChecker_.wouldWin(work, candidates.front(), sideToMove)) {
+    const bool hasImmediateWin = winChecker_.wouldWin(work, candidates.front(), sideToMove);
+    const Stone oppStone = opposite(sideToMove);
+
+    // Human-like mistake at low strength: probabilistic missed block of opponent's 4-in-a-row.
+    // Immediate 5-in-a-row is NEVER missed, and forbidden moves are NEVER played.
+    if (!hasImmediateWin && ctx.missFourBlockProb > 0.0 && board.moveCount() > 0 &&
+        winChecker_.wouldWin(work, candidates.front(), oppStone)) {
+        std::uint64_t rngState =
+            makeTurnRngState(ctx.seed, work.hashForSide(sideToMove), ctx.turnNumber);
+        if (nextUniform01(rngState) < ctx.missFourBlockProb) {
+            std::vector<ScoredMove> altPool;
+            altPool.reserve(32U);
+            for (int r = 0; r < Board::kSize; ++r) {
+                std::uint16_t bits =
+                    static_cast<std::uint16_t>(work.emptyRowMask(r) & work.dist2RowMask(r));
+                while (bits != 0U) {
+                    const int c = std::countr_zero(bits);
+                    bits = static_cast<std::uint16_t>(bits & (bits - 1U));
+                    const Move m{r, c};
+                    if (std::find(candidates.begin(), candidates.end(), m) != candidates.end()) {
+                        continue;
+                    }
+                    if (!isLegalMove(work, m, sideToMove)) {
+                        continue;
+                    }
+                    altPool.push_back(
+                        ScoredMove{m, moveGenerator_.heuristicMoveScore(work, m, sideToMove)});
+                }
+            }
+            if (!altPool.empty()) {
+                std::stable_sort(altPool.begin(), altPool.end(),
+                                 [](const ScoredMove& a, const ScoredMove& b) {
+                                     return a.score > b.score;
+                                 });
+                const std::size_t maxAlt =
+                    static_cast<std::size_t>(std::max(ctx.rootTopK, 4));
+                if (altPool.size() > maxAlt) {
+                    altPool.resize(maxAlt);
+                }
+                const std::size_t picked =
+                    sampleSoftmaxIndex(altPool, std::max(ctx.rootTemp, 500.0), rngState);
+                const Move m = altPool[picked].move;
+                work.makeMove(m, sideToMove);
+                mainWorker_.evaluator->onMakeMove(work, m, sideToMove);
+                const int score = -mainWorker_.evaluator->evaluateCurrent(oppStone);
+                work.unmakeMove();
+                mainWorker_.evaluator->onUnmakeMove(work, m, sideToMove);
+
+                result.move = m;
+                result.stats.depth = 1;
+                result.stats.nodes = 1ULL;
+                result.stats.score = score;
+                result.stats.pv = {m};
+                result.stats.topMoves = {ScoredMove{m, score}};
+                result.stats.ttHitRate = tt_.hitRate();
+                result.stats.timeMs = computeElapsedMs(startPoint);
+                result.stats.nps = computeSafeNps(result.stats.nodes, result.stats.timeMs);
+                return result;
+            }
+        }
+    }
+
+    if (candidates.size() == 1U || hasImmediateWin) {
         const Move m = candidates.front();
         work.makeMove(m, sideToMove);
         mainWorker_.evaluator->onMakeMove(work, m, sideToMove);
@@ -2612,7 +2724,11 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
                                  [](const ScoredMove& a, const ScoredMove& b) {
                                      return a.score > b.score;
                                  });
-                const std::size_t topN = std::min<std::size_t>(sorted.size(), 5U);
+                const std::size_t desiredTop =
+                    (ctx.rootTemp > 0.0 && ctx.rootTopK > 5)
+                        ? static_cast<std::size_t>(ctx.rootTopK)
+                        : 5U;
+                const std::size_t topN = std::min<std::size_t>(sorted.size(), desiredTop);
                 completedTopMoves.assign(sorted.begin(),
                                          sorted.begin() + static_cast<std::ptrdiff_t>(topN));
 
@@ -3026,6 +3142,74 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
             if (!accepted && bestResistanceMove.isValid() &&
                 isLegalMove(work, bestResistanceMove, sideToMove)) {
                 promoteSelectedMove(bestResistanceMove);
+            }
+        }
+    }
+
+    // 6. Optional root softmax sampling for continuous strength < 100.
+    // Bypassed completely when rootTemp <= 0.0 (strength == 100) or on immediate 5-in-a-row.
+    if (ctx.rootTemp > 0.0 && ctx.rootTopK > 1 &&
+        !winChecker_.wouldWin(work, completedMove, sideToMove)) {
+        const std::size_t maxPool = static_cast<std::size_t>(ctx.rootTopK);
+        std::vector<ScoredMove> samplePool;
+        samplePool.reserve(maxPool);
+
+        auto tryPush = [&](Move m, int score) {
+            if (samplePool.size() >= maxPool || !isLegalMove(work, m, sideToMove)) {
+                return;
+            }
+            for (const ScoredMove& existing : samplePool) {
+                if (existing.move == m) {
+                    return;
+                }
+            }
+            samplePool.push_back(ScoredMove{m, score});
+        };
+
+        tryPush(completedMove, completedScore);
+        for (const ScoredMove& sm : completedTopMoves) {
+            tryPush(sm.move, sm.score);
+        }
+        if (samplePool.size() < maxPool) {
+            for (const Move m : rootOrder) {
+                if (samplePool.size() >= maxPool) {
+                    break;
+                }
+                if (!isLegalMove(work, m, sideToMove)) {
+                    continue;
+                }
+                bool seen = false;
+                for (const ScoredMove& existing : samplePool) {
+                    if (existing.move == m) {
+                        seen = true;
+                        break;
+                    }
+                }
+                if (seen) {
+                    continue;
+                }
+                int estScore = 0;
+                const std::size_t ci = cellIndex(m);
+                if (hasPrevRootEstimate[ci]) {
+                    estScore = prevRootEstimate[ci];
+                } else if (work.makeMove(m, sideToMove)) {
+                    mainWorker_.evaluator->onMakeMove(work, m, sideToMove);
+                    estScore = -mainWorker_.evaluator->evaluateCurrent(opp);
+                    work.unmakeMove();
+                    mainWorker_.evaluator->onUnmakeMove(work, m, sideToMove);
+                }
+                samplePool.push_back(ScoredMove{m, estScore});
+            }
+        }
+
+        if (samplePool.size() >= 2U) {
+            std::uint64_t rngState =
+                makeTurnRngState(ctx.seed, work.hashForSide(sideToMove), ctx.turnNumber);
+            const std::size_t picked = sampleSoftmaxIndex(samplePool, ctx.rootTemp, rngState);
+            if (picked != 0U) {
+                completedMove = samplePool[picked].move;
+                completedScore = samplePool[picked].score;
+                completedPv = {completedMove};
             }
         }
     }

@@ -629,7 +629,18 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
                 info["bot_search_dirs"] = [str(d) for d in self.omok_server.extra_bot_dirs]
             info["remote_only"] = self.omok_server.remote_only
             info["embedded_bridge"] = local_allowed
+            info["adaptive"] = self.omok_server.room_manager.get_adaptive_state()
             self._send_json(HTTPStatus.OK, info)
+            return
+
+        if path == "/api/adaptive":
+            if self.omok_server.remote_only or not is_local:
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {"error": "로컬 실행 모드에서만 적응형 난이도 상태를 조회할 수 있습니다."},
+                )
+                return
+            self._send_json(HTTPStatus.OK, self.omok_server.room_manager.get_adaptive_state())
             return
 
         if path == "/api/bridge/status":
@@ -809,6 +820,36 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
         body, err = self._read_json_body()
         if err is not None or body is None:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": err or "Bad request"})
+            return
+
+        if path == "/api/adaptive":
+            if self.omok_server.remote_only or not is_local:
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {"error": "로컬 실행 모드에서만 적응형 난이도 설정을 변경할 수 있습니다."},
+                )
+                return
+            reset = bool(body.get("reset", False))
+            strength_val: Optional[int] = None
+            rating_val: Optional[float] = None
+            try:
+                if "strength" in body and body["strength"] is not None:
+                    strength_val = parse_strict_int(
+                        body["strength"], "strength", min_value=0, max_value=100
+                    )
+                if "rating" in body and body["rating"] is not None:
+                    if isinstance(body["rating"], bool):
+                        raise ValueError("rating must be a number.")
+                    rating_val = float(body["rating"])
+                    if not math.isfinite(rating_val):
+                        raise ValueError("rating must be finite.")
+            except (TypeError, ValueError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            updated = self.omok_server.room_manager.update_adaptive_state(
+                strength=strength_val, rating=rating_val, reset=reset
+            )
+            self._send_json(HTTPStatus.OK, updated)
             return
 
         if path == "/api/review":

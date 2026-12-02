@@ -925,13 +925,21 @@
         <div class="sub-box">
           <h4>상대 봇 설정</h4>
           <label class="field">
-            <span class="lbl">난이도 (레벨 1 ~ 5)</span>
+            <span class="lbl">난이도 (레벨 1 ~ 5 · 봇 레이팅)</span>
             <div class="level-slider-row">
               <input id="hBotLevel" type="range" min="1" max="5" step="1" value="3" />
-              <span id="hBotLevelVal" class="level-pill">Lv.3</span>
+              <span id="hBotLevelVal" class="level-pill">Lv.3 · 봇 레이팅 719</span>
             </div>
-            <div id="hBotLevelDesc" class="muted" style="font-size:11px; margin-top:3px;">Lv.3 — 중급 (균형 잡힌 탐색)</div>
+            <div id="hBotLevelDesc" class="muted" style="font-size:11px; margin-top:3px;">Lv.3 — 중급 · 봇 레이팅 719 (균형 잡힌 탐색)</div>
+            <div id="hBotRatingNote" class="muted" style="font-size:10px; margin-top:2px;">※ 우리 엔진 기준 상대 Elo (s=0 기준 0, 사람 레이팅과 다를 수 있음)</div>
           </label>
+          <div class="field" style="margin-top:6px;">
+            <div class="row-flex" style="justify-content:space-between; align-items:center;">
+              <label class="chk"><input id="hBotAdaptive" type="checkbox" /> 적응형 모드 (결과에 따라 자동 조정)</label>
+              <button type="button" class="btn btn-sm" id="hBotAdaptiveReset" title="적응형 레이팅 초기화">초기화</button>
+            </div>
+            <div id="hBotAdaptiveInfo" class="muted" style="font-size:11px; margin-top:3px;">적응형 현재: 봇 레이팅 719 (S59) · 0승 0패</div>
+          </div>
           <label class="field">
             <span class="lbl">상대 봇 선택</span>
             <div class="row-flex" style="flex-wrap:nowrap;">
@@ -940,10 +948,17 @@
             </div>
           </label>
           <details class="adv-details">
-            <summary>고급 설정 (전략 · 직접 경로 · CLI 인자)</summary>
+            <summary>고급 설정 (세부 레이팅 · 전략 · 직접 경로 · CLI 인자)</summary>
             <div class="adv-body">
+              <div class="field">
+                <label class="chk"><input id="hBotUseRating" type="checkbox" /> 세부 레이팅 슬라이더 직접 지정 (레이팅 → 세기 보간)</label>
+                <div class="level-slider-row" style="margin-top:4px;">
+                  <input id="hBotRating" type="range" min="0" max="1440" step="10" value="720" disabled />
+                  <span id="hBotRatingVal" class="level-pill">봇 레이팅 720 (S59)</span>
+                </div>
+              </div>
               <label class="field">
-                <span class="lbl">전략 (선택 시 레벨 무시)</span>
+                <span class="lbl">전략 (선택 시 레벨/레이팅 무시)</span>
                 <select id="hBotStrat"></select>
               </label>
               <label class="field">
@@ -2055,6 +2070,74 @@
     }
   }
 
+  function getLadderData() {
+    if (state.localBots && state.localBots.ladder && Array.isArray(state.localBots.ladder.points)) {
+      return state.localBots.ladder;
+    }
+    return {
+      points: [
+        { strength: 0, elo: 0 }, { strength: 32, elo: 359 }, { strength: 59, elo: 719 },
+        { strength: 91, elo: 1096 }, { strength: 100, elo: 1440 },
+      ],
+      levels: [
+        { level: 1, strength: 0, elo: 0 },
+        { level: 2, strength: 32, elo: 359 },
+        { level: 3, strength: 59, elo: 719 },
+        { level: 4, strength: 91, elo: 1096 },
+        { level: 5, strength: 100, elo: 1440 },
+      ],
+      min_elo: 0,
+      max_elo: 1440,
+      note: '우리 엔진 기준 상대 Elo (s=0 기준 0, 사람 레이팅과 다를 수 있음)',
+    };
+  }
+
+  function levelRatingFor(lv) {
+    const ladder = getLadderData();
+    const found = (ladder.levels || []).find(x => Number(x.level) === Number(lv));
+    return found ? Number(found.elo) : 0;
+  }
+
+  function interpolateStrengthForElo(targetElo) {
+    const pts = (getLadderData().points || []).slice().sort((a, b) => a.strength - b.strength);
+    if (!pts.length) return 50;
+    const mono = [];
+    let run = Number(pts[0].elo);
+    for (const p of pts) {
+      if (Number(p.elo) > run) run = Number(p.elo);
+      mono.push({ s: Number(p.strength), e: run });
+    }
+    const elo = Number(targetElo);
+    if (elo <= mono[0].e) return mono[0].s;
+    if (elo >= mono[mono.length - 1].e) return mono[mono.length - 1].s;
+    for (let i = 0; i < mono.length - 1; i++) {
+      const a = mono[i], b = mono[i + 1];
+      if (elo >= a.e && elo <= b.e && b.e > a.e) {
+        const t = (elo - a.e) / (b.e - a.e);
+        return Math.max(0, Math.min(100, Math.round(a.s + t * (b.s - a.s))));
+      }
+    }
+    return mono[mono.length - 1].s;
+  }
+
+  function syncAdaptiveUi() {
+    const adaptive = state.adaptiveState || (state.localBots && state.localBots.adaptive);
+    const infoEl = $('hBotAdaptiveInfo');
+    if (infoEl && adaptive) {
+      infoEl.textContent = `적응형 현재: 봇 레이팅 ${adaptive.elo} (S${adaptive.strength}) · ${adaptive.wins}승 ${adaptive.losses}패` +
+        (adaptive.draws ? ` ${adaptive.draws}무` : '');
+    }
+  }
+
+  async function refreshAdaptiveState() {
+    try {
+      const data = await api('GET', '/api/adaptive');
+      state.adaptiveState = data;
+      syncAdaptiveUi();
+      syncLevelUi('hBot');
+    } catch (_) {}
+  }
+
   function syncLevelUi(prefix) {
     const pathEl = $(prefix + 'Path');
     const selEl = $(prefix + 'Select');
@@ -2063,12 +2146,62 @@
     if (!slider || !badge) return;
     const exe = (pathEl ? pathEl.value.trim() : '') || (selEl ? selEl.value : '');
     const builtin = isBuiltinBot(exe);
-    slider.disabled = !builtin;
-    badge.textContent = builtin ? `Lv.${slider.value}` : '외부';
+    const isHBot = prefix === 'hBot';
+    const adaptiveEl = isHBot ? $('hBotAdaptive') : null;
+    const useRatingEl = isHBot ? $('hBotUseRating') : null;
+    const ratingSlider = isHBot ? $('hBotRating') : null;
+    const ratingBadge = isHBot ? $('hBotRatingVal') : null;
+
+    const adaptiveOn = Boolean(builtin && adaptiveEl && adaptiveEl.checked);
+    const customRatingOn = Boolean(builtin && !adaptiveOn && useRatingEl && useRatingEl.checked);
+
+    if (adaptiveEl) adaptiveEl.disabled = !builtin;
+    if (useRatingEl) useRatingEl.disabled = !builtin || adaptiveOn;
+    if (ratingSlider) {
+      const ladder = getLadderData();
+      ratingSlider.min = String(ladder.min_elo ?? 0);
+      ratingSlider.max = String(ladder.max_elo ?? 1440);
+      ratingSlider.disabled = !customRatingOn;
+      if (ratingBadge) {
+        const rVal = Number(ratingSlider.value || 0);
+        const sVal = interpolateStrengthForElo(rVal);
+        ratingBadge.textContent = `봇 레이팅 ${rVal} (S${sVal})`;
+      }
+    }
+
+    slider.disabled = !builtin || adaptiveOn || customRatingOn;
+    const rating = levelRatingFor(slider.value);
+    if (!builtin) {
+      badge.textContent = '외부';
+    } else if (adaptiveOn) {
+      const ad = state.adaptiveState || (state.localBots && state.localBots.adaptive);
+      badge.textContent = ad ? `적응형 · 봇 레이팅 ${ad.elo}` : '적응형';
+    } else if (customRatingOn && ratingSlider) {
+      const rVal = Number(ratingSlider.value || 0);
+      badge.textContent = `봇 레이팅 ${rVal}`;
+    } else {
+      badge.textContent = `Lv.${slider.value} · 봇 레이팅 ${rating}`;
+    }
+
     if ((prefix === 'hBot' || prefix === 'onlineBot') && $(prefix + 'LevelDesc')) {
-      $(prefix + 'LevelDesc').textContent = builtin
-        ? (LEVEL_DESCRIPTIONS[slider.value] || `Lv.${slider.value}`)
-        : '외부 사용자 봇 (내장 레벨 설정 미적용)';
+      if (!builtin) {
+        $(prefix + 'LevelDesc').textContent = '외부 사용자 봇 (내장 레벨 설정 미적용)';
+      } else if (adaptiveOn) {
+        const ad = state.adaptiveState || (state.localBots && state.localBots.adaptive);
+        $(prefix + 'LevelDesc').textContent = ad
+          ? `적응형 모드 — 현재 봇 레이팅 ${ad.elo} (S${ad.strength}), 대국 결과에 따라 자동 조정`
+          : '적응형 모드 — 대국 결과에 따라 봇 세기 자동 조정';
+      } else if (customRatingOn && ratingSlider) {
+        const rVal = Number(ratingSlider.value || 0);
+        const sVal = interpolateStrengthForElo(rVal);
+        $(prefix + 'LevelDesc').textContent = `세부 지정 — 봇 레이팅 ${rVal} (보간 세기 S${sVal})`;
+      } else {
+        const baseDesc = LEVEL_DESCRIPTIONS[slider.value] || `Lv.${slider.value}`;
+        $(prefix + 'LevelDesc').textContent = `${baseDesc} · 봇 레이팅 ${rating}`;
+      }
+    }
+    if (isHBot && $('hBotRatingNote')) {
+      $('hBotRatingNote').textContent = '※ ' + (getLadderData().note || '우리 엔진 기준 상대 Elo');
     }
   }
 
@@ -2189,6 +2322,8 @@
     try {
       const data = await api('GET', '/api/local-bots');
       state.localBots = data;
+      if (data.adaptive) state.adaptiveState = data.adaptive;
+      syncAdaptiveUi();
       const exeItems = (data.executables || []).map(e => ({ value: e.path, label: e.label }));
       const emptyLabel = exeItems.length ? null : '(봇 없음 — [업로드] 또는 [내 봇 연결] 이용)';
 
@@ -2248,6 +2383,27 @@
           $(prefix + 'Path').addEventListener('input', () => syncLevelUi(prefix));
         });
         $('onlineBotLevel').addEventListener('input', () => syncLevelUi('onlineBot'));
+        if ($('hBotAdaptive')) {
+          $('hBotAdaptive').addEventListener('change', () => syncLevelUi('hBot'));
+        }
+        if ($('hBotUseRating')) {
+          $('hBotUseRating').addEventListener('change', () => syncLevelUi('hBot'));
+        }
+        if ($('hBotRating')) {
+          $('hBotRating').addEventListener('input', () => syncLevelUi('hBot'));
+        }
+        if ($('hBotAdaptiveReset')) {
+          $('hBotAdaptiveReset').addEventListener('click', async () => {
+            try {
+              state.adaptiveState = await api('POST', '/api/adaptive', { reset: true });
+              syncAdaptiveUi();
+              syncLevelUi('hBot');
+              showToast('적응형 레이팅을 초기화했습니다.');
+            } catch (e) {
+              showToast(e.message || '초기화 실패', true);
+            }
+          });
+        }
         $('onlineBotSelect').addEventListener('change', () => syncLevelUi('onlineBot'));
         $('aSelect').addEventListener('change', () => syncExternalDefaults('a', 'aName'));
         $('bSelect').addEventListener('change', () => syncExternalDefaults('b', 'bName'));
@@ -2339,7 +2495,17 @@
     const executable = pathInput || selVal;
     const stratOverride = $(prefix + 'Strat').value;
     const slider = $(prefix + 'Level');
-    const strategy = stratOverride || (!slider.disabled ? `level:${slider.value}` : '');
+    const useRating = prefix === 'hBot' && $('hBotUseRating') && $('hBotUseRating').checked && !($('hBotAdaptive') && $('hBotAdaptive').checked);
+    let strategy = '';
+    if (stratOverride) {
+      strategy = stratOverride;
+    } else if (useRating && $('hBotRating') && isBuiltinBot(executable)) {
+      const rVal = Number($('hBotRating').value || 0);
+      const sVal = interpolateStrengthForElo(rVal);
+      strategy = `strength:${sVal}`;
+    } else if (!slider.disabled) {
+      strategy = `level:${slider.value}`;
+    }
     let args = $(prefix + 'Args').value.trim();
     const noBookEl = $(prefix + 'NoBook');
     if (noBookEl && noBookEl.checked && !args.includes('--no-book')) {
@@ -2369,6 +2535,9 @@
         return null;
       }
       payload.bot_b = bot;
+      if ($('hBotAdaptive') && $('hBotAdaptive').checked && isBuiltinBot(bot.executable)) {
+        payload.adaptive = true;
+      }
     } else if (state.mode === 'local_bot_vs_bot') {
       payload.bot_a = readBotSpec('a', 'BotA');
       payload.bot_b = readBotSpec('b', 'BotB');
@@ -3516,6 +3685,13 @@
       $('resultBannerReason').textContent = localizeReason(game.reason);
       $('btnRematch').classList.toggle('hidden', !(r && r.mode === 'human_vs_bot'));
       $('btnRematchSwap').classList.toggle('hidden', !(r && r.mode === 'human_vs_bot'));
+      if (r && r.config && r.config.adaptive) {
+        const doneKey = `${r.code}:${game.game_index}`;
+        if (state._lastAdaptiveRefresh !== doneKey) {
+          state._lastAdaptiveRefresh = doneKey;
+          refreshAdaptiveState();
+        }
+      }
     } else {
       $('resultBanner').classList.add('hidden');
       $('btnRematch').classList.add('hidden');

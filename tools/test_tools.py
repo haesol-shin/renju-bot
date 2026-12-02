@@ -1214,5 +1214,31 @@ class TestReview(unittest.TestCase):
             self.assertGreater(score_to_ep(1000, result['scale']), .5)
 
 
+class TestLadderCalibration(unittest.TestCase):
+    def test_interpolation_and_equal_spaced_levels(self) -> None:
+        from tools.ladder import (
+            interpolate_elo_for_strength,
+            interpolate_strength_for_elo,
+            select_equal_spaced_levels,
+        )
+
+        pts = [
+            {"strength": 0, "elo": 0.0},
+            {"strength": 50, "elo": 600.0},
+            {"strength": 100, "elo": 1600.0},
+        ]
+        self.assertEqual(interpolate_elo_for_strength(pts, 0), 0)
+        self.assertEqual(interpolate_elo_for_strength(pts, 25), 300)
+        self.assertEqual(interpolate_elo_for_strength(pts, 100), 1600)
+        self.assertEqual(interpolate_strength_for_elo(pts, 400.0), 33)
+        self.assertEqual(interpolate_strength_for_elo(pts, 1200.0), 80)
+
+        levels = select_equal_spaced_levels(pts, count=5)
+        self.assertEqual([lv["level"] for lv in levels], [1, 2, 3, 4, 5])
+        self.assertEqual(levels[0]["strength"], 0)
+        self.assertEqual(levels[-1]["strength"], 100)
+        self.assertTrue(all(levels[i]["strength"] < levels[i + 1]["strength"] for i in range(4)))
+
+
 if __name__ == "__main__":
     unittest.main()

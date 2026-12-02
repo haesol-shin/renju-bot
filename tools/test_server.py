@@ -1383,5 +1383,72 @@ print('{"done":true}',flush=True)
                 th.join(timeout=2)
 
 
+class StrengthAndAdaptiveServerTests(unittest.TestCase):
+    def test_strength_flags_and_adaptive_api(self) -> None:
+        from tools.server.engine import parse_bot_config, validate_local_bot_args
+
+        ok, err = validate_local_bot_args(["--strength", "45", "--seed", "12345", "--no-ponder"])
+        self.assertTrue(ok, err)
+        ok_bad, _ = validate_local_bot_args(["--strength", "101"])
+        self.assertFalse(ok_bad)
+
+        cfg_s = parse_bot_config({"executable": "omok_bot.exe", "strategy": "strength:42"}, "Bot")
+        self.assertIsNotNone(cfg_s)
+        assert cfg_s is not None
+        self.assertEqual(cfg_s.args[:2], ("--strength", "42"))
+
+        cfg_r = parse_bot_config({"executable": "omok_bot.exe", "strategy": "rating:720"}, "Bot")
+        self.assertIsNotNone(cfg_r)
+        assert cfg_r is not None
+        self.assertEqual(cfg_r.args[0], "--strength")
+        self.assertTrue(0 <= int(cfg_r.args[1]) <= 100)
+
+        with tempfile.TemporaryDirectory() as td:
+            server = create_server(port=0, quiet=True, bots_upload_dir=Path(td) / "bots", extra_bot_dirs=[])
+            th = threading.Thread(target=server.serve_forever, daemon=True)
+            th.start()
+            base = "http://127.0.0.1:" + str(server.server_address[1])
+
+            def req_json(method: str, path: str, payload: Any = None) -> tuple[int, dict[str, Any]]:
+                data = json.dumps(payload).encode("utf-8") if payload is not None else None
+                headers = {"Content-Type": "application/json"} if data is not None else {}
+                req = urllib.request.Request(base + path, data=data, headers=headers, method=method)
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    return resp.status, json.load(resp)
+
+            try:
+                st, bots_info = req_json("GET", "/api/local-bots")
+                self.assertEqual(st, 200)
+                self.assertIn("ladder", bots_info)
+                self.assertEqual(len(bots_info["ladder"]["levels"]), 5)
+                self.assertIn("adaptive", bots_info)
+
+                st, ad0 = req_json("GET", "/api/adaptive")
+                self.assertEqual(st, 200)
+                self.assertEqual(ad0["games"], 0)
+
+                st, ad1 = req_json("POST", "/api/adaptive", {"strength": 40})
+                self.assertEqual(st, 200)
+                self.assertEqual(ad1["strength"], 40)
+
+                # Simulate human win -> adaptive strength increases; human loss -> decreases.
+                ad_win = server.room_manager.record_adaptive_result(True, 40)
+                self.assertGreater(ad_win["strength"], 40)
+                self.assertEqual(ad_win["wins"], 1)
+
+                ad_loss = server.room_manager.record_adaptive_result(False, ad_win["strength"])
+                self.assertLess(ad_loss["strength"], ad_win["strength"])
+                self.assertEqual(ad_loss["losses"], 1)
+
+                st, ad_reset = req_json("POST", "/api/adaptive", {"reset": True})
+                self.assertEqual(st, 200)
+                self.assertEqual(ad_reset["games"], 0)
+            finally:
+                server.shutdown_rooms()
+                server.shutdown()
+                server.server_close()
+                th.join(timeout=2)
+
+
 if __name__ == "__main__":
     unittest.main()
