@@ -43,10 +43,34 @@ jobs:
     outputs:
       levels: ${{ steps.matrix.outputs.levels }}
       shards: ${{ steps.matrix.outputs.shards }}
+      sha: ${{ steps.resolve.outputs.sha }}
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
+      # actions/checkout cannot fetch an abbreviated SHA, so resolve the ref to a full one first.
+      - name: Resolve the ref to a full commit SHA
+        id: resolve
+        shell: bash
+        env:
+          REF: ${{ inputs.ref }}
+        run: |
+          sha=
+          for candidate in "$REF" "origin/$REF"; do
+            if sha=$(git rev-parse --verify --quiet "${candidate}^{commit}"); then
+              break
+            fi
+          done
+          if [ -z "$sha" ] && git fetch --no-tags origin -- "$REF" 2>/dev/null; then
+            sha=$(git rev-parse --verify --quiet FETCH_HEAD^{commit}) || sha=
+          fi
+          if [ -z "$sha" ]; then
+            echo "cannot resolve ref '$REF'" >&2
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "resolved $REF to $sha"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -84,6 +108,15 @@ jobs:
               raise SystemExit('games_per_shard must be a positive even integer')
           if len(levels) * shards > 256:
               raise SystemExit('rapfi_ms levels x shards must not exceed 256 jobs')
+          # Time bound: arena writes its JSONL only when a shard finishes, so a shard that hits
+          # timeout-minutes loses everything. Estimate a game at 80 plies, half ours (1.65 s hard
+          # limit) and half Rapfi (its slowest level), and keep the shard within 150 of the 180
+          # minutes (the rest covers setup, the Rapfi download, and the upload).
+          per_game = 40 * (1.65 + max(levels) / 1000) + 3
+          max_games = int(150 * 60 // per_game) // 2 * 2
+          if games > max_games:
+              raise SystemExit(f'games_per_shard {games} may not fit the 180 minute shard limit at '
+                               f'rapfi_ms {max(levels)}; use at most {max_games}')
           pairs = shards * games // 2
           openings = len(load_openings_file(DEFAULT_OPENINGS_FILE))
           if pairs > min(2000, openings):
@@ -94,12 +127,13 @@ jobs:
           PY
 
   build:
+    needs: prepare
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ needs.prepare.outputs.sha }}
           persist-credentials: false
       - name: Build the Release engine
         run: |

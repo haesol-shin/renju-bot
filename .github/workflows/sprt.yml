@@ -56,7 +56,36 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
+      # actions/checkout cannot fetch an abbreviated SHA, so resolve each ref to a full one first.
+      - name: Resolve refs to full commit SHAs
+        id: refs
+        shell: bash
+        env:
+          BASE_REF: ${{ inputs.base_ref }}
+          TEST_REF: ${{ inputs.test_ref }}
+        run: |
+          resolve() {
+            local sha
+            for candidate in "$1" "origin/$1"; do
+              if sha=$(git rev-parse --verify --quiet "${candidate}^{commit}"); then
+                echo "$sha"
+                return 0
+              fi
+            done
+            if git fetch --no-tags origin -- "$1" 2>/dev/null && sha=$(git rev-parse --verify --quiet FETCH_HEAD^{commit}); then
+              echo "$sha"
+              return 0
+            fi
+            echo "cannot resolve ref '$1'" >&2
+            return 1
+          }
+          base_sha=$(resolve "$BASE_REF")
+          test_sha=$(resolve "$TEST_REF")
+          echo "base_sha=$base_sha" >> "$GITHUB_OUTPUT"
+          echo "test_sha=$test_sha" >> "$GITHUB_OUTPUT"
+          echo "base=$base_sha test=$test_sha"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -100,12 +129,12 @@ jobs:
           PY
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.base_ref }}
+          ref: ${{ steps.refs.outputs.base_sha }}
           path: base-src
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.test_ref }}
+          ref: ${{ steps.refs.outputs.test_sha }}
           path: test-src
           persist-credentials: false
       - name: Build both Release engines
