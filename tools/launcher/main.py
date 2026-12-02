@@ -192,6 +192,7 @@ def main(argv: list[str] | None = None) -> int:
     repo = Path(__file__).resolve().parents[2]
     if not frozen() and str(repo) not in sys.path:
         sys.path.insert(0, str(repo))
+    from tools.launcher.tunnel import CloudflareTunnelManager
     from tools.server.app import create_server
 
     engine = locate_engine(ns.engine, settings, appdata, None if frozen() else repo)
@@ -204,7 +205,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"engine: {engine}")
     settings["engine"] = str(engine) if engine else settings.get("engine")
 
-    server = create_server(host="127.0.0.1", port=ns.port, repo_root=repo_root, quiet=True)
+    tunnel_mgr = CloudflareTunnelManager(binary_path=appdata / "bin" / "cloudflared.exe")
+    server = create_server(
+        host="127.0.0.1",
+        port=ns.port,
+        repo_root=repo_root,
+        quiet=True,
+        tunnel_manager=tunnel_mgr,
+    )
     wd = Watchdog(server, ns.keep_alive)
     server.heartbeat_hook = wd.hook
     port = server.server_address[1]

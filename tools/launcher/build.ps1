@@ -209,7 +209,7 @@ $nuitkaArgs = @(
     "--output-dir=$Dist", "--output-filename=Omok.exe",
     "--python-flag=no_docstrings", "--python-flag=no_asserts", "--python-flag=no_site",
     "--include-windows-runtime-dlls=yes",
-    "--include-package=tools.server", "--include-module=tools.renju_referee", "--include-module=tools.bridge", "--include-module=tools",
+    "--include-package=tools.server", "--include-package=tools.launcher", "--include-module=tools.renju_referee", "--include-module=tools.bridge", "--include-module=tools",
     "--include-data-dir=$StaticMin=tools/server/static",
     "--include-data-files=$Repo\tools\bridge.py=tools/bridge.py",
     "--company-name=Omok", "--product-name=Omok",

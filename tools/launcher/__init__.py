@@ -1,0 +1,1 @@
+"""Omok desktop launcher package."""

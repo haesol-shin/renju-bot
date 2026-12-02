@@ -72,6 +72,7 @@ _METRICS_FLOAT_FIELDS: tuple[str, ...] = ("time_ms", "nps", "score", "tt_hit_rat
 _METRICS_BOOL_FIELDS: tuple[str, ...] = ("vcf",)
 _MAX_PV_LEN = 16
 SLOT_LEASE_S = 45.0  # a remote slot with no poll/move for this long is considered gone
+DEFAULT_ROOM_IDLE_TIMEOUT_S = 1800.0  # expire inactive rooms after 30 minutes
 MAX_ROUNDS = 20
 _MAX_TOP_MOVES_LEN = 10
 
@@ -503,6 +504,7 @@ class MatchRoom:
         self.initial_moves: list[tuple[int, int]] = list(initial_moves or [])
 
         self.created_at = time.time()
+        self.last_activity = time.monotonic()
         self.status = "waiting"  # waiting | running | finished | stopped | error
         self.error_message = ""
         self.bot_thinking = False
@@ -574,8 +576,12 @@ class MatchRoom:
         if mode == "human_vs_bot":
             self._init_human_game(game_index=1)
 
+    def touch(self) -> None:
+        self.last_activity = time.monotonic()
+
     def _bump_seq(self) -> None:
         self.seq += 1
+        self.last_activity = time.monotonic()
 
     def _register_proc(self, proc: BotProcess) -> None:
         with self._lock:
@@ -1917,11 +1923,13 @@ class RoomManager:
         remote_only: bool = False,
         allowed_executables: Optional[Iterable[str | Path]] = None,
         trusted_executables: Optional[Iterable[str | Path]] = None,
+        room_idle_timeout_s: float = DEFAULT_ROOM_IDLE_TIMEOUT_S,
     ) -> None:
         # 	rusted_executables is programmatic-only (tests/embedding): such executables
         # skip CLI-flag validation. It is intentionally NOT exposed through the CLI.
         self.repo_root = repo_root or _REPO_ROOT
         self.remote_only = bool(remote_only)
+        self.room_idle_timeout_s = max(0.0, float(room_idle_timeout_s))
         self._trusted_keys: set[str] = set()
         self._extra_allowed_executables: dict[str, str] = {}
         for exe in trusted_executables or ():
@@ -2004,6 +2012,7 @@ class RoomManager:
         *,
         is_local_client: bool = True,
     ) -> tuple[int, dict[str, Any]]:
+        self.cleanup_expired_rooms()
         mode = str(body.get("mode") or "human_vs_bot").strip()
         if mode not in ("human_vs_bot", "local_bot_vs_bot", "remote_bot_vs_bot"):
             return 400, {"error": f"Invalid mode: {mode!r}"}
@@ -2125,9 +2134,31 @@ class RoomManager:
 
         return 201, {"code": code, "room": room.snapshot()}
 
-    def get_room(self, code: str) -> Optional[MatchRoom]:
+    def cleanup_expired_rooms(self, now: Optional[float] = None) -> list[str]:
+        """Stop and remove rooms that have been inactive for >= room_idle_timeout_s."""
+        if self.room_idle_timeout_s <= 0.0:
+            return []
+        cur = time.monotonic() if now is None else now
+        expired_items: list[tuple[str, MatchRoom]] = []
         with self._lock:
-            return self._rooms.get(code.strip().upper())
+            for code, room in list(self._rooms.items()):
+                if (cur - room.last_activity) >= self.room_idle_timeout_s:
+                    expired_items.append((code, room))
+                    del self._rooms[code]
+        for _code, room in expired_items:
+            try:
+                room.stop()
+            except Exception:
+                pass
+        return [code for code, _ in expired_items]
+
+    def get_room(self, code: str, *, touch: bool = True) -> Optional[MatchRoom]:
+        self.cleanup_expired_rooms()
+        with self._lock:
+            room = self._rooms.get(code.strip().upper())
+            if room is not None and touch:
+                room.touch()
+            return room
 
     def branch_human(
         self,

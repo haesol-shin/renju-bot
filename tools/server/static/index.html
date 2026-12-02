@@ -1063,8 +1063,39 @@
           <button type="button" class="tab-btn" data-online-tab="join">온라인 참가</button>
         </div>
 
-        <!-- Online Host: Room code loader -->
+        <!-- Online Host: Room code loader & Cloudflare Quick Tunnel -->
         <div id="onlineHostIntro">
+          <div id="tunnelHostBox" class="sub-box" style="margin-bottom: 10px;">
+            <div class="row-flex" style="justify-content: space-between; margin-bottom: 6px;">
+              <h4 style="margin:0;">외부 공개 (Cloudflare 터널)</h4>
+              <span id="tunnelStatusBadge" class="badge badge-neutral">대기 중</span>
+            </div>
+            <div id="tunnelMessageBox" class="muted" style="font-size:11px; margin-bottom:8px;">
+              다른 네트워크의 친구를 초대하려면 [온라인 방 열기]를 누르세요. (계정 불필요 · 임시 https 주소 생성)
+            </div>
+            <div id="tunnelProgressWrap" class="hidden" style="margin-bottom:8px;">
+              <div style="height:8px; background:rgba(148,163,184,0.2); border-radius:999px; overflow:hidden; margin-bottom:4px;">
+                <div id="tunnelProgressBar" style="height:100%; width:0%; background:var(--accent, #3b82f6); transition:width 0.2s;"></div>
+              </div>
+              <div id="tunnelProgressText" class="muted" style="font-size:11px;">0%</div>
+            </div>
+            <div id="tunnelErrorBox" class="notice-box hidden" style="background:rgba(239,68,68,0.14); border-color:rgba(239,68,68,0.5); color:#fecaca; font-size:11px; margin-bottom:8px;"></div>
+            <div class="row-flex" style="margin-bottom:6px;">
+              <button type="button" id="btnTunnelStart" class="btn btn-primary btn-sm" style="flex:1;">온라인 방 열기</button>
+              <button type="button" id="btnTunnelStop" class="btn btn-danger btn-sm" disabled>터널 중지</button>
+            </div>
+            <div id="tunnelActiveBox" class="hidden" style="margin-top:8px; padding-top:8px; border-top:1px solid rgba(148,163,184,0.2);">
+              <div class="muted" style="font-size:11px; margin-bottom:3px;">공개 주소</div>
+              <div class="row-flex" style="flex-wrap:nowrap; margin-bottom:8px;">
+                <input id="tunnelPublicUrl" type="text" readonly style="flex:1; font-size:11px;" />
+                <button type="button" id="btnCopyTunnelUrl" class="btn btn-sm">주소 복사</button>
+              </div>
+              <div class="muted" style="font-size:11px; margin-bottom:3px;">친구에게 보낼 안내 문구</div>
+              <textarea id="tunnelInviteText" readonly rows="4" style="width:100%; font-size:11px; resize:none; margin-bottom:6px;"></textarea>
+              <button type="button" id="btnCopyTunnelGuide" class="btn btn-primary btn-sm" style="width:100%;">안내 문구 복사 (주소 + 방 코드)</button>
+            </div>
+          </div>
+
           <div class="sub-box">
             <h4>방 코드로 바로 관전 입장</h4>
             <div class="row-flex" style="flex-wrap:nowrap;">
@@ -1439,6 +1470,8 @@
     humanBusy: false,
     quickUploadTarget: null,
     onlineReady: null,       // null = unknown, false = 404 (준비 중), true = available
+    tunnel: null,
+    tunnelPollTimer: null,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -1594,7 +1627,9 @@
     $('onlineJoinBox').classList.toggle('hidden', isHost);
     $('cfgMatchCommon').classList.toggle('hidden', !isHost);
     $('remoteLobbyCard').classList.toggle('hidden', !isHost);
-    if (!isHost) {
+    if (isHost) {
+      refreshTunnelStatus();
+    } else {
       refreshOnlineStatus();
     }
   }
@@ -1669,6 +1704,160 @@
   });
   document.querySelectorAll('#onlineSubTabs .tab-btn').forEach(btn => {
     btn.addEventListener('click', () => setOnlineSubTab(btn.dataset.onlineTab));
+  });
+
+  // ------------------------------------------------------------------
+  // Cloudflare Quick Tunnel API (/api/tunnel/status, /start, /stop)
+  // ------------------------------------------------------------------
+  function stopTunnelPolling() {
+    if (state.tunnelPollTimer) {
+      clearInterval(state.tunnelPollTimer);
+      state.tunnelPollTimer = null;
+    }
+  }
+
+  function startTunnelPolling(intervalMs = 600) {
+    stopTunnelPolling();
+    state.tunnelPollTimer = setInterval(() => {
+      if (state.view === 'online' && state.onlineSubTab === 'host') {
+        refreshTunnelStatus();
+      }
+    }, intervalMs);
+  }
+
+  function buildTunnelInviteGuide(publicUrl, roomCode) {
+    if (!publicUrl) return '';
+    if (roomCode) {
+      return [
+        '[오목 온라인 대전 초대]',
+        `접속 링크: ${publicUrl}/join/${roomCode}`,
+        `서버 주소: ${publicUrl}`,
+        `방 코드: ${roomCode}`,
+        '브라우저에서 링크를 열거나, Omok.exe [온라인 대전 → 온라인 참가]에 서버 주소와 방 코드를 입력하세요.',
+      ].join('\n');
+    }
+    return [
+      '[오목 온라인 대전 초대]',
+      `서버 주소: ${publicUrl}`,
+      '(온라인 방을 만들면 방 코드가 여기에 자동으로 표시됩니다.)',
+    ].join('\n');
+  }
+
+  function updateTunnelInviteBox() {
+    const pubUrl = (state.tunnel && state.tunnel.public_url) ? state.tunnel.public_url : '';
+    const active = Boolean(pubUrl);
+    $('tunnelActiveBox').classList.toggle('hidden', !active);
+    if (!active) return;
+    $('tunnelPublicUrl').value = pubUrl;
+    const code = (state.room && state.room.mode === 'remote_bot_vs_bot' && state.room.code) ? state.room.code : '';
+    $('tunnelInviteText').value = buildTunnelInviteGuide(pubUrl, code);
+  }
+
+  function renderTunnelStatus(data) {
+    state.tunnel = data;
+    const st = data.status || 'idle';
+    const label = data.status_label || st;
+    const badgeMap = {
+      idle: 'badge-neutral',
+      downloading: 'badge-blue',
+      starting: 'badge-blue',
+      running: 'badge-green',
+      stopping: 'badge-orange',
+      error: 'badge-red',
+    };
+    $('tunnelStatusBadge').textContent = label;
+    $('tunnelStatusBadge').className = 'badge ' + (badgeMap[st] || 'badge-neutral');
+    $('tunnelMessageBox').textContent = data.message || '';
+
+    const isDownloading = st === 'downloading';
+    $('tunnelProgressWrap').classList.toggle('hidden', !isDownloading);
+    if (isDownloading) {
+      const pct = Math.max(0, Math.min(100, Number(data.download_percent || 0)));
+      $('tunnelProgressBar').style.width = `${pct}%`;
+      const doneMb = ((data.download_bytes || 0) / (1024 * 1024)).toFixed(1);
+      const totMb = data.download_total ? ((data.download_total) / (1024 * 1024)).toFixed(1) : '?';
+      $('tunnelProgressText').textContent = `${pct}% (${doneMb} / ${totMb} MB)`;
+    }
+
+    const errText = (st === 'error') ? (data.error || data.message || '터널 오류가 발생했습니다.') : '';
+    $('tunnelErrorBox').classList.toggle('hidden', !errText);
+    $('tunnelErrorBox').textContent = errText;
+
+    const busy = Boolean(data.running) || st === 'stopping';
+    $('btnTunnelStart').disabled = busy;
+    $('btnTunnelStop').disabled = !(busy || st === 'running');
+
+    updateTunnelInviteBox();
+    renderRoomMeta();
+
+    if (st === 'downloading' || st === 'starting' || st === 'stopping') {
+      startTunnelPolling(500);
+    } else if (st === 'running') {
+      startTunnelPolling(3000);
+    } else {
+      stopTunnelPolling();
+    }
+  }
+
+  async function refreshTunnelStatus() {
+    try {
+      const data = await api('GET', '/api/tunnel/status');
+      $('tunnelHostBox').classList.remove('hidden');
+      renderTunnelStatus(data);
+    } catch (err) {
+      stopTunnelPolling();
+      if (err && (err.status === 403 || err.status === 404)) {
+        $('tunnelHostBox').classList.add('hidden');
+      }
+    }
+  }
+
+  $('btnTunnelStart').addEventListener('click', async () => {
+    $('btnTunnelStart').disabled = true;
+    try {
+      // Auto-create a remote room if none exists yet so room code + public URL appear together.
+      if (!state.room || state.room.mode !== 'remote_bot_vs_bot') {
+        const payload = buildRoomPayload();
+        if (payload) {
+          payload.mode = 'remote_bot_vs_bot';
+          const created = await api('POST', '/api/rooms', payload);
+          state.roomCode = created.code;
+          state.selectedGameIndex = null;
+          state.viewPly = null;
+          state.room = created.room;
+          startPolling();
+        }
+      }
+      const data = await api('POST', '/api/tunnel/start', {});
+      renderTunnelStatus(data);
+      showToast('온라인 방 공개 터널을 시작합니다.');
+    } catch (err) {
+      $('btnTunnelStart').disabled = false;
+      showToast('터널 시작 실패: ' + localizeError(err.message), true);
+    }
+  });
+
+  $('btnTunnelStop').addEventListener('click', async () => {
+    $('btnTunnelStop').disabled = true;
+    try {
+      const data = await api('POST', '/api/tunnel/stop', {});
+      renderTunnelStatus(data);
+      showToast('공개 터널을 중지했습니다.');
+    } catch (err) {
+      showToast('터널 중지 실패: ' + localizeError(err.message), true);
+    }
+  });
+
+  $('btnCopyTunnelUrl').addEventListener('click', () => {
+    const u = $('tunnelPublicUrl').value;
+    if (!u) return;
+    copyText(u, '공개 주소를 복사했습니다.');
+  });
+
+  $('btnCopyTunnelGuide').addEventListener('click', () => {
+    const txt = $('tunnelInviteText').value;
+    if (!txt) return;
+    copyText(txt, '친구 초대 안내 문구를 복사했습니다.');
   });
 
   // ------------------------------------------------------------------
@@ -2258,13 +2447,12 @@
   });
   $('btnCopyInvite').addEventListener('click', () => {
     if (!state.inviteLink) return;
-    const h = window.location.hostname;
-    const isLocal = h === 'localhost' || h === '127.0.0.1' || h === '::1';
+    const isLocal = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?\//i.test(state.inviteLink);
     copyText(
       state.inviteLink,
       isLocal
-        ? '초대 링크를 복사했습니다. (주의: localhost 주소는 외부 PC에서 열리지 않습니다)'
-        : '초대 링크를 복사했습니다.'
+        ? '초대 링크를 복사했습니다. (주의: localhost 주소는 외부 PC에서 열리지 않습니다. [온라인 방 열기]를 먼저 실행하세요)'
+        : '공개 초대 링크를 복사했습니다.'
     );
   });
   $('btnCopyBridgeCmd').addEventListener('click', () => {
@@ -3063,12 +3251,13 @@
         $('remoteLobbyCard').classList.remove('hidden');
       }
       $('remoteRoomCode').textContent = r.code;
-      const origin = window.location.origin;
+      const origin = (state.tunnel && state.tunnel.public_url) ? state.tunnel.public_url : window.location.origin;
       $('remoteUiCmd').textContent = `python bridge.py --ui --server ${origin} --room ${r.code}`;
-      $('linkLauncher').href = `/launch/${r.code}.bat`;
+      $('linkLauncher').href = `${origin}/launch/${r.code}.bat`;
       state.inviteLink = `${origin}/join/${r.code}`;
       $('remoteCmdPreview').textContent =
         `python bridge.py --server ${origin} --room ${r.code} --bot ./omok_bot.exe --name "내봇" --args "--debug"`;
+      updateTunnelInviteBox();
 
       const sA = r.slots.A;
       const sB = r.slots.B;

@@ -1084,5 +1084,99 @@ class TestBridgeModule(unittest.TestCase):
         self.assertEqual(events[0]["status_label"], "연결 중")
 
 
+class TestCloudflareTunnelUnit(unittest.TestCase):
+    def test_parse_tunnel_url_from_fake_stderr(self) -> None:
+        from tools.launcher.tunnel import parse_tunnel_url_from_line, parse_tunnel_url_from_text
+
+        fake_stderr = "\n".join(
+            [
+                "2026-12-02T03:00:00Z INF Thank you for trying Cloudflare Tunnel.",
+                "2026-12-02T03:00:01Z INF Requesting new quick Tunnel on trycloudflare.com...",
+                "2026-12-02T03:00:03Z INF +--------------------------------------------------------------------------------------------+",
+                "2026-12-02T03:00:03Z INF |  Your quick Tunnel has been created! Visit it at (it may take some time to be reachable):  |",
+                "2026-12-02T03:00:03Z INF |  https://warm-maple-omok-42.trycloudflare.com                                              |",
+                "2026-12-02T03:00:03Z INF +--------------------------------------------------------------------------------------------+",
+            ]
+        )
+        self.assertIsNone(parse_tunnel_url_from_line("INF Requesting new quick Tunnel on trycloudflare.com..."))
+        self.assertEqual(
+            parse_tunnel_url_from_text(fake_stderr),
+            "https://warm-maple-omok-42.trycloudflare.com",
+        )
+        self.assertIsNone(parse_tunnel_url_from_text("http://not-https.trycloudflare.com\nhttps://evil.example.com"))
+
+    def test_verify_pe_executable(self) -> None:
+        import struct
+        from tools.launcher.tunnel import verify_pe_executable
+
+        with tempfile.TemporaryDirectory() as td:
+            valid_pe = Path(td) / "valid.exe"
+            buf = bytearray(2048)
+            buf[0:2] = b"MZ"
+            struct.pack_into("<I", buf, 0x3C, 0x80)
+            buf[0x80:0x84] = b"PE\x00\x00"
+            struct.pack_into("<H", buf, 0x84, 0x8664)  # AMD64
+            valid_pe.write_bytes(bytes(buf))
+
+            ok, err = verify_pe_executable(valid_pe, min_bytes=1024)
+            self.assertTrue(ok, err)
+
+            # Too small fails
+            ok_small, err_small = verify_pe_executable(valid_pe, min_bytes=4096)
+            self.assertFalse(ok_small)
+            self.assertIn("크기", err_small)
+
+            # HTML error page fails MZ check
+            html_file = Path(td) / "bad.exe"
+            html_file.write_bytes(b"<html><body>404 Not Found</body></html>" + b" " * 2048)
+            ok_html, err_html = verify_pe_executable(html_file, min_bytes=1024)
+            self.assertFalse(ok_html)
+            self.assertIn("MZ", err_html)
+
+            # Corrupt PE signature fails
+            bad_pe = Path(td) / "bad_pe.exe"
+            buf2 = bytearray(buf)
+            buf2[0x80:0x84] = b"NOPE"
+            bad_pe.write_bytes(bytes(buf2))
+            ok_pe, err_pe = verify_pe_executable(bad_pe, min_bytes=1024)
+            self.assertFalse(ok_pe)
+            self.assertIn("PE", err_pe)
+
+    def test_classify_tunnel_error_korean_messages(self) -> None:
+        from tools.launcher.tunnel import classify_tunnel_error
+
+        code_fw, msg_fw = classify_tunnel_error(
+            ["ERR failed to request quick tunnel: dial tcp 198.41.192.7:443: i/o timeout"],
+            1,
+            timed_out=False,
+        )
+        self.assertEqual(code_fw, "firewall_blocked")
+        self.assertIn("방화벽", msg_fw)
+
+        code_to, msg_to = classify_tunnel_error([], None, timed_out=True)
+        self.assertEqual(code_to, "firewall_blocked")
+        self.assertIn("방화벽", msg_to)
+
+        code_st, msg_st = classify_tunnel_error(["unknown fatal error"], 1, timed_out=False)
+        self.assertEqual(code_st, "start_failed")
+        self.assertIn("시작에 실패", msg_st)
+
+    def test_ip_token_bucket_limiter(self) -> None:
+        from tools.server.app import IPTokenBucketLimiter
+
+        limiter = IPTokenBucketLimiter(capacity=3.0, refill_rate=1.0)
+        t0 = 100.0
+        self.assertEqual(limiter.allow("203.0.113.1", now=t0)[0], True)
+        self.assertEqual(limiter.allow("203.0.113.1", now=t0)[0], True)
+        self.assertEqual(limiter.allow("203.0.113.1", now=t0)[0], True)
+        ok, retry = limiter.allow("203.0.113.1", now=t0)
+        self.assertFalse(ok)
+        self.assertGreater(retry, 0.0)
+        # Different IP is independent
+        self.assertTrue(limiter.allow("203.0.113.2", now=t0)[0])
+        # After 1.1s refill, 1 token is available again
+        self.assertTrue(limiter.allow("203.0.113.1", now=t0 + 1.1)[0])
+
+
 if __name__ == "__main__":
     unittest.main()

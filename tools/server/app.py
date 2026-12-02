@@ -24,6 +24,7 @@ import re
 from pathlib import Path
 import sys
 import threading
+import time
 from typing import Any, Iterable, Optional
 import urllib.parse
 
@@ -33,8 +34,15 @@ _REPO_ROOT = _TOOLS_DIR.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
+from tools.launcher.tunnel import CloudflareTunnelManager
 from tools.renju_referee import MoveOutcome, RenjuBoard, in_bounds
-from tools.server.engine import EmbeddedBridgeManager, RoomManager, discover_local_bots, parse_strict_int
+from tools.server.engine import (
+    DEFAULT_ROOM_IDLE_TIMEOUT_S,
+    EmbeddedBridgeManager,
+    RoomManager,
+    discover_local_bots,
+    parse_strict_int,
+)
 from tools.server.experiments import EventError, ExperimentRegistry, valid_experiment_id
 
 
@@ -119,6 +127,76 @@ def _load_static_cached(path: Path, inject_heartbeat: bool = False) -> tuple[byt
 
 MAX_BOT_UPLOAD_BYTES = 100 * 1024 * 1024  # 100 MiB
 _UNSAFE_FILENAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+DEFAULT_RATE_LIMIT_CAPACITY = 30.0
+DEFAULT_RATE_LIMIT_REFILL = 5.0
+
+
+class IPTokenBucketLimiter:
+    """Thread-safe per-IP token bucket rate limiter to deter room-code brute forcing."""
+
+    def __init__(
+        self,
+        capacity: float = DEFAULT_RATE_LIMIT_CAPACITY,
+        refill_rate: float = DEFAULT_RATE_LIMIT_REFILL,
+        *,
+        max_buckets: int = 4096,
+    ) -> None:
+        self.capacity = max(1.0, float(capacity))
+        self.refill_rate = max(0.01, float(refill_rate))
+        self.max_buckets = max(64, int(max_buckets))
+        self._lock = threading.Lock()
+        # ip -> [tokens, last_ts]
+        self._buckets: dict[str, list[float]] = {}
+
+    def _prune_locked(self, now: float) -> None:
+        if len(self._buckets) <= self.max_buckets:
+            return
+        stale_cutoff = now - max(60.0, (self.capacity / self.refill_rate) * 4.0)
+        for key in [k for k, v in self._buckets.items() if v[1] < stale_cutoff]:
+            del self._buckets[key]
+        if len(self._buckets) > self.max_buckets:
+            oldest = sorted(self._buckets.items(), key=lambda kv: kv[1][1])
+            for key, _ in oldest[: len(self._buckets) - self.max_buckets]:
+                del self._buckets[key]
+
+    def allow(
+        self,
+        ip: str,
+        *,
+        cost: float = 1.0,
+        now: Optional[float] = None,
+    ) -> tuple[bool, float]:
+        cur = time.monotonic() if now is None else now
+        key = (ip or "unknown").strip() or "unknown"
+        with self._lock:
+            bucket = self._buckets.get(key)
+            if bucket is None:
+                tokens = self.capacity
+            else:
+                elapsed = max(0.0, cur - bucket[1])
+                tokens = min(self.capacity, bucket[0] + elapsed * self.refill_rate)
+            if tokens >= cost:
+                self._buckets[key] = [tokens - cost, cur]
+                self._prune_locked(cur)
+                return True, 0.0
+            self._buckets[key] = [tokens, cur]
+            retry_after = max(0.1, (cost - tokens) / self.refill_rate)
+            return False, retry_after
+
+    def consume(self, ip: str, *, cost: float = 2.0, now: Optional[float] = None) -> None:
+        """Deduct additional tokens (e.g. on 404 room-code probes) without going below 0."""
+        cur = time.monotonic() if now is None else now
+        key = (ip or "unknown").strip() or "unknown"
+        with self._lock:
+            bucket = self._buckets.get(key)
+            if bucket is None:
+                tokens = max(0.0, self.capacity - cost)
+            else:
+                elapsed = max(0.0, cur - bucket[1])
+                tokens = min(self.capacity, bucket[0] + elapsed * self.refill_rate)
+                tokens = max(0.0, tokens - cost)
+            self._buckets[key] = [tokens, cur]
+            self._prune_locked(cur)
 
 
 def default_user_bots_dir() -> Path:
@@ -173,6 +251,10 @@ class OmokHTTPServer(ThreadingHTTPServer):
         publish_token: Optional[str] = None,
         bots_upload_dir: Optional[Path] = None,
         extra_bot_dirs: Optional[Iterable[str | Path]] = None,
+        room_idle_timeout_s: float = DEFAULT_ROOM_IDLE_TIMEOUT_S,
+        rate_limit_capacity: float = DEFAULT_RATE_LIMIT_CAPACITY,
+        rate_limit_refill: float = DEFAULT_RATE_LIMIT_REFILL,
+        tunnel_manager: Optional[CloudflareTunnelManager] = None,
     ) -> None:
         self.repo_root = repo_root or _REPO_ROOT
         self.remote_only = bool(remote_only)
@@ -199,8 +281,16 @@ class OmokHTTPServer(ThreadingHTTPServer):
             remote_only=self.remote_only,
             allowed_executables=allowed_executables,
             trusted_executables=trusted_executables,
+            room_idle_timeout_s=room_idle_timeout_s,
         )
         self.bridge_manager = EmbeddedBridgeManager(self.room_manager)
+        self.tunnel_manager = (
+            tunnel_manager if tunnel_manager is not None else CloudflareTunnelManager()
+        )
+        self.rate_limiter = IPTokenBucketLimiter(
+            capacity=rate_limit_capacity,
+            refill_rate=rate_limit_refill,
+        )
         self.quiet = quiet
         # Set by the desktop launcher: hook(+1)/hook(-1) as a tab opens/closes its heartbeat
         # stream; also makes the index page open /api/heartbeat.
@@ -225,6 +315,7 @@ class OmokHTTPServer(ThreadingHTTPServer):
                 continue
 
     def shutdown_rooms(self) -> None:
+        self.tunnel_manager.shutdown()
         self.bridge_manager.shutdown()
         self.room_manager.shutdown_all()
 
@@ -256,6 +347,39 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
             return addr.is_loopback
         except ValueError:
             return host in ("127.0.0.1", "::1")
+
+    def _client_ip(self) -> str:
+        """Return the effective client IP (CF-Connecting-IP / X-Forwarded-For / peer address)."""
+        cf_ip = (self.headers.get("CF-Connecting-IP") or "").strip()
+        if cf_ip:
+            return cf_ip
+        xff = (self.headers.get("X-Forwarded-For") or "").strip()
+        if xff:
+            return xff.split(",", 1)[0].strip() or "unknown"
+        xri = (self.headers.get("X-Real-IP") or "").strip()
+        if xri:
+            return xri
+        return str(self.client_address[0]) if self.client_address else "unknown"
+
+    def _check_public_rate_limit(self, cost: float = 1.0) -> bool:
+        """Apply per-IP token bucket rate limiting for non-loopback/tunneled requests."""
+        allowed, retry_after = self.omok_server.rate_limiter.allow(self._client_ip(), cost=cost)
+        if not allowed:
+            self.close_connection = True
+            self._send_bytes(
+                HTTPStatus.TOO_MANY_REQUESTS,
+                json.dumps(
+                    {"error": "요청이 너무 많습니다. 잠시 후 다시 시도해 주세요."},
+                    ensure_ascii=False,
+                ).encode("utf-8"),
+                "application/json; charset=utf-8",
+                extra_headers={
+                    "Retry-After": str(max(1, int(math.ceil(retry_after)))),
+                    "Connection": "close",
+                },
+            )
+            return False
+        return True
 
     def _publish_allowed(self) -> bool:
         """Loopback-only; with --remote-only a matching X-Publish-Token is also mandatory."""
@@ -392,6 +516,10 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
         qs = urllib.parse.parse_qs(parsed.query)
+        is_local = self._is_direct_loopback_request()
+
+        if not is_local and not self._check_public_rate_limit():
+            return
 
         launch = re.fullmatch(r"/launch/([A-Za-z0-9]{4,6})\.bat", path)
         if launch:
@@ -399,7 +527,13 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
             if not re.fullmatch(r"[A-Za-z0-9.-]{1,253}(:\d{1,5})?", host):
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid Host header."})
                 return
-            scheme = "https" if self.headers.get("X-Forwarded-Proto") == "https" or host.endswith(".ts.net") else "http"
+            is_https = (
+                self.headers.get("X-Forwarded-Proto") == "https"
+                or host.endswith(".ts.net")
+                or host.endswith(".trycloudflare.com")
+                or bool(self.headers.get("CF-Connecting-IP"))
+            )
+            scheme = "https" if is_https else "http"
             self._send_bytes(
                 HTTPStatus.OK,
                 build_launcher_bat(f"{scheme}://{host}", launch.group(1).upper()).encode("utf-8"),
@@ -409,10 +543,16 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/heartbeat":
+            if not is_local:
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": "로컬 실행 환경에서만 사용할 수 있습니다."})
+                return
             self._serve_heartbeat()
             return
 
         if path == "/experiments":
+            if not is_local:
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": "외부 공개 모드에서는 실험 대시보드에 접근할 수 없습니다."})
+                return
             if not EXPERIMENTS_HTML_PATH.is_file():
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "experiments.html not found"})
                 return
@@ -420,10 +560,16 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/experiments":
+            if not is_local:
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": "외부 공개 모드에서는 실험 API에 접근할 수 없습니다."})
+                return
             self._send_json(HTTPStatus.OK, {"experiments": self.omok_server.experiments.list()})
             return
 
         if path.startswith("/api/experiments/"):
+            if not is_local:
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": "외부 공개 모드에서는 실험 API에 접근할 수 없습니다."})
+                return
             exp_id = urllib.parse.unquote(path[len("/api/experiments/") :]).strip("/")
             exp = self.omok_server.experiments.get(exp_id) if valid_experiment_id(exp_id) else None
             if exp is None:
@@ -439,7 +585,7 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
             self._send_static_file(
                 INDEX_HTML_PATH,
                 "text/html; charset=utf-8",
-                inject_heartbeat=(self.omok_server.heartbeat_hook is not None),
+                inject_heartbeat=(is_local and self.omok_server.heartbeat_hook is not None),
             )
             return
 
@@ -455,7 +601,13 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/local-bots":
-            local_allowed = (not self.omok_server.remote_only) and self._is_direct_loopback_request()
+            if not is_local:
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {"error": "외부 공개 접속에서는 로컬 봇 목록 및 경로 정보를 조회할 수 없습니다."},
+                )
+                return
+            local_allowed = not self.omok_server.remote_only
             if local_allowed:
                 self.omok_server.sync_extra_local_bots()
             info = self.omok_server.room_manager.list_local_bots()
@@ -470,7 +622,7 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/bridge/status":
-            if self.omok_server.remote_only or not self._is_direct_loopback_request():
+            if self.omok_server.remote_only or not is_local:
                 self._send_json(
                     HTTPStatus.FORBIDDEN,
                     {"error": "로컬 실행 모드에서만 원격 참가 브리지 상태를 조회할 수 있습니다."},
@@ -479,10 +631,28 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, self.omok_server.bridge_manager.status())
             return
 
+        if path == "/api/tunnel/status":
+            if self.omok_server.remote_only or not is_local:
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {"error": "로컬 실행 모드에서만 공개 터널 상태를 조회할 수 있습니다."},
+                )
+                return
+            self._send_json(HTTPStatus.OK, self.omok_server.tunnel_manager.status())
+            return
+
         round_route = re.fullmatch(r"/api/rooms/([A-Za-z0-9]{4,6})/rounds/(\d{1,3})", path)
         if round_route:
             room = self.omok_server.room_manager.get_room(round_route.group(1).upper())
-            detail = room.round_detail(int(round_route.group(2))) if room is not None else None
+            if room is None:
+                if not is_local:
+                    self.omok_server.rate_limiter.consume(self._client_ip(), cost=2.0)
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Round not found."})
+                return
+            if not is_local and room.mode != "remote_bot_vs_bot":
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": "원격 대국 방만 외부에서 조회할 수 있습니다."})
+                return
+            detail = room.round_detail(int(round_route.group(2)))
             if detail is None:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "Round not found."})
                 return
@@ -494,7 +664,12 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
             code, action = room_route
             room = self.omok_server.room_manager.get_room(code)
             if room is None:
+                if not is_local:
+                    self.omok_server.rate_limiter.consume(self._client_ip(), cost=2.0)
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Room {code!r} not found."})
+                return
+            if not is_local and room.mode != "remote_bot_vs_bot":
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": "원격 대국 방만 외부에서 조회할 수 있습니다."})
                 return
 
             if action == "":
@@ -530,9 +705,15 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
 
     def _handle_upload_local_bot(self, qs: dict[str, list[str]]) -> None:
         if self.omok_server.remote_only or not self._is_direct_loopback_request():
-            self._send_json(
+            self.close_connection = True
+            self._send_bytes(
                 HTTPStatus.FORBIDDEN,
-                {"error": "로컬 실행 모드에서만 봇 파일을 업로드할 수 있습니다."},
+                json.dumps(
+                    {"error": "로컬 실행 모드에서만 봇 파일을 업로드할 수 있습니다."},
+                    ensure_ascii=False,
+                ).encode("utf-8"),
+                "application/json; charset=utf-8",
+                extra_headers={"Connection": "close"},
             )
             return
 
@@ -605,6 +786,10 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
         qs = urllib.parse.parse_qs(parsed.query)
+        is_local = self._is_direct_loopback_request()
+
+        if not is_local and not self._check_public_rate_limit():
+            return
 
         if path == "/api/upload-local-bot":
             self._handle_upload_local_bot(qs)
@@ -629,7 +814,7 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path in ("/api/pick-local-bot", "/api/register-local-bot"):
-            if self.omok_server.remote_only or not self._is_direct_loopback_request():
+            if self.omok_server.remote_only or not is_local:
                 self._send_json(
                     HTTPStatus.FORBIDDEN,
                     {"error": "로컬 실행 모드에서만 내 봇을 연결할 수 있습니다."},
@@ -655,24 +840,53 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
         if path == "/api/bridge/start":
             status, payload = self.omok_server.bridge_manager.start(
                 body,
-                is_local_client=self._is_direct_loopback_request(),
+                is_local_client=is_local,
             )
             self._send_json(status, payload)
             return
 
         if path == "/api/bridge/stop":
             status, payload = self.omok_server.bridge_manager.stop(
-                is_local_client=self._is_direct_loopback_request(),
+                is_local_client=is_local,
             )
             self._send_json(status, payload)
             return
 
+        if path == "/api/tunnel/start":
+            if self.omok_server.remote_only or not is_local:
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {"error": "로컬 실행 모드에서만 공개 터널을 시작할 수 있습니다."},
+                )
+                return
+            port = int(self.omok_server.server_address[1])
+            status, payload = self.omok_server.tunnel_manager.start(port)
+            self._send_json(status, payload)
+            return
+
+        if path == "/api/tunnel/stop":
+            if self.omok_server.remote_only or not is_local:
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {"error": "로컬 실행 모드에서만 공개 터널을 중지할 수 있습니다."},
+                )
+                return
+            status, payload = self.omok_server.tunnel_manager.stop()
+            self._send_json(status, payload)
+            return
+
         if path == "/api/rooms":
-            if (not self.omok_server.remote_only) and self._is_direct_loopback_request():
+            if not is_local and not self.omok_server.remote_only:
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {"error": "외부 공개 접속에서는 새 방을 만들 수 없습니다. 방장에게 전달받은 방 코드로 참가해 주세요."},
+                )
+                return
+            if (not self.omok_server.remote_only) and is_local:
                 self.omok_server.sync_extra_local_bots()
             status, payload = self.omok_server.room_manager.create_room(
                 body,
-                is_local_client=self._is_direct_loopback_request(),
+                is_local_client=is_local,
             )
             self._send_json(status, payload)
             return
@@ -716,14 +930,37 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
                 status, payload = self.omok_server.room_manager.branch_human(
                     code,
                     body,
-                    is_local_client=self._is_direct_loopback_request(),
+                    is_local_client=is_local,
                 )
                 self._send_json(status, payload)
                 return
 
+            if not is_local and action in ("human-move", "undo"):
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {"error": "외부 공개 접속에서는 로컬 사람 대국 조작 API를 호출할 수 없습니다."},
+                )
+                return
+
+            if not is_local and not self.omok_server.remote_only and action in ("start", "stop"):
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {"error": "방장(로컬 호스트)만 대국을 시작하거나 중단할 수 있습니다."},
+                )
+                return
+
             room = self.omok_server.room_manager.get_room(code)
             if room is None:
+                if not is_local:
+                    self.omok_server.rate_limiter.consume(self._client_ip(), cost=2.0)
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Room {code!r} not found."})
+                return
+
+            if not is_local and room.mode != "remote_bot_vs_bot":
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {"error": "원격 대국 방만 외부에서 조작할 수 있습니다."},
+                )
                 return
 
             if action == "start":
@@ -788,6 +1025,10 @@ def create_server(
     publish_token: Optional[str] = None,
     bots_upload_dir: Optional[Path] = None,
     extra_bot_dirs: Optional[Iterable[str | Path]] = None,
+    room_idle_timeout_s: float = DEFAULT_ROOM_IDLE_TIMEOUT_S,
+    rate_limit_capacity: float = DEFAULT_RATE_LIMIT_CAPACITY,
+    rate_limit_refill: float = DEFAULT_RATE_LIMIT_REFILL,
+    tunnel_manager: Optional[CloudflareTunnelManager] = None,
 ) -> OmokHTTPServer:
     """Create a configured OmokHTTPServer instance."""
     return OmokHTTPServer(
@@ -800,6 +1041,10 @@ def create_server(
         publish_token=publish_token,
         bots_upload_dir=bots_upload_dir,
         extra_bot_dirs=extra_bot_dirs,
+        room_idle_timeout_s=room_idle_timeout_s,
+        rate_limit_capacity=rate_limit_capacity,
+        rate_limit_refill=rate_limit_refill,
+        tunnel_manager=tunnel_manager,
     )
 
 

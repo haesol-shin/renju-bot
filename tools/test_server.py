@@ -1080,6 +1080,262 @@ class MatchServerIntegrationTests(unittest.TestCase):
             remote_srv.server_close()
             r_th.join(timeout=2.0)
 
+    def _http_raw_url(
+        self,
+        base_url: str,
+        method: str,
+        path: str,
+        payload: dict | bytes | None = None,
+        headers: dict[str, str] | None = None,
+        timeout: float = 10.0,
+    ) -> tuple[int, dict[str, str], bytes]:
+        url = base_url + path
+        req_headers = dict(headers or {})
+        data: bytes | None = None
+        if isinstance(payload, bytes):
+            data = payload
+        elif payload is not None:
+            data = json.dumps(payload).encode("utf-8")
+            req_headers.setdefault("Content-Type", "application/json")
+        req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.status, dict(resp.headers.items()), resp.read()
+        except urllib.error.HTTPError as exc:
+            return exc.code, dict(exc.headers.items()), exc.read()
+
+    def test_tunnel_fake_stderr_lifecycle_and_error_states(self) -> None:
+        from tools.launcher.tunnel import CloudflareTunnelManager
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            fake_bin = td_path / "cloudflared.exe"
+            fake_bin.write_bytes(b"placeholder")
+
+            ok_script = td_path / "fake_cloudflared_ok.py"
+            ok_script.write_text(
+                "import sys, time\n"
+                "sys.stderr.write('2026-12-02T03:00:00Z INF Requesting new quick Tunnel...\\n')\n"
+                "sys.stderr.write('2026-12-02T03:00:01Z INF | https://fake-omok-room.trycloudflare.com |\\n')\n"
+                "sys.stderr.flush()\n"
+                "time.sleep(30)\n",
+                encoding="utf-8",
+            )
+            fw_script = td_path / "fake_cloudflared_fw.py"
+            fw_script.write_text(
+                "import sys\n"
+                "sys.stderr.write('ERR failed to request quick tunnel: dial tcp 198.41.192.7:443: i/o timeout\\n')\n"
+                "sys.stderr.flush()\n"
+                "sys.exit(1)\n",
+                encoding="utf-8",
+            )
+
+            mgr = CloudflareTunnelManager(
+                binary_path=fake_bin,
+                command_factory=lambda _bin, _port: [sys.executable, str(ok_script)],
+                verify_binary=False,
+                startup_timeout_s=5.0,
+            )
+            srv = create_server(host="127.0.0.1", port=0, quiet=True, tunnel_manager=mgr)
+            url = f"http://127.0.0.1:{srv.server_address[1]}"
+            th = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+            th.start()
+            try:
+                st, body = self._http_json_url(url, "GET", "/api/tunnel/status")
+                self.assertEqual(st, 200)
+                self.assertEqual(body["status"], "idle")
+
+                st, _ = self._http_json_url(url, "POST", "/api/tunnel/start", {})
+                self.assertEqual(st, 200)
+
+                deadline = time.monotonic() + 5.0
+                cur = {}
+                while time.monotonic() < deadline:
+                    _, cur = self._http_json_url(url, "GET", "/api/tunnel/status")
+                    if cur.get("status") == "running":
+                        break
+                    time.sleep(0.05)
+                self.assertEqual(cur.get("status"), "running", cur)
+                self.assertEqual(cur.get("public_url"), "https://fake-omok-room.trycloudflare.com")
+                self.assertTrue(cur.get("active"))
+
+                st, stopped = self._http_json_url(url, "POST", "/api/tunnel/stop", {})
+                self.assertEqual(st, 200)
+                self.assertEqual(stopped["status"], "idle")
+                self.assertEqual(stopped["public_url"], "")
+            finally:
+                srv.shutdown_rooms()
+                srv.shutdown()
+                srv.server_close()
+                th.join(timeout=2.0)
+
+            # Firewall-blocked error classification through manager
+            mgr_fw = CloudflareTunnelManager(
+                binary_path=fake_bin,
+                command_factory=lambda _bin, _port: [sys.executable, str(fw_script)],
+                verify_binary=False,
+                startup_timeout_s=5.0,
+            )
+            try:
+                st, _ = mgr_fw.start(8000)
+                self.assertEqual(st, 200)
+                deadline = time.monotonic() + 5.0
+                snap = mgr_fw.status()
+                while time.monotonic() < deadline and snap["status"] != "error":
+                    time.sleep(0.05)
+                    snap = mgr_fw.status()
+                self.assertEqual(snap["status"], "error")
+                self.assertEqual(snap["error_code"], "firewall_blocked")
+                self.assertIn("방화벽", snap["error"])
+            finally:
+                mgr_fw.shutdown()
+
+    def test_public_tunnel_security_headers_403_and_allowlist(self) -> None:
+        # Create one remote room and one local human_vs_bot room from direct loopback
+        st, remote_created = self._http_json("POST", "/api/rooms", {"mode": "remote_bot_vs_bot", "games": 1})
+        self.assertEqual(st, 201)
+        remote_code = remote_created["code"]
+
+        st, local_created = self._http_json(
+            "POST",
+            "/api/rooms",
+            {
+                "mode": "human_vs_bot",
+                "games": 1,
+                "bot_b": {"executable": sys.executable, "args": f'"{self.mock_bot_path}"', "name": "LocalB"},
+            },
+        )
+        self.assertEqual(st, 201)
+        local_code = local_created["code"]
+
+        cf_hdrs = {"CF-Connecting-IP": "198.51.100.7", "Host": "demo-room.trycloudflare.com"}
+        xff_hdrs = {"X-Forwarded-For": "198.51.100.8"}
+
+        # 1) Allowed public/remote endpoints
+        st, _h, raw = self._http_raw_url(self.base_url, "GET", "/", headers=cf_hdrs)
+        self.assertEqual(st, 200)
+        self.assertNotIn(b"/api/heartbeat", raw)
+
+        st, _h, _raw = self._http_raw_url(self.base_url, "GET", "/bridge.py", headers=cf_hdrs)
+        self.assertEqual(st, 200)
+
+        st, _h, bat_raw = self._http_raw_url(self.base_url, "GET", f"/launch/{remote_code}.bat", headers=cf_hdrs)
+        self.assertEqual(st, 200)
+        self.assertIn(b"https://demo-room.trycloudflare.com", bat_raw)
+
+        st, _h, _raw = self._http_raw_url(self.base_url, "GET", f"/api/rooms/{remote_code}", headers=cf_hdrs)
+        self.assertEqual(st, 200)
+
+        st, _h, join_raw = self._http_raw_url(
+            self.base_url,
+            "POST",
+            f"/api/rooms/{remote_code}/join",
+            payload={"name": "FriendBot", "slot": "A"},
+            headers=cf_hdrs,
+        )
+        self.assertEqual(st, 200)
+        token = json.loads(join_raw.decode("utf-8"))["token"]
+
+        st, _h, _raw = self._http_raw_url(
+            self.base_url,
+            "POST",
+            f"/api/rooms/{remote_code}/leave",
+            payload={"token": token},
+            headers=cf_hdrs,
+        )
+        self.assertEqual(st, 200)
+
+        st, _h, _raw = self._http_raw_url(
+            self.base_url,
+            "POST",
+            "/api/forbidden",
+            payload={"moves": [[7, 7]]},
+            headers=cf_hdrs,
+        )
+        self.assertEqual(st, 200)
+
+        # 2) Sensitive APIs must ALL return 403 for CF-Connecting-IP and X-Forwarded-For
+        blocked_requests = [
+            ("GET", "/api/local-bots", None),
+            ("POST", "/api/upload-local-bot?filename=evil.exe", b"MZ" + b"\x00" * 64),
+            ("POST", "/api/register-local-bot", {"path": sys.executable}),
+            ("POST", "/api/pick-local-bot", {"path": sys.executable}),
+            ("GET", "/api/bridge/status", None),
+            ("POST", "/api/bridge/start", {"server_url": self.base_url, "room_code": remote_code}),
+            ("POST", "/api/bridge/stop", {}),
+            ("GET", "/api/tunnel/status", None),
+            ("POST", "/api/tunnel/start", {}),
+            ("POST", "/api/tunnel/stop", {}),
+            ("GET", "/api/heartbeat", None),
+            ("GET", "/experiments", None),
+            ("GET", "/api/experiments", None),
+            ("POST", "/api/rooms", {"mode": "human_vs_bot", "games": 1}),
+            ("POST", "/api/rooms", {"mode": "local_bot_vs_bot", "games": 1}),
+            ("POST", "/api/rooms", {"mode": "remote_bot_vs_bot", "games": 1}),
+            ("GET", f"/api/rooms/{local_code}", None),
+            ("POST", f"/api/rooms/{remote_code}/start", {}),
+            ("POST", f"/api/rooms/{remote_code}/stop", {}),
+            ("POST", f"/api/rooms/{local_code}/human-move", {"row": 7, "col": 7}),
+            ("POST", f"/api/rooms/{local_code}/undo", {}),
+            ("POST", f"/api/rooms/{local_code}/branch-human", {"ply": 0}),
+        ]
+        for idx, (method, path, payload) in enumerate(blocked_requests):
+            hdr = cf_hdrs if (idx % 2 == 0) else xff_hdrs
+            # Use unique IP per check so we test 403, not 429
+            hdr = dict(hdr)
+            if "CF-Connecting-IP" in hdr:
+                hdr["CF-Connecting-IP"] = f"198.51.100.{20 + idx}"
+            else:
+                hdr["X-Forwarded-For"] = f"198.51.100.{20 + idx}"
+            st, _h, raw = self._http_raw_url(self.base_url, method, path, payload=payload, headers=hdr)
+            self.assertEqual(st, 403, f"Expected 403 for {method} {path}, got {st}: {raw!r}")
+
+    def test_public_rate_limiting_and_room_idle_expiration(self) -> None:
+        srv = create_server(
+            host="127.0.0.1",
+            port=0,
+            quiet=True,
+            rate_limit_capacity=4.0,
+            rate_limit_refill=0.1,
+            room_idle_timeout_s=0.35,
+        )
+        url = f"http://127.0.0.1:{srv.server_address[1]}"
+        th = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        th.start()
+        try:
+            # 1) Rate limit triggers 429 on rapid room-code probes from a tunneled IP
+            attacker_hdr = {"CF-Connecting-IP": "203.0.113.55"}
+            statuses = []
+            last_hdrs: dict[str, str] = {}
+            for i in range(6):
+                st, hdrs, _raw = self._http_raw_url(url, "GET", f"/api/rooms/ZZ{i:02d}", headers=attacker_hdr)
+                statuses.append(st)
+                last_hdrs = hdrs
+            self.assertIn(429, statuses, f"Expected 429 in {statuses}")
+            self.assertIn("Retry-After", last_hdrs)
+
+            # A different IP is not rate-limited
+            other_hdr = {"CF-Connecting-IP": "203.0.113.56"}
+            st_other, _h, _raw = self._http_raw_url(url, "GET", "/", headers=other_hdr)
+            self.assertEqual(st_other, 200)
+
+            # 2) Inactive room expires after room_idle_timeout_s
+            st, created = self._http_json_url(url, "POST", "/api/rooms", {"mode": "remote_bot_vs_bot", "games": 1})
+            self.assertEqual(st, 201)
+            code = created["code"]
+
+            st_ok, _ = self._http_json_url(url, "GET", f"/api/rooms/{code}")
+            self.assertEqual(st_ok, 200)
+
+            time.sleep(0.45)
+            st_exp, _ = self._http_json_url(url, "GET", f"/api/rooms/{code}")
+            self.assertEqual(st_exp, 404)
+        finally:
+            srv.shutdown_rooms()
+            srv.shutdown()
+            srv.server_close()
+            th.join(timeout=2.0)
+
 
 if __name__ == "__main__":
     unittest.main()
