@@ -10,7 +10,7 @@ Renju (15x15, RIF rules) engine and desktop app. Pure search, no machine learnin
 - **RIF Renju rules**: exact-five priority for Black, overline, double-four (including same-line double-four), and recursive false double-three detection; five-or-more win for White with no forbidden moves.
 - **Parallel search**: iterative-deepening alpha-beta (PVS, aspiration windows, killer/history heuristics, LMR, safe RFP) with Lazy SMP and a lock-free transposition table.
 - **Pondering**: background search during the opponent's turn with strict per-turn deadline enforcement (1,650 ms hard cutoff under a 2.0 s turn limit).
-- **Tactical solvers**: attack/defense VCF, multi-step VCT, open-three reply restriction, and root safety verification. The experimental df-pn solver is opt-in in code and is not enabled in production.
+- **Tactical solvers**: attack/defense VCF, multi-step VCT, and open-three reply restriction. Root safety verification and the df-pn solver are opt-in in code; real-clock SPRT showed no gain (see [EXP-012](docs/experiments/010-actions-ltc-sprt.md)).
 - **Evaluation and openings**: incremental 4-direction threat-pattern evaluator (bitline LUTs, no neural networks or ML) and a D4-symmetry opening book.
 
 ### Desktop App & Web UI

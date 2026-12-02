@@ -21,9 +21,9 @@ static constexpr bool kEnableNullMove = false;
 static constexpr bool kEnableThreatAwarePruning = true;
 static constexpr bool kEnableDeferredTtMove = true;
 static constexpr bool kEnableLeafVcf = false;
-static constexpr bool kEnablePassThreatGating = true;
-static constexpr bool kEnableRootSafetyFilter = true;
-static constexpr bool kEnablePostVerification = true;
+static constexpr bool kEnablePassThreatGating = false;
+static constexpr bool kEnableRootSafetyFilter = false;
+static constexpr bool kEnablePostVerification = false;
 
 namespace {
 
