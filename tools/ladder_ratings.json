@@ -1,25 +1,84 @@
 {
-  "source": "L1 strength-to-Elo calibration ladder",
+  "source": "strength-to-Elo ladder, 200 games per adjacent pair (--threads 1 --no-ponder below 100, 7 workers)",
   "anchor_elo": 0.0,
   "step": 10,
+  "games_per_pair": 200,
   "points": [
-    {"strength": 0, "elo": 0.0},
-    {"strength": 10, "elo": 147.2},
-    {"strength": 20, "elo": 182.1},
-    {"strength": 30, "elo": 329.2},
-    {"strength": 40, "elo": 476.4},
-    {"strength": 50, "elo": 546.9},
-    {"strength": 60, "elo": 737.7},
-    {"strength": 70, "elo": 952.6},
-    {"strength": 80, "elo": 987.4},
-    {"strength": 90, "elo": 1057.9},
-    {"strength": 100, "elo": 1439.6}
+    {
+      "strength": 0,
+      "elo": 0.0
+    },
+    {
+      "strength": 10,
+      "elo": 66.8
+    },
+    {
+      "strength": 20,
+      "elo": 189.8
+    },
+    {
+      "strength": 30,
+      "elo": 349.6
+    },
+    {
+      "strength": 40,
+      "elo": 526.9
+    },
+    {
+      "strength": 50,
+      "elo": 695.3
+    },
+    {
+      "strength": 60,
+      "elo": 806.6
+    },
+    {
+      "strength": 70,
+      "elo": 884.3
+    },
+    {
+      "strength": 80,
+      "elo": 928.0
+    },
+    {
+      "strength": 90,
+      "elo": 1056.9
+    },
+    {
+      "strength": 100,
+      "elo": 1411.4
+    }
   ],
   "recommended_levels": [
-    {"level": 1, "strength": 0, "elo": 0, "target_elo": 0},
-    {"level": 2, "strength": 32, "elo": 359, "target_elo": 360},
-    {"level": 3, "strength": 59, "elo": 719, "target_elo": 720},
-    {"level": 4, "strength": 91, "elo": 1096, "target_elo": 1080},
-    {"level": 5, "strength": 100, "elo": 1440, "target_elo": 1440}
+    {
+      "level": 1,
+      "strength": 0,
+      "elo": 0,
+      "target_elo": 0
+    },
+    {
+      "level": 2,
+      "strength": 30,
+      "elo": 350,
+      "target_elo": 353
+    },
+    {
+      "level": 3,
+      "strength": 51,
+      "elo": 706,
+      "target_elo": 706
+    },
+    {
+      "level": 4,
+      "strength": 90,
+      "elo": 1057,
+      "target_elo": 1059
+    },
+    {
+      "level": 5,
+      "strength": 100,
+      "elo": 1411,
+      "target_elo": 1411
+    }
   ]
 }

@@ -928,9 +928,9 @@
             <span class="lbl">난이도 (레벨 1 ~ 5 · 봇 레이팅)</span>
             <div class="level-slider-row">
               <input id="hBotLevel" type="range" min="1" max="5" step="1" value="3" />
-              <span id="hBotLevelVal" class="level-pill">Lv.3 · 봇 레이팅 719</span>
+              <span id="hBotLevelVal" class="level-pill">Lv.3 · 봇 레이팅 706</span>
             </div>
-            <div id="hBotLevelDesc" class="muted" style="font-size:11px; margin-top:3px;">Lv.3 — 중급 · 봇 레이팅 719 (균형 잡힌 탐색)</div>
+            <div id="hBotLevelDesc" class="muted" style="font-size:11px; margin-top:3px;">Lv.3 — 중급 · 봇 레이팅 706 (균형 잡힌 탐색)</div>
             <div id="hBotRatingNote" class="muted" style="font-size:10px; margin-top:2px;">※ 우리 엔진 기준 상대 Elo (s=0 기준 0, 사람 레이팅과 다를 수 있음)</div>
           </label>
           <div class="field" style="margin-top:6px;">
@@ -938,7 +938,7 @@
               <label class="chk"><input id="hBotAdaptive" type="checkbox" /> 적응형 모드 (결과에 따라 자동 조정)</label>
               <button type="button" class="btn btn-sm" id="hBotAdaptiveReset" title="적응형 레이팅 초기화">초기화</button>
             </div>
-            <div id="hBotAdaptiveInfo" class="muted" style="font-size:11px; margin-top:3px;">적응형 현재: 봇 레이팅 719 (S59) · 0승 0패</div>
+            <div id="hBotAdaptiveInfo" class="muted" style="font-size:11px; margin-top:3px;">적응형 현재: 봇 레이팅 706 (S51) · 0승 0패</div>
           </div>
           <label class="field">
             <span class="lbl">상대 봇 선택</span>
@@ -953,8 +953,8 @@
               <div class="field">
                 <label class="chk"><input id="hBotUseRating" type="checkbox" /> 세부 레이팅 슬라이더 직접 지정 (레이팅 → 세기 보간)</label>
                 <div class="level-slider-row" style="margin-top:4px;">
-                  <input id="hBotRating" type="range" min="0" max="1440" step="10" value="720" disabled />
-                  <span id="hBotRatingVal" class="level-pill">봇 레이팅 720 (S59)</span>
+                  <input id="hBotRating" type="range" min="0" max="1410" step="10" value="710" disabled />
+                  <span id="hBotRatingVal" class="level-pill">봇 레이팅 710 (S51)</span>
                 </div>
               </div>
               <label class="field">
@@ -2078,18 +2078,20 @@
     }
     return {
       points: [
-        { strength: 0, elo: 0 }, { strength: 32, elo: 359 }, { strength: 59, elo: 719 },
-        { strength: 91, elo: 1096 }, { strength: 100, elo: 1440 },
+        { strength: 0, elo: 0 }, { strength: 10, elo: 67 }, { strength: 20, elo: 190 },
+        { strength: 30, elo: 350 }, { strength: 40, elo: 527 }, { strength: 50, elo: 695 },
+        { strength: 60, elo: 807 }, { strength: 70, elo: 884 }, { strength: 80, elo: 928 },
+        { strength: 90, elo: 1057 }, { strength: 100, elo: 1411 },
       ],
       levels: [
         { level: 1, strength: 0, elo: 0 },
-        { level: 2, strength: 32, elo: 359 },
-        { level: 3, strength: 59, elo: 719 },
-        { level: 4, strength: 91, elo: 1096 },
-        { level: 5, strength: 100, elo: 1440 },
+        { level: 2, strength: 30, elo: 350 },
+        { level: 3, strength: 51, elo: 706 },
+        { level: 4, strength: 90, elo: 1057 },
+        { level: 5, strength: 100, elo: 1411 },
       ],
       min_elo: 0,
-      max_elo: 1440,
+      max_elo: 1411,
       note: '우리 엔진 기준 상대 Elo (s=0 기준 0, 사람 레이팅과 다를 수 있음)',
     };
   }
@@ -2162,7 +2164,7 @@
     if (ratingSlider) {
       const ladder = getLadderData();
       ratingSlider.min = String(ladder.min_elo ?? 0);
-      ratingSlider.max = String(ladder.max_elo ?? 1440);
+      ratingSlider.max = String(ladder.max_elo ?? 1411);
       ratingSlider.disabled = !customRatingOn;
       if (ratingBadge) {
         const rVal = Number(ratingSlider.value || 0);

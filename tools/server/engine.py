@@ -75,16 +75,16 @@ _SAFE_STRATEGY_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 
 DEFAULT_LADDER_POINTS: tuple[dict[str, Any], ...] = (
     {"strength": 0, "elo": 0.0},
-    {"strength": 10, "elo": 147.2},
-    {"strength": 20, "elo": 182.1},
-    {"strength": 30, "elo": 329.2},
-    {"strength": 40, "elo": 476.4},
-    {"strength": 50, "elo": 546.9},
-    {"strength": 60, "elo": 737.7},
-    {"strength": 70, "elo": 952.6},
-    {"strength": 80, "elo": 987.4},
-    {"strength": 90, "elo": 1057.9},
-    {"strength": 100, "elo": 1439.6},
+    {"strength": 10, "elo": 66.8},
+    {"strength": 20, "elo": 189.8},
+    {"strength": 30, "elo": 349.6},
+    {"strength": 40, "elo": 526.9},
+    {"strength": 50, "elo": 695.3},
+    {"strength": 60, "elo": 806.6},
+    {"strength": 70, "elo": 884.3},
+    {"strength": 80, "elo": 928.0},
+    {"strength": 90, "elo": 1056.9},
+    {"strength": 100, "elo": 1411.4},
 )
 LADDER_RATING_NOTE = "우리 엔진 기준 상대 Elo (s=0 기준 0, 사람 레이팅과 다를 수 있음)"
 

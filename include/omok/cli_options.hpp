@@ -20,7 +20,7 @@ struct StrengthParams {
 };
 
 // Fixed --strength anchor points for --level 1..5 (calibrated from tools/ladder_ratings.json).
-inline constexpr std::array<int, 5> kLevelStrengths = {0, 32, 59, 91, 100};
+inline constexpr std::array<int, 5> kLevelStrengths = {0, 30, 51, 90, 100};
 
 // Computes continuous strength parameters for `strength` in 0..100 (clamped).
 // 100 reproduces the full engine (1650ms hard, 900ms soft, unlimited nodes, default threads,
