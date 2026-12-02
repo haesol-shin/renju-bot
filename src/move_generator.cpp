@@ -239,8 +239,114 @@ int CandidateMoveGenerator::evaluateDirectionalPotential(const Board& board, Mov
     return total;
 }
 
+CandidateMoveGenerator::Pattern4Context CandidateMoveGenerator::makeContext(
+    Stone sideToMove) const noexcept {
+    const Stone forbidden = renjuChecker_.ruleConfig().forbiddenStone;
+    const Stone opp = opposite(sideToMove);
+    Pattern4Context ctx;
+    ctx.side = sideToMove;
+    ctx.ownForbidden = (sideToMove == forbidden);
+    ctx.oppForbidden = (opp == forbidden);
+    ctx.own = &pattern4::LineLut::get(sideToMove, ctx.ownForbidden);
+    ctx.opp = &pattern4::LineLut::get(opp, ctx.oppForbidden);
+    ctx.ownGrade = &pattern4::CellGradeLut::get(ctx.ownForbidden);
+    ctx.oppGrade = &pattern4::CellGradeLut::get(ctx.oppForbidden);
+    return ctx;
+}
+
+int CandidateMoveGenerator::scoreCell(const Board& board, int r, int c,
+                                      const Pattern4Context& ctx, bool legalityKnown,
+                                      bool& illegal) const noexcept {
+    using pattern4::CellGradeLut;
+    using pattern4::Grade;
+    using pattern4::LineClass;
+
+    // Combo bonuses sit on top of the summed directional potentials (historical scale:
+    // five 100000, open four 18000, four 4000, open three 2600, closed three 400).
+    constexpr int kAttackFourThree = 3000;
+    constexpr int kAttackThreeThree = 2400;
+    constexpr int kAttackFourFour = 9000;    // 2 * 4000 + 9000 >= 16200 (open-four tier)
+    constexpr int kDefendFourThree = 2500;
+    constexpr int kDefendThreeThree = 2000;
+    constexpr int kDefendFourFour = 9500;    // 0.9 * 2 * 4000 + 9500 >= 16200
+    constexpr int kFalseThreeDiscount = 2600 - 400;  // second "open three" is not real
+
+    int attack = 0;
+    int defend = 0;
+    pattern4::DirPack ownPack = 0;
+    pattern4::DirPack oppPack = 0;
+    for (int dir = 0; dir < 4; ++dir) {
+        const std::uint64_t w = board.window11(r, c, dir);
+        const LineClass oc = ctx.own->classify(w);
+        attack += pattern4::kLinePotential[static_cast<std::size_t>(oc)];
+        ownPack = pattern4::setDirCode(ownPack, dir, pattern4::kThreatCode[static_cast<std::size_t>(oc)]);
+        const LineClass pc = ctx.opp->classify(w);
+        defend += pattern4::kLinePotential[static_cast<std::size_t>(pc)];
+        oppPack = pattern4::setDirCode(oppPack, dir, pattern4::kThreatCode[static_cast<std::size_t>(pc)]);
+    }
+
+    const std::uint8_t ownEntry = ctx.ownGrade->entry(ownPack);
+    const std::uint8_t oppEntry = ctx.oppGrade->entry(oppPack);
+    const Grade ownG = CellGradeLut::gradeOf(ownEntry);
+    const Grade oppG = CellGradeLut::gradeOf(oppEntry);
+
+    illegal = false;
+    bool falseThree = false;
+    if (ctx.ownForbidden) {
+        if (ownG == Grade::Forbidden) {
+            illegal = true;
+        } else if (CellGradeLut::maybeDoubleThree(ownEntry)) {
+            // Black 3-3 needs the recursive false-three analysis: only these rare cells hit the checker.
+            if (!legalityKnown && renjuChecker_.isForbidden(board, Move{r, c}, ctx.side)) {
+                illegal = true;
+            } else {
+                falseThree = true;
+            }
+        }
+    }
+
+    if (falseThree) {
+        attack -= kFalseThreeDiscount;
+    }
+    if (!illegal && pattern4::kEnableAttackComboBonus) {
+        if (ownG == Grade::FourThree) {
+            attack += kAttackFourThree;
+        } else if (ownG == Grade::ThreeThree && !ctx.ownForbidden) {
+            attack += kAttackThreeThree;
+        }
+    }
+    if (!illegal && pattern4::kEnableDoubleFourBoost && ownG == Grade::FourFour &&
+        !ctx.ownForbidden) {
+        attack += kAttackFourFour;
+    }
+
+    int defendTotal = (defend * 9) / 10;
+    if (pattern4::kEnableDefenseComboBonus) {
+        if (ctx.oppForbidden && oppG == Grade::Forbidden) {
+            defendTotal = 0;  // the forbidden colour cannot play there: nothing to defend
+        } else if (oppG == Grade::FourThree) {
+            defendTotal += kDefendFourThree;
+        } else if (oppG == Grade::ThreeThree && !ctx.oppForbidden) {
+            defendTotal += kDefendThreeThree;
+        } else if (oppG == Grade::FourFour && !ctx.oppForbidden && pattern4::kEnableDoubleFourBoost) {
+            defendTotal += kDefendFourFour;
+        }
+    }
+
+    const int dr = (r >= 7) ? (r - 7) : (7 - r);
+    const int dc = (c >= 7) ? (c - 7) : (7 - c);
+    const int total = attack + defendTotal + (7 - (dr > dc ? dr : dc)) * 4;
+    return illegal ? 0 : total;
+}
+
 int CandidateMoveGenerator::heuristicMoveScore(const Board& board, Move m,
                                                Stone sideToMove) const noexcept {
+    if constexpr (pattern4::kEnableCellGenerator) {
+        if (sideToMove == Stone::Black || sideToMove == Stone::White) {
+            bool illegal = false;
+            return scoreCell(board, m.r, m.c, makeContext(sideToMove), false, illegal);
+        }
+    }
     if (renjuChecker_.ruleConfig().forbiddenStone == Stone::Black) {
         const DirPotentialLut& lut = dirLut();
         if (sideToMove == Stone::Black) {
@@ -340,7 +446,28 @@ TacticalStatus CandidateMoveGenerator::generateForSearch(
         }
     };
 
-    if (renjuChecker_.ruleConfig().forbiddenStone == Stone::Black) {
+    if constexpr (pattern4::kEnableCellGenerator) {
+        const Pattern4Context ctx = makeContext(sideToMove);
+        const bool dropForbidden =
+            pattern4::kSkipForbiddenInLazyMode && lazyForbiddenCheck && ctx.ownForbidden;
+        for (int r = 0; r < Board::kSize; ++r) {
+            std::uint16_t bits =
+                static_cast<std::uint16_t>(board.emptyRowMask(r) & board.dist2RowMask(r));
+            while (bits != 0U) {
+                const int c = std::countr_zero(bits);
+                bits = static_cast<std::uint16_t>(bits & (bits - 1U));
+                if (needForbiddenCheck && renjuChecker_.isForbidden(board, Move{r, c}, sideToMove)) {
+                    continue;
+                }
+                bool illegal = false;
+                const int score = scoreCell(board, r, c, ctx, needForbiddenCheck, illegal);
+                if (illegal && dropForbidden) {
+                    continue;
+                }
+                outMoves[static_cast<std::size_t>(outCount++)] = ScoredMove{Move{r, c}, score};
+            }
+        }
+    } else if (renjuChecker_.ruleConfig().forbiddenStone == Stone::Black) {
         const DirPotentialLut& lut = dirLut();
         if (sideToMove == Stone::Black) {
             collectDist2(

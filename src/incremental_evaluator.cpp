@@ -79,7 +79,11 @@ void IncrementalPatternEvaluator::addPacked(PatternCounts& total, const PackedCo
 IncrementalPatternEvaluator::IncrementalPatternEvaluator(RuleConfig config) noexcept
     : config_(config),
       blackForbidOverline_(Stone::Black == config.forbiddenStone),
-      whiteForbidOverline_(Stone::White == config.forbiddenStone) {}
+      whiteForbidOverline_(Stone::White == config.forbiddenStone),
+      lineLut_{&pattern4::LineLut::get(Stone::Black, blackForbidOverline_),
+               &pattern4::LineLut::get(Stone::White, whiteForbidOverline_)},
+      gradeLut_{&pattern4::CellGradeLut::get(blackForbidOverline_),
+                &pattern4::CellGradeLut::get(whiteForbidOverline_)} {}
 
 int IncrementalPatternEvaluator::evaluate(const Board& board, Stone perspective) const {
     return PatternEvaluator(config_).evaluate(board, perspective);
@@ -167,8 +171,8 @@ TacticalSummary IncrementalPatternEvaluator::tacticalSummary(Stone perspective) 
     if (perspective == Stone::Empty) {
         return ts;
     }
-    const PatternCounts& own = (perspective == Stone::Black) ? totalBlack_ : totalWhite_;
-    const PatternCounts& opp = (perspective == Stone::Black) ? totalWhite_ : totalBlack_;
+    const PatternCounts own = effectiveCounts(perspective);
+    const PatternCounts opp = effectiveCounts(opposite(perspective));
     ts.ownFive = own.five;
     ts.oppFive = opp.five;
     ts.ownFour = own.openFour + own.closedFour;
@@ -178,6 +182,129 @@ TacticalSummary IncrementalPatternEvaluator::tacticalSummary(Stone perspective) 
     ts.ownClosedThree = own.closedThree;
     ts.oppClosedThree = opp.closedThree;
     return ts;
+}
+
+void IncrementalPatternEvaluator::updateCellDir(int cell, int dir, std::uint64_t w, bool log,
+                                                int mover) noexcept {
+    const bool centerEmpty = ((w >> 10U) & 0x3ULL) == 0ULL;
+    for (std::size_t ci = 0; ci < 2U; ++ci) {
+        pattern4::DirPack& pack = cellPack_[ci][static_cast<std::size_t>(cell)];
+        const std::uint8_t oldCode = pattern4::dirCode(pack, dir);
+        // A freshly placed stone only BLOCKS the other colour: its threats can vanish but never
+        // appear, so a zero code stays zero.
+        if (mover >= 0 && static_cast<int>(ci) != mover && oldCode == 0) {
+            continue;
+        }
+        std::uint8_t code = 0;
+        if (centerEmpty && lineLut_[ci]->mayThreaten(w)) {
+            code = pattern4::kThreatCode[static_cast<std::size_t>(lineLut_[ci]->classifyKnown(w))];
+        }
+        if (oldCode == code) {
+            continue;
+        }
+        if (log) {
+            cellLog_[static_cast<std::size_t>(cellLogTop_++)] =
+                CellUndoEntry{static_cast<std::uint8_t>(cell), static_cast<std::uint8_t>(ci), pack};
+        }
+        const pattern4::Grade oldGrade = pattern4::CellGradeLut::gradeOf(gradeLut_[ci]->entry(pack));
+        pack = pattern4::setDirCode(pack, dir, code);
+        const pattern4::Grade newGrade = pattern4::CellGradeLut::gradeOf(gradeLut_[ci]->entry(pack));
+        if (oldGrade != newGrade) {
+            pattern4::CellCounts& counts = cellCounts_[ci];
+            if (oldGrade != pattern4::Grade::None) {
+                --counts.n[static_cast<std::size_t>(oldGrade)];
+            }
+            if (newGrade != pattern4::Grade::None) {
+                ++counts.n[static_cast<std::size_t>(newGrade)];
+            }
+        }
+    }
+}
+
+void IncrementalPatternEvaluator::updateCellsAround(const Board& board, Move m, bool log,
+                                                    int mover) noexcept {
+    if constexpr (!pattern4::kEnableCellTable) {
+        return;
+    }
+    if (!m.isValid()) {
+        return;
+    }
+    for (int dir = 0; dir < 4; ++dir) {
+        std::uint64_t raw = 0ULL;
+        int p = 0;
+        int len = Board::kSize;
+        int r0 = 0;
+        int c0 = 0;
+        int dr = 0;
+        int dc = 0;
+        switch (dir) {
+            case 0:
+                raw = board.rowBits(m.r);
+                p = m.c;
+                r0 = m.r;
+                dc = 1;
+                break;
+            case 1:
+                raw = board.colBits(m.c);
+                p = m.r;
+                c0 = m.c;
+                dr = 1;
+                break;
+            case 2: {
+                raw = board.diag1Bits(m.c - m.r + (Board::kSize - 1));
+                p = (m.r < m.c) ? m.r : m.c;
+                len = Board::kSize - (m.c >= m.r ? m.c - m.r : m.r - m.c);
+                r0 = m.r - p;
+                c0 = m.c - p;
+                dr = 1;
+                dc = 1;
+                break;
+            }
+            default: {
+                const int sum = m.r + m.c;
+                raw = board.diag2Bits(sum);
+                p = (m.r < (Board::kSize - 1) - m.c) ? m.r : (Board::kSize - 1) - m.c;
+                len = (sum < Board::kSize) ? sum + 1 : 2 * Board::kSize - 1 - sum;
+                r0 = m.r - p;
+                c0 = m.c + p;
+                dr = 1;
+                dc = -1;
+                break;
+            }
+        }
+        if (len < 5) {
+            continue;
+        }
+        const int qLo = (p > 5) ? p - 5 : 0;
+        const int qHi = (p + 5 < len - 1) ? p + 5 : len - 1;
+        for (int q = qLo; q <= qHi; ++q) {
+            const std::uint64_t w = raw >> static_cast<unsigned>(2 * q);
+            // Occupied cells (other than the stone just placed) already hold zero codes.
+            if (mover >= 0 && q != p && ((w >> 10U) & 0x3ULL) != 0ULL) {
+                continue;
+            }
+            updateCellDir((r0 + q * dr) * Board::kSize + (c0 + q * dc), dir, w, log, mover);
+        }
+    }
+}
+
+PatternCounts IncrementalPatternEvaluator::effectiveCounts(Stone colour) const noexcept {
+    const bool black = (colour == Stone::Black);
+    PatternCounts counts = black ? totalBlack_ : totalWhite_;
+    if constexpr (pattern4::kEnableCellTable) {
+        PatternEvaluator::applyCellThreats(counts, cellCounts_[black ? 0U : 1U],
+                                           black ? blackForbidOverline_ : whiteForbidOverline_);
+    }
+    return counts;
+}
+
+pattern4::Grade IncrementalPatternEvaluator::cellGrade(Stone colour, Move m) const noexcept {
+    if (!m.isValid() || (colour != Stone::Black && colour != Stone::White)) {
+        return pattern4::Grade::None;
+    }
+    const std::size_t ci = (colour == Stone::Black) ? 0U : 1U;
+    return pattern4::CellGradeLut::gradeOf(gradeLut_[ci]->entry(
+        cellPack_[ci][static_cast<std::size_t>(m.r * Board::kSize + m.c)]));
 }
 
 void IncrementalPatternEvaluator::updateLinesThrough(const Board& board, Move m) noexcept {
@@ -225,6 +352,23 @@ void IncrementalPatternEvaluator::reset(const Board& board) {
             whiteCenter_ += bonus;
         }
     }
+
+    if constexpr (pattern4::kEnableCellTable) {
+        cellPack_[0].fill(0);
+        cellPack_[1].fill(0);
+        cellCounts_ = {};
+        cellLogTop_ = 0;
+        for (int r = 0; r < Board::kSize; ++r) {
+            for (int c = 0; c < Board::kSize; ++c) {
+                if (!board.isEmpty(r, c)) {
+                    continue;
+                }
+                for (int dir = 0; dir < 4; ++dir) {
+                    updateCellDir(r * Board::kSize + c, dir, board.window11(r, c, dir), false, -1);
+                }
+            }
+        }
+    }
 }
 
 void IncrementalPatternEvaluator::onMakeMove(const Board& board, Move m, Stone s) {
@@ -264,10 +408,17 @@ void IncrementalPatternEvaluator::onMakeMove(const Board& board, Move m, Stone s
                 saveAndUpdate(51 + (sum - 4));
             }
         }
+        if constexpr (pattern4::kEnableCellTable) {
+            u.prevCells = cellCounts_;
+            u.cellLogStart = static_cast<std::uint16_t>(cellLogTop_);
+            u.cellLogged = (cellLogTop_ + kMaxCellChangesPerMove <= kCellLogCapacity);
+            updateCellsAround(board, m, u.cellLogged, (s == Stone::Black) ? 0 : (s == Stone::White ? 1 : -1));
+        }
         return;
     }
 
     updateLinesThrough(board, m);
+    updateCellsAround(board, m, false, -1);
 }
 
 void IncrementalPatternEvaluator::onUnmakeMove(const Board& board, Move m, Stone s) {
@@ -287,24 +438,36 @@ void IncrementalPatternEvaluator::onUnmakeMove(const Board& board, Move m, Stone
         }
         totalBlack_ = u.prevTotalBlack;
         totalWhite_ = u.prevTotalWhite;
+        if constexpr (pattern4::kEnableCellTable) {
+            if (u.cellLogged) {
+                while (cellLogTop_ > u.cellLogStart) {
+                    const CellUndoEntry& e = cellLog_[static_cast<std::size_t>(--cellLogTop_)];
+                    cellPack_[e.colour][e.cell] = e.oldPack;
+                }
+                cellCounts_ = u.prevCells;
+            } else {
+                updateCellsAround(board, m, false, -1);
+            }
+        }
         return;
     }
 
     updateLinesThrough(board, m);
+    updateCellsAround(board, m, false, -1);
 }
 
 int IncrementalPatternEvaluator::evaluateCurrent(Stone perspective) const {
     if (perspective == Stone::Empty) {
         return 0;
     }
+    const PatternCounts black = effectiveCounts(Stone::Black);
+    const PatternCounts white = effectiveCounts(Stone::White);
     if (perspective == Stone::Black) {
-        return PatternEvaluator::scoreSideForColor(totalBlack_, totalWhite_, blackCenter_,
-                                                   whiteCenter_, Stone::Black,
-                                                   config_.forbiddenStone);
+        return PatternEvaluator::scoreSideForColor(black, white, blackCenter_, whiteCenter_,
+                                                   Stone::Black, config_.forbiddenStone);
     }
-    return PatternEvaluator::scoreSideForColor(totalWhite_, totalBlack_, whiteCenter_,
-                                               blackCenter_, Stone::White,
-                                               config_.forbiddenStone);
+    return PatternEvaluator::scoreSideForColor(white, black, whiteCenter_, blackCenter_,
+                                               Stone::White, config_.forbiddenStone);
 }
 
 }  // namespace omok

@@ -342,6 +342,22 @@ int PatternEvaluator::scoreSide(const PatternCounts& own, const PatternCounts& o
         score -= 500;
     }
 
+    // Combo cells (4-3; white 3-3 / 4-4): a cell where playing creates two threats at once.
+    // Own to move with no own open three (that carries the larger open-three bonus): the combo
+    // is a forced win only while the opponent has no counter-play (no three or four of its own;
+    // otherwise the bonus made counter-four defences look winning in tactical tests).
+    // Opponent combos: one or two cells are not penalised (the side to move can occupy one and the
+    // search sees the rest); three or more cannot be covered by a single move.
+    if constexpr (pattern4::kEnableComboCellEval) {
+        if (own.comboCells > 0 && own.openThree == 0 && opp.openThree == 0 &&
+            opp.closedThree == 0 && opp.closedFour == 0) {
+            score += 15000;
+        }
+        if (opp.comboCells >= 3) {
+            score -= 4500;
+        }
+    }
+
     return score;
 }
 
@@ -379,6 +395,23 @@ int PatternEvaluator::scoreSideForColor(const PatternCounts& own, const PatternC
     }
 
     return score;
+}
+
+void PatternEvaluator::applyCellThreats(PatternCounts& counts, const pattern4::CellCounts& cells,
+                                        bool forbiddenColour) noexcept {
+    if constexpr (pattern4::kEnableEffectiveThree) {
+        // A three is "open" only if some legal cell turns it into an open four. Dead threes
+        // and (Black) false threes whose four point is forbidden degrade to closed threes.
+        if (cells.count(pattern4::Grade::Flex4) == 0) {
+            counts.closedThree += counts.openThree;
+            counts.openThree = 0;
+        } else if (counts.openThree == 0) {
+            counts.openThree = 1;
+        }
+    }
+    if constexpr (pattern4::kEnableComboCellEval) {
+        counts.comboCells = cells.comboCells(forbiddenColour);
+    }
 }
 
 int PatternEvaluator::evaluate(const Board& board, Stone perspective) const {
@@ -463,6 +496,14 @@ int PatternEvaluator::evaluate(const Board& board, Stone perspective) const {
                 whiteCenter += bonus;
             }
         }
+    }
+
+    if constexpr (pattern4::kEnableCellTable) {
+        pattern4::CellCounts blackCells{};
+        pattern4::CellCounts whiteCells{};
+        pattern4::countCells(board, blackForbid, whiteForbid, blackCells, whiteCells);
+        applyCellThreats(blackCounts, blackCells, blackForbid);
+        applyCellThreats(whiteCounts, whiteCells, whiteForbid);
     }
 
     if (perspective == Stone::Black) {

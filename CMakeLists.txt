@@ -27,6 +27,7 @@ add_library(omok_core STATIC
     src/board.cpp
     src/win_checker.cpp
     src/renju_rule_checker.cpp
+    src/pattern4.cpp
     src/pattern_evaluator.cpp
     src/incremental_evaluator.cpp
     src/transposition_table.cpp
@@ -90,6 +91,11 @@ add_executable(test_exp009 tests/test_exp009.cpp)
 target_link_libraries(test_exp009 PRIVATE omok_core)
 apply_project_warnings(test_exp009)
 add_test(NAME exp009 COMMAND test_exp009)
+
+add_executable(test_pattern4 tests/test_pattern4.cpp)
+target_link_libraries(test_pattern4 PRIVATE omok_core)
+apply_project_warnings(test_pattern4)
+add_test(NAME pattern4 COMMAND test_pattern4)
 
 add_executable(test_puzzles tests/test_puzzles.cpp)
 target_link_libraries(test_puzzles PRIVATE omok_core)
