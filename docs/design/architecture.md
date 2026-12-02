@@ -220,3 +220,33 @@ include/omok/
 - `ExperimentRegistry` (`tools/server/experiments.py`): Thread-safe store that validates and accumulates experiment events. HTTP handlers depend only on the registry (SRP).
 - `ExperimentPublisher` (`tools/arena.py`): Event callback implementation invoked by `play_game`. Dispatches via a background queue (Observer style: the arena does not depend on delivery success).
 - `bridge.py --ui`: Local form -> `RemoteBridge` setup (separates UI from bridge logic).
+
+## 6. Engine Extension Architecture (M1-M4)
+
+The existing class structure (Section 1 UML) is preserved; the extensions below are confined to the internals of `VcfSearchStrategy` and the `VcfSearcher` layer (`GameEngine` and `IMoveStrategy` signatures remain unchanged, OCP).
+
+| Milestone | Structural Changes | Target |
+| --- | --- | --- |
+| M1 | Leaf VCF (both colors), VCF/VCT omission fixes, root safety check and final-move post-verification | `vcf_search`, `vcf_strategy` |
+| M2 | Per-cell `pattern4` shared across move generation, evaluation, and VCF; df-pn VCT searcher | `move_generator`, `pattern_evaluator`, `incremental_evaluator`, `vcf_search` |
+| M3 | Lazy SMP (per-thread `Board` copy and search state, shared `TranspositionTable`), pondering | `vcf_strategy`, `transposition_table` |
+| M4 | Opening book expansion, evaluation improvements | `opening_book`, evaluators |
+
+- **Threading Model**: Each search thread owns a local `Board` copy and its own Killer/History tables, sharing only the `TranspositionTable` (preserving the Section 4 board restoration invariant). `--threads 1` takes the exact single-threaded path as a single-threaded compatibility mode. To avoid data races, TT entries are read lock-free with key verification, and stop signals propagate via an atomic flag.
+- **Time Invariant Preserved**: Regardless of thread count, a single Deadline (1,650ms) is shared and every thread exits after periodic checks.
+- **Verification Pipeline**: Puzzle runner (`tests/`) -> STC (fixed-node) SPRT -> LTC SPRT; external engine matches connect to `tools/arena.py` via `tools/gomocup_adapter*` (pbrain).
+- **Rejected**: NMP (EXP-010), Texel/SPSA (could be interpreted as ML), MCTS.
+
+## 7. Distribution Architecture (`tools/`, outside core engine)
+
+```text
+Engine exe (static CRT, /MT /GL /LTCG)  <-  Launcher exe (Nuitka)
+                                             |- Local server (tools/server) + auto browser launch
+                                             |- Built-in bridge (join by room code)
+                                             `- Quick Tunnel (cloudflared, downloaded on first use) -> Online room
+```
+
+- The launcher lives in `tools/launcher/`, and user configuration is stored in `%APPDATA%`. A relay server is deferred.
+- Online rooms enforce access tokens, rate limiting, and room expiration.
+- Rejected: UPX (false-positive AV risk on executables), ngrok (external account dependency), port-forwarding as default path, P2P.
+- The principle of keeping networking code out of the core (`include/`, `src/`) is strictly maintained.

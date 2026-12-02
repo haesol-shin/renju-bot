@@ -146,6 +146,279 @@ omok::Board buildTwelvePlyBlackVcfBoard() {
     return b;
 }
 
+
+using omok::Board;
+using omok::Move;
+using omok::Stone;
+
+void placeAll(Board& b, Stone s, const std::vector<Move>& moves) {
+    for (const Move m : moves) {
+        EXPECT(b.makeMove(m, s));
+    }
+}
+
+omok::VcfLimits vcfLimits(int plies = 20, std::uint64_t nodes = 250000ULL) {
+    omok::VcfLimits l{};
+    l.maxPlies = plies;
+    l.maxNodes = nodes;
+    return l;
+}
+
+omok::VcfResult runVct(const Board& board, Stone attacker, const std::vector<Move>& cands,
+                       int vctDepth, std::uint64_t nodes = 200000ULL) {
+    omok::WinChecker win{};
+    omok::RenjuRuleChecker renju{};
+    omok::VcfSearcher searcher(win, renju);
+    omok::VcfLimits l{};
+    l.maxPlies = 10;
+    l.maxNodes = nodes;
+    l.maxVctDepth = vctDepth;
+    Board copy = board;
+    const omok::VcfResult res = searcher.findWinningVctInPlace(copy, attacker, cands, l);
+    EXPECT(copy.moveCount() == board.moveCount());  // board restored
+    return res;
+}
+
+// (a) A defender block that itself makes a four is not a dead end: the attacker blocks that four
+// and continues when the forced block is a winning move.
+void testVcfDefenderBlockMakesFour() {
+    omok::WinChecker win{};
+    omok::RenjuRuleChecker renju{};
+    omok::VcfSearcher searcher(win, renju);
+
+    auto build = [](bool withDiagonalPartner) {
+        Board b;
+        // White row 7 closed four-to-be: B(7,3) O(7,4..6) -> A=(7,7), forced block D=(7,8).
+        placeAll(b, Stone::Black, {{7, 3}});
+        placeAll(b, Stone::White, {{7, 4}, {7, 5}, {7, 6}});
+        // Black column 8 closed three: D=(7,8) makes a Black four whose only cell is G=(8,8).
+        placeAll(b, Stone::White, {{3, 8}});
+        placeAll(b, Stone::Black, {{4, 8}, {5, 8}, {6, 8}});
+        // White diagonal (6,6) . . (9,9): with A=(7,7), G=(8,8) becomes a White OPEN four.
+        placeAll(b, Stone::White, {{6, 6}});
+        if (withDiagonalPartner) {
+            placeAll(b, Stone::White, {{9, 9}});
+        }
+        return b;
+    };
+
+    {
+        Board b = build(true);
+        omok::Move w{};
+        EXPECT(!searcher.hasImmediateWin(b, Stone::White, w));
+        EXPECT(!searcher.hasImmediateWin(b, Stone::Black, w));
+        searcher.newTurn();
+        const omok::VcfResult res = searcher.findWinningVcf(b, Stone::White, vcfLimits());
+        EXPECT(res.found);
+        EXPECT(res.firstMove == Move(7, 7));
+        EXPECT(res.pv.size() >= 3U);
+        if (res.pv.size() >= 3U) {
+            EXPECT(res.pv[1] == Move(7, 8));  // forced block that makes the Black four
+            EXPECT(res.pv[2] == Move(8, 8));  // attacker's counter-block = open four
+        }
+    }
+    {
+        // Counter-example: without the diagonal partner the counter-block is only a quiet stone.
+        Board b = build(false);
+        searcher.newTurn();
+        EXPECT(!searcher.findWinningVcf(b, Stone::White, vcfLimits()).found);
+    }
+    {
+        // Counter-example: the Black four would be OPEN (top end free) -> White cannot block it.
+        Board b;
+        placeAll(b, Stone::Black, {{7, 3}});
+        placeAll(b, Stone::White, {{7, 4}, {7, 5}, {7, 6}, {6, 6}, {9, 9}});
+        placeAll(b, Stone::Black, {{4, 8}, {5, 8}, {6, 8}});
+        searcher.newTurn();
+        EXPECT(!searcher.findWinningVcf(b, Stone::White, vcfLimits()).found);
+    }
+}
+
+// Shared fixtures for the VCT tests: White double-three at (7,7); Black has far-away closed threes
+// (counter-four resources) that are harmless because every forced reply is a dead block.
+Board buildWhiteDoubleThree(int closedBlackThrees, bool blackOpenThree, bool secondWhiteThree) {
+    Board b;
+    placeAll(b, Stone::White, {{7, 5}, {7, 6}});
+    if (secondWhiteThree) {
+        placeAll(b, Stone::White, {{5, 7}, {6, 7}});
+    }
+    if (closedBlackThrees >= 1) {
+        placeAll(b, Stone::White, {{1, 0}});
+        placeAll(b, Stone::Black, {{1, 1}, {1, 2}, {1, 3}});
+    }
+    if (closedBlackThrees >= 2) {
+        placeAll(b, Stone::White, {{13, 0}});
+        placeAll(b, Stone::Black, {{13, 1}, {13, 2}, {13, 3}});
+    }
+    if (blackOpenThree) {
+        placeAll(b, Stone::Black, {{11, 6}, {11, 7}, {11, 8}});
+    }
+    return b;
+}
+
+// (b)(c) Counter-fours: any number of them, and a forced block that is not itself a four, must be
+// handled by re-entering the defender node instead of giving up.
+void testVctCounterFourGeneralization() {
+    const std::vector<Move> cands = {{7, 7}};
+
+    // Baseline: double three, no Black resources at all.
+    {
+        Board b = buildWhiteDoubleThree(0, false, true);
+        placeAll(b, Stone::Black, {{12, 12}});  // keep moveCount >= 5
+        const omok::VcfResult res = runVct(b, Stone::White, cands, 1);
+        EXPECT(res.found);
+        EXPECT(res.firstMove == Move(7, 7));
+    }
+    // (c) one Black closed three = 2 counter-four moves; White's forced block is a quiet stone.
+    {
+        Board b = buildWhiteDoubleThree(1, false, true);
+        const omok::VcfResult res = runVct(b, Stone::White, cands, 1);
+        EXPECT(res.found);
+        EXPECT(res.firstMove == Move(7, 7));
+    }
+    // (b) two closed threes = 4 counter-four moves (> 2 used to be skipped outright).
+    {
+        Board b = buildWhiteDoubleThree(2, false, true);
+        omok::WinChecker win{};
+        omok::RenjuRuleChecker renju{};
+        omok::VcfSearcher searcher(win, renju);
+        EXPECT(searcher.collectFourCreatingMoves(b, Stone::Black).size() > 2U);
+        const omok::VcfResult res = runVct(b, Stone::White, cands, 1);
+        EXPECT(res.found);
+        EXPECT(res.firstMove == Move(7, 7));
+    }
+    // Counter-example: a single open three is blocked by one defender stone.
+    {
+        Board b = buildWhiteDoubleThree(2, false, false);
+        EXPECT(!runVct(b, Stone::White, cands, 3).found);
+    }
+    // Counter-example: Black owns an open three; its open-four reply beats White's slow 3-3.
+    {
+        Board b = buildWhiteDoubleThree(2, true, true);
+        EXPECT(!runVct(b, Stone::White, cands, 3).found);
+    }
+}
+
+// (d) White open three whose every Black defence square is a forbidden point is a won trap.
+void testVctWhiteThreeAllDefensesForbidden() {
+    // White (7,1),(7,2) + (7,3) = open three whose only open-four move is (7,4). Black's blocks are
+    // (7,0), (7,4) and (7,5); each is made an overline point with a gapped Black line.
+    auto build = [](bool overline74) {
+        Board b;
+        placeAll(b, Stone::Black, {{4, 0}, {5, 0}, {6, 0}, {8, 0}, {9, 0}});  // (7,0): column
+        placeAll(b, Stone::Black, {{4, 5}, {5, 5}, {6, 5}, {8, 5}, {9, 5}});  // (7,5): column
+        if (overline74) {
+            placeAll(b, Stone::Black, {{4, 1}, {5, 2}, {6, 3}, {9, 6}});  // (7,4): diagonal
+        }
+        placeAll(b, Stone::White, {{7, 1}, {7, 2}});
+        placeAll(b, Stone::Black, {{7, 6}, {7, 7}});
+        return b;
+    };
+    omok::RenjuRuleChecker renju{};
+    const std::vector<Move> cands = {{7, 3}};
+    {
+        Board b = build(true);
+        EXPECT(renju.isForbidden(b, {7, 0}, Stone::Black));
+        EXPECT(renju.isForbidden(b, {7, 4}, Stone::Black));
+        EXPECT(renju.isForbidden(b, {7, 5}, Stone::Black));
+        const omok::VcfResult res = runVct(b, Stone::White, cands, 1);
+        EXPECT(res.found);
+        EXPECT(res.firstMove == Move(7, 3));
+    }
+    {
+        // Counter-example: (7,4) is a legal block, so the open three is simply defended.
+        Board b = build(false);
+        EXPECT(!renju.isForbidden(b, {7, 4}, Stone::Black));
+        EXPECT(renju.isForbidden(b, {7, 0}, Stone::Black));
+        EXPECT(renju.isForbidden(b, {7, 5}, Stone::Black));
+        EXPECT(!runVct(b, Stone::White, cands, 3).found);
+    }
+}
+
+Board buildGame2Move13() {
+    // Second recorded game, Black (the opponent) to play move 13.
+    const std::vector<Move> moves = {{7, 7}, {6, 6}, {5, 7}, {6, 7}, {6, 8}, {8, 6},
+                                     {4, 6}, {7, 9}, {5, 8}, {5, 6}, {7, 8}, {8, 8}};
+    Board b;
+    for (std::size_t i = 0; i < moves.size(); ++i) {
+        EXPECT(b.makeMove(moves[i], i % 2 == 0 ? Stone::Black : Stone::White));
+    }
+    return b;
+}
+
+// (e) Multi-step VCT: the recorded game-2 position needs two non-four threat levels.
+void testMultiStepVct() {
+    omok::WinChecker win{};
+    omok::RenjuRuleChecker renju{};
+    const Board b = buildGame2Move13();
+    const std::vector<Move> cands = {{4, 8}};
+
+    EXPECT(!runVct(b, Stone::Black, cands, 0).found);
+    EXPECT(!runVct(b, Stone::Black, cands, 1).found);  // one threat level is not enough
+
+    const auto t0 = omok::Clock::now();
+    const omok::VcfResult res = runVct(b, Stone::Black, cands, 3);
+    const auto ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(omok::Clock::now() - t0).count();
+    EXPECT(res.found);
+    EXPECT(ms < 1000);
+    if (!res.found) {
+        return;
+    }
+    EXPECT(b.isEmpty(res.firstMove));
+    EXPECT(!renju.isForbidden(b, res.firstMove, Stone::Black));
+
+    // Soundness cross-check: every legal White reply must still lose to a fresh VCT/VCF search.
+    omok::VcfSearcher verifier(win, renju);
+    Board after = b;
+    EXPECT(after.makeMove(res.firstMove, Stone::Black));
+    int replies = 0;
+    int refuted = 0;
+    for (int r = 0; r < omok::kBoardSize; ++r) {
+        for (int c = 0; c < omok::kBoardSize; ++c) {
+            if (!after.isEmpty(r, c)) {
+                continue;
+            }
+            ++replies;
+            Board sim = after;
+            EXPECT(sim.makeMove({r, c}, Stone::White));
+            omok::Move w{};
+            if (verifier.hasImmediateWin(sim, Stone::White, w)) {
+                // White four: Black must block its unique cell, then keep winning.
+                if (renju.isForbidden(sim, w, Stone::Black)) {
+                    continue;
+                }
+                EXPECT(sim.makeMove(w, Stone::Black));
+            }
+            verifier.newTurn();
+            omok::VcfLimits l{};
+            l.maxPlies = 10;
+            l.maxNodes = 400000ULL;
+            l.maxVctDepth = 3;
+            const omok::VcfResult again =
+                verifier.findWinningVctInPlace(sim, Stone::Black, {res.firstMove}, l);
+            if (again.found) {
+                ++refuted;
+            }
+        }
+    }
+    EXPECT(replies > 100);
+    EXPECT(refuted == replies);
+
+    // Counter-example: White owns an open three elsewhere -> a slow Black threat chain loses.
+    {
+        Board c = b;
+        placeAll(c, Stone::White, {{12, 2}, {12, 3}, {12, 4}});
+        EXPECT(!runVct(c, Stone::Black, cands, 3).found);
+    }
+}
+
+// (f) The four-candidate buffer holds every empty cell, so sorting always precedes any cut.
+void testVcfCandidateBufferNeverTruncates() {
+    static_assert(omok::VcfSearcher::kMaxFourCands >= static_cast<std::size_t>(omok::kBoardCells));
+    EXPECT(omok::VcfSearcher::kMaxFourCands >= static_cast<std::size_t>(omok::kBoardCells));
+}
+
 void testBasicTacticsOnV4() {
     omok::BotConfig cfg{};
     cfg.ttMb = 4;
@@ -685,6 +958,11 @@ int main() {
     testCounterFourDefenseVcfVerification();
     testWhiteForbiddenPointTrapPuzzles();
     testStrictTimeLimitOnV4();
+    testVcfDefenderBlockMakesFour();
+    testVctCounterFourGeneralization();
+    testVctWhiteThreeAllDefensesForbidden();
+    testMultiStepVct();
+    testVcfCandidateBufferNeverTruncates();
 
     std::cout << "test_tactics_advanced: " << gPassed << " passed, " << gFailed << " failed\n";
     return gFailed == 0 ? 0 : 1;

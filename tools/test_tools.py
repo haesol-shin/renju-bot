@@ -18,8 +18,10 @@ try:
         REASON_FORBIDDEN_BLACK,
         REASON_INVALID_MOVE,
         REASON_TIMEOUT,
+        PRESETS,
         BotConfig,
         SprtConfig,
+        _with_preset_args,
         build_match_schedule,
         compute_pentanomial_from_counts,
         compute_sprt_llr,
@@ -42,6 +44,7 @@ try:
         check_win,
         list_forbidden_points,
     )
+    from tools.pbrain import parse_opening_arg, parse_pbrain_move, rc_to_xy
 except ImportError:
     from arena import (  # type: ignore[no-redef]
         REASON_CRASH,
@@ -49,8 +52,10 @@ except ImportError:
         REASON_FORBIDDEN_BLACK,
         REASON_INVALID_MOVE,
         REASON_TIMEOUT,
+        PRESETS,
         BotConfig,
         SprtConfig,
+        _with_preset_args,
         build_match_schedule,
         compute_pentanomial_from_counts,
         compute_sprt_llr,
@@ -73,6 +78,7 @@ except ImportError:
         check_win,
         list_forbidden_points,
     )
+    from pbrain import parse_opening_arg, parse_pbrain_move, rc_to_xy  # type: ignore[no-redef]
 
 
 def _setup_board(
@@ -800,6 +806,91 @@ class TestArena(unittest.TestCase):
         self.assertIn("H1 accepted", text_out)
         self.assertIn("**SPRT**", md_out)
         self.assertIn("**H1 accepted**", md_out)
+
+
+_FAKE_PBRAIN_CODE = r"""
+import sys
+row = int(sys.argv[1])
+occupied = set()
+in_board = False
+sys.stderr.write("fake pbrain up\n")
+sys.stderr.flush()
+def reply():
+    for x in range(15):
+        if (x, row) not in occupied:
+            occupied.add((x, row))
+            print(f"{x},{row}", flush=True)
+            return
+for raw in sys.stdin:
+    line = raw.strip()
+    up = line.upper()
+    if in_board:
+        if up == "DONE":
+            in_board = False
+            reply()
+        else:
+            x, y, _f = line.split(",")
+            occupied.add((int(x), int(y)))
+    elif up.startswith("START"):
+        print("OK", flush=True)
+    elif up.startswith("INFO"):
+        if "rule" in line and line.split()[-1] != "4":
+            print("ERROR bad rule", flush=True)
+    elif up == "BEGIN":
+        reply()
+    elif up == "BOARD":
+        in_board = True
+    elif up.startswith("TURN"):
+        x, y = line.split()[1].split(",")
+        occupied.add((int(x), int(y)))
+        reply()
+    elif up == "END":
+        break
+"""
+
+
+def _fake_pbrain(name: str, row: int) -> BotConfig:
+    return BotConfig(
+        executable=sys.executable,
+        args=("-u", "-c", _FAKE_PBRAIN_CODE, str(row)),
+        name=name,
+        protocol="pbrain",
+    )
+
+
+class TestPbrain(unittest.TestCase):
+    def test_coordinate_conversion_and_opening_parse(self) -> None:
+        self.assertEqual(parse_pbrain_move("3,10"), (10, 3))  # x=col, y=row
+        self.assertEqual(rc_to_xy(10, 3), (3, 10))
+        self.assertIsNone(parse_pbrain_move("MESSAGE hi"))
+        self.assertEqual(parse_opening_arg("7,7;6,8;8,9"), [(7, 7), (6, 8), (8, 9)])
+        self.assertEqual(parse_opening_arg(None), [])
+
+    def test_pbrain_vs_stdin_bot_with_and_without_opening(self) -> None:
+        for mode in ("none", "suite"):
+            report = run_match(
+                bot_a=_fake_pbrain("Pb", 2),
+                bot_b=_mock_bot("Mock", "--row", "12"),
+                num_games=2,
+                swap=True,
+                opening_mode=mode,
+                time_limit_ms=3000,
+                quiet=True,
+            )
+            self.assertEqual(len(report.games), 2, mode)
+            for g in report.games:
+                self.assertEqual(g.reason, REASON_FIVE_IN_A_ROW, f"{mode}: {g.detail}")
+            self.assertGreaterEqual(report.bot_a.wins, 1, mode)  # pbrain wins whenever it moves first
+
+    def test_presets_inject_nodes_and_defaults(self) -> None:
+        self.assertEqual(
+            _with_preset_args((), "stdin", 5000, "stc"),
+            ("--time-ms", "20000", "--soft-time-ms", "20000", "--nodes", "5000"),
+        )
+        self.assertEqual(_with_preset_args(("--nodes", "9"), "stdin", 5000, None), ("--nodes", "9"))
+        self.assertEqual(_with_preset_args((), "pbrain", 5000, "stc"), ())
+        self.assertTrue(PRESETS["stc"]["nodes"] > 0 and PRESETS["stc"]["sprt"])
+        self.assertEqual(PRESETS["ltc"]["time_limit_ms"], 2000)
 
 
 if __name__ == "__main__":

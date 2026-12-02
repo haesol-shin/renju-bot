@@ -29,3 +29,5 @@ tools/out/
 
 # Local bridge form settings
 tools/bridge_config.json
+tools/engines/*
+!tools/engines/README.md

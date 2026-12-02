@@ -33,6 +33,11 @@ public:
     static constexpr int kAttackVcfCapMs = 250;
     static constexpr int kAttackVcfMaxPlies = 20;
     static constexpr int kDefenseVcfMaxPlies = 20;
+    // Leaf VCF (EXP-011): at depth-0 nodes (either side to move) holding an open three or two
+    // closed threes and with no four on board, a tiny capped VCF turns a forced win just beyond
+    // the horizon into a mate score.
+    static constexpr int kLeafVcfMaxPlies = 6;
+    static constexpr std::uint64_t kLeafVcfMaxNodes = 64ULL;
 
     VcfSearchStrategy(const WinChecker& winChecker, const RenjuRuleChecker& renjuChecker,
                       std::unique_ptr<ISearchEvaluator> evaluator,
@@ -64,6 +69,7 @@ private:
     int negamax(Board& board, Stone sideToMove, int depth, int alpha, int beta, int ply,
                 int extensions, bool allowNull = true);
     int qsearch(Board& board, Stone sideToMove, int alpha, int beta, int ply, int qDepth);
+    bool leafVcf(Board& board, Stone sideToMove, int ply, int& outScore);
     bool checkTimeout() noexcept;
     void recordKiller(int ply, Move m) noexcept;
     void recordHistory(Stone sideToMove, Move m, int depth) noexcept;
@@ -85,6 +91,7 @@ private:
     TimePoint softDeadline_{};
     std::uint64_t maxNodes_ = 0ULL;
     bool timeUp_ = false;
+    std::uint64_t nextTimeCheck_ = 0;
     bool enableVcf_ = true;
     std::uint64_t nodes_ = 0;
 

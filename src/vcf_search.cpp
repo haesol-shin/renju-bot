@@ -12,7 +12,8 @@ namespace omok {
 
 namespace {
 
-constexpr std::uint64_t kVcfTimeCheckMask = 255ULL;  // Check steady_clock every 256 nodes.
+constexpr std::uint64_t kVcfTimeCheckMask = 255ULL;  // Check steady_clock every 256 VCF nodes.
+constexpr std::uint64_t kVctTimeCheckMask = 7ULL;    // VCT nodes are far heavier: every 8 nodes.
 
 void appendUniqueLegal(const Board& board, const RenjuRuleChecker& renju, Stone side, Move m,
                        std::vector<Move>& out) {
@@ -32,7 +33,9 @@ void appendUniqueLegal(const Board& board, const RenjuRuleChecker& renju, Stone 
 VcfSearcher::VcfSearcher(const WinChecker& winChecker, const RenjuRuleChecker& renjuChecker)
     : winChecker_(winChecker),
       renjuChecker_(renjuChecker),
-      failCache_(kFailCacheSize) {}
+      failCache_(kFailCacheSize),
+      candBuf_(kMaxVcfPlies * kMaxFourCands),
+      vctBuf_(static_cast<std::size_t>(kVctMaxLevel) * static_cast<std::size_t>(kBoardCells)) {}
 
 void VcfSearcher::newTurn() noexcept {
     ++generation_;
@@ -50,7 +53,7 @@ bool VcfSearcher::checkAbort() noexcept {
         nodeLimitHit_ = true;
         return true;
     }
-    if (deadline_ != TimePoint{} && (nodes_ & kVcfTimeCheckMask) == 0ULL) {
+    if (deadline_ != TimePoint{} && (nodes_ & timeCheckMask_) == 0ULL) {
         if (Clock::now() >= deadline_) {
             timedOut_ = true;
             return true;
@@ -213,20 +216,22 @@ bool VcfSearcher::isForbiddenPointTrap(const Board& board, Move m, Stone attacke
     return renjuChecker_.isForbidden(copy, info.threats[0], defender);
 }
 
-bool VcfSearcher::createdImmediateWinThreat(const Board& board, Move lastMove,
-                                            Stone stone) const noexcept {
-    if (!lastMove.isValid() || stone == Stone::Empty) {
-        return false;
+int VcfSearcher::fiveCellsAround(const Board& board, Move last, Stone stone,
+                                 std::array<Move, 2>& out) const noexcept {
+    out = {kInvalidMove, kInvalidMove};
+    if (!last.isValid() || stone == Stone::Empty) {
+        return 0;
     }
-    const bool forbidOverline = (stone == renjuChecker_.ruleConfig().forbiddenStone);
+    const bool exactFive = (stone == renjuChecker_.ruleConfig().forbiddenStone);
+    int found = 0;
 
     for (const auto& [dr, dc] : kDirections) {
         for (int offset = -4; offset <= 4; ++offset) {
             if (offset == 0) {
                 continue;
             }
-            const int pr = lastMove.r + offset * dr;
-            const int pc = lastMove.c + offset * dc;
+            const int pr = last.r + offset * dr;
+            const int pc = last.c + offset * dc;
             if (!Board::isInBounds(pr, pc) || !board.isEmpty(pr, pc)) {
                 continue;
             }
@@ -247,19 +252,25 @@ bool VcfSearcher::createdImmediateWinThreat(const Board& board, Move lastMove,
                 c -= dc;
             }
 
-            if (forbidOverline) {
-                if (count == 5) {
-                    return true;
-                }
-            } else {
-                if (count >= 5) {
-                    return true;
+            if (exactFive ? count == 5 : count >= 5) {
+                const Move p{pr, pc};
+                if (found == 0) {
+                    out[0] = p;
+                    found = 1;
+                } else if (!(out[0] == p)) {
+                    out[1] = p;
+                    return 2;
                 }
             }
         }
     }
+    return found;
+}
 
-    return false;
+bool VcfSearcher::createdImmediateWinThreat(const Board& board, Move lastMove,
+                                            Stone stone) const noexcept {
+    std::array<Move, 2> cells{};
+    return fiveCellsAround(board, lastMove, stone, cells) > 0;
 }
 
 bool VcfSearcher::hasImmediateWin(const Board& board, Stone side, Move& outWinMove) const noexcept {
@@ -284,9 +295,9 @@ bool VcfSearcher::hasImmediateWin(const Board& board, Stone side, Move& outWinMo
     return false;
 }
 
-int VcfSearcher::generateFourCandidates(
-    const Board& board, Stone attacker, Move lastAttackerMove,
-    std::array<VcfCandidate, kMaxFourCands>& outCands) const noexcept {
+int VcfSearcher::generateFourCandidates(const Board& board, Stone attacker,
+                                        Move lastAttackerMove,
+                                        VcfCandidate* outCands) const noexcept {
     const bool forbidOverline = (attacker == renjuChecker_.ruleConfig().forbiddenStone);
     int count = 0;
 
@@ -319,10 +330,7 @@ int VcfSearcher::generateFourCandidates(
                 priority += (7 - centerDist) * 10;
             }
 
-            if (count >= static_cast<int>(kMaxFourCands)) {
-                return count;
-            }
-            outCands[static_cast<std::size_t>(count++)] = VcfCandidate{m, info, priority};
+            outCands[count++] = VcfCandidate{m, info, priority};
         }
     }
 
@@ -335,8 +343,8 @@ std::vector<Move> VcfSearcher::collectFourCreatingMoves(const Board& board, Ston
         return moves;
     }
 
-    std::array<VcfCandidate, kMaxFourCands> cands{};
-    const int count = generateFourCandidates(board, side, kInvalidMove, cands);
+    std::vector<VcfCandidate> cands(kMaxFourCands);
+    const int count = generateFourCandidates(board, side, kInvalidMove, cands.data());
     moves.reserve(static_cast<std::size_t>(count));
 
     for (int i = 0; i < count; ++i) {
@@ -346,6 +354,88 @@ std::vector<Move> VcfSearcher::collectFourCreatingMoves(const Board& board, Ston
         }
     }
     return moves;
+}
+
+bool VcfSearcher::playFour(Board& board, Stone attacker, Move m, const MoveThreatInfo& info,
+                           int ply, int maxPlies, std::array<Move, kMaxVcfPlies>& outPv,
+                           int& outPvLen, std::array<Move, 2>& outFinalThreats,
+                           int& outFinalThreatCount) {
+    const Stone defender = opposite(attacker);
+    const bool attackerIsForbiddenColor = (attacker == renjuChecker_.ruleConfig().forbiddenStone);
+    const bool defenderIsForbiddenColor = (defender == renjuChecker_.ruleConfig().forbiddenStone);
+
+    // The defender is forced to play `def` (unique five cell of the single four).
+    const Move def = info.threats[0];
+    if (!def.isValid() || !board.isEmpty(def)) {
+        return false;
+    }
+    if (!board.makeMove(m, attacker)) {
+        return false;
+    }
+
+    // White forbidden-point trap: the unique defense cell `def` is forbidden for Black.
+    // RenjuRuleChecker::isForbidden checks exact-5 priority first, so `true` guarantees Black
+    // can neither win on `def` nor legally block it.
+    if (defenderIsForbiddenColor && renjuChecker_.isForbidden(board, def, defender)) {
+        board.unmakeMove();
+        outPv[static_cast<std::size_t>(ply)] = m;
+        outPvLen = ply + 1;
+        outFinalThreats = {def, kInvalidMove};
+        outFinalThreatCount = 1;
+        return true;
+    }
+
+    // If no further attacker ply remains after the defender's forced block, this cannot win.
+    if (ply + 2 >= maxPlies || ply + 2 >= kMaxVcfPlies) {
+        board.unmakeMove();
+        return false;
+    }
+    if (!board.makeMove(def, defender)) {
+        board.unmakeMove();
+        return false;
+    }
+
+    bool won = false;
+    if (!winChecker_.checkWin(board, def, defender)) {
+        std::array<Move, 2> counter{};
+        const int counterCount = fiveCellsAround(board, def, defender, counter);
+        if (counterCount == 0) {
+            won = searchRecursive(board, attacker, ply + 2, maxPlies, m, outPv, outPvLen,
+                                  outFinalThreats, outFinalThreatCount);
+        } else if (counterCount == 1) {
+            // The forced block made a defender four: the attacker must block its unique five
+            // cell `g`, and continues only if that block is itself a four (or better).
+            const Move g = counter[0];
+            if (!(attackerIsForbiddenColor && renjuChecker_.isForbidden(board, g, attacker))) {
+                const MoveThreatInfo gi =
+                    analyzeMoveThreats(board, g, attacker, attackerIsForbiddenColor);
+                if (gi.isImmediateWin) {
+                    outPv[static_cast<std::size_t>(ply + 2)] = g;
+                    outPvLen = ply + 3;
+                    outFinalThreats = {kInvalidMove, kInvalidMove};
+                    outFinalThreatCount = 0;
+                    won = true;
+                } else if (gi.threatCount >= 2) {
+                    outPv[static_cast<std::size_t>(ply + 2)] = g;
+                    outPvLen = ply + 3;
+                    outFinalThreats = gi.threats;
+                    outFinalThreatCount = 2;
+                    won = true;
+                } else if (gi.threatCount == 1) {
+                    won = playFour(board, attacker, g, gi, ply + 2, maxPlies, outPv, outPvLen,
+                                   outFinalThreats, outFinalThreatCount);
+                }
+            }
+        }
+    }
+
+    board.unmakeMove();
+    board.unmakeMove();
+    if (won) {
+        outPv[static_cast<std::size_t>(ply)] = m;
+        outPv[static_cast<std::size_t>(ply + 1)] = def;
+    }
+    return won;
 }
 
 bool VcfSearcher::searchRecursive(Board& board, Stone attacker, int ply, int maxPlies,
@@ -370,21 +460,18 @@ bool VcfSearcher::searchRecursive(Board& board, Stone attacker, int ply, int max
         return false;
     }
 
-    auto& cands = candBuf_[static_cast<std::size_t>(ply)];
+    VcfCandidate* const cands = &candBuf_[static_cast<std::size_t>(ply) * kMaxFourCands];
     const int candCount = generateFourCandidates(board, attacker, lastAttackerMove, cands);
     if (candCount == 0) {
         storeFailCache(hashKey, remaining);
         return false;
     }
 
-    std::sort(cands.begin(), cands.begin() + candCount,
+    std::sort(cands, cands + candCount,
               [](const VcfCandidate& a, const VcfCandidate& b) { return a.priority > b.priority; });
 
-    const Stone defender = opposite(attacker);
     const bool attackerIsForbiddenColor =
         (attacker == renjuChecker_.ruleConfig().forbiddenStone);
-    const bool defenderIsForbiddenColor =
-        (defender == renjuChecker_.ruleConfig().forbiddenStone);
 
     for (int i = 0; i < candCount; ++i) {
         if (checkAbort()) {
@@ -417,59 +504,10 @@ bool VcfSearcher::searchRecursive(Board& board, Stone attacker, int ply, int max
         }
 
         // 4. Single four: defender is forced to play `def = cand.info.threats[0]`.
-        const Move def = cand.info.threats[0];
-        if (!def.isValid() || !board.isEmpty(def)) {
-            continue;
-        }
-
-        if (!board.makeMove(cand.move, attacker)) {
-            continue;
-        }
-
-        // 4a. White forbidden-point trap: unique defense cell `def` is forbidden for Black!
-        // Note: RenjuRuleChecker::isForbidden checks exact-5 priority first, so `true`
-        // guarantees Black cannot win on `def` AND cannot legally block it.
-        if (defenderIsForbiddenColor && renjuChecker_.isForbidden(board, def, defender)) {
-            board.unmakeMove();
-            outPv[static_cast<std::size_t>(ply)] = cand.move;
-            outPvLen = ply + 1;
-            outFinalThreats = {def, kInvalidMove};
-            outFinalThreatCount = 1;
+        if (playFour(board, attacker, cand.move, cand.info, ply, maxPlies, outPv, outPvLen,
+                     outFinalThreats, outFinalThreatCount)) {
             return true;
         }
-
-        // If no further attacker ply remains after defender's forced block, this branch cannot win.
-        if (ply + 2 >= maxPlies || ply + 2 >= kMaxVcfPlies) {
-            board.unmakeMove();
-            continue;
-        }
-
-        if (!board.makeMove(def, defender)) {
-            board.unmakeMove();
-            continue;
-        }
-
-        // 4b. If defender's forced block wins immediately OR creates a counter-four,
-        // attacker has no immediate 5-win left (def occupied the sole threat) so branch fails!
-        if (winChecker_.checkWin(board, def, defender) ||
-            createdImmediateWinThreat(board, def, defender)) {
-            board.unmakeMove();
-            board.unmakeMove();
-            continue;
-        }
-
-        if (searchRecursive(board, attacker, ply + 2, maxPlies, cand.move, outPv, outPvLen,
-                            outFinalThreats, outFinalThreatCount)) {
-            board.unmakeMove();
-            board.unmakeMove();
-            outPv[static_cast<std::size_t>(ply)] = cand.move;
-            outPv[static_cast<std::size_t>(ply + 1)] = def;
-            return true;
-        }
-
-        board.unmakeMove();
-        board.unmakeMove();
-
         if (timedOut_ || nodeLimitHit_) {
             return false;
         }
@@ -500,6 +538,7 @@ VcfResult VcfSearcher::findWinningVcfInPlace(Board& board, Stone attacker,
     maxDepthReached_ = 0;
     timedOut_ = false;
     nodeLimitHit_ = false;
+    timeCheckMask_ = kVcfTimeCheckMask;
 
     if (deadline_ != TimePoint{} && Clock::now() >= deadline_) {
         res.timedOut = true;
@@ -661,6 +700,359 @@ OpponentVcfAnalysis VcfSearcher::analyzeOpponentVct(Board& board, Stone defender
     return analysis;
 }
 
+namespace {
+
+constexpr std::uint64_t kVctKeySalt = 0x9E3779B97F4A7C15ULL;
+constexpr int kVctWidth = 18;
+
+template <typename List>
+void appendNearCells(const Board& board, Move center, List& out) {
+    for (const auto& [dr, dc] : kDirections) {
+        for (int off = -4; off <= 4; ++off) {
+            if (off == 0) {
+                continue;
+            }
+            const int nr = center.r + off * dr;
+            const int nc = center.c + off * dc;
+            if (Board::isInBounds(nr, nc) && board.isEmpty(nr, nc)) {
+                out.add(Move{nr, nc});
+            }
+        }
+    }
+}
+
+}  // namespace
+
+bool VcfSearcher::runSubVcf(Board& board, Stone attacker, int maxPlies, std::uint64_t nodeCap,
+                            std::vector<Move>* pv) {
+    if (timedOut_ || nodeLimitHit_) {
+        return false;
+    }
+    const std::uint64_t savedMax = maxNodes_;
+    const std::uint64_t subMax = nodes_ + nodeCap;
+    if (savedMax == 0ULL || subMax < savedMax) {
+        maxNodes_ = subMax;
+    }
+
+    bool found = false;
+    const std::array<int, 3> stages = {4, 8, 12};
+    int prev = 0;
+    for (const int raw : stages) {
+        const int stage = std::min(raw, maxPlies);
+        if (stage <= prev) {
+            continue;
+        }
+        prev = stage;
+        std::array<Move, kMaxVcfPlies> pvBuf{};
+        int pvLen = 0;
+        std::array<Move, 2> finalThreats = {kInvalidMove, kInvalidMove};
+        int finalThreatCount = 0;
+        if (searchRecursive(board, attacker, 0, stage, kInvalidMove, pvBuf, pvLen, finalThreats,
+                            finalThreatCount)) {
+            found = true;
+            if (pv != nullptr) {
+                pv->assign(pvBuf.begin(), pvBuf.begin() + pvLen);
+            }
+            break;
+        }
+        if (timedOut_ || nodeLimitHit_) {
+            break;
+        }
+    }
+
+    maxNodes_ = savedMax;
+    // A sub-search cap is not a global abort: only a real total-node exhaustion stays latched.
+    if (nodeLimitHit_ && (savedMax == 0ULL || nodes_ < savedMax)) {
+        nodeLimitHit_ = false;
+    }
+    return found;
+}
+
+// Attacker to move. `last` is the defender's last stone (invalid at the root).
+// Returns true only if the attacker has a proven forced win (see findWinningVctInPlace).
+bool VcfSearcher::vctAttackNode(Board& board, Stone att, Move last, int depth, int level,
+                                const CellList& carry, std::vector<Move>* pv) {
+    ++nodes_;
+    if (checkAbort() || level >= kVctMaxLevel) {
+        return false;
+    }
+    const Stone def = opposite(att);
+    const bool attIsFbd = (att == renjuChecker_.ruleConfig().forbiddenStone);
+
+    // The defender's last move may have created a four: the attacker must block it.
+    if (last.isValid()) {
+        std::array<Move, 2> g{};
+        const int ng = fiveCellsAround(board, last, def, g);
+        if (ng >= 2) {
+            return false;
+        }
+        if (ng == 1) {
+            const Move gm = g[0];
+            const MoveThreatInfo gi = analyzeMoveThreats(board, gm, att, attIsFbd);
+            if (gi.isImmediateWin) {
+                if (pv != nullptr) {
+                    pv->assign(1U, gm);
+                }
+                return true;
+            }
+            if (attIsFbd && renjuChecker_.isForbidden(board, gm, att)) {
+                return false;
+            }
+            if (!board.makeMove(gm, att)) {
+                return false;
+            }
+            const bool ok = vctDefendNode(board, att, gm, carry, depth, level + 1, pv);
+            board.unmakeMove();
+            if (ok && pv != nullptr) {
+                pv->insert(pv->begin(), gm);
+            }
+            return ok;
+        }
+    }
+
+    const std::uint64_t key = board.hashForSide(att) ^ kVctKeySalt;
+    if (probeFailCache(key, depth + 1)) {
+        return false;
+    }
+
+    if (runSubVcf(board, att, vctSubPlies_, vctSubNodes_, pv)) {
+        return true;
+    }
+    if (timedOut_ || nodeLimitHit_) {
+        return false;
+    }
+    if (depth <= 0) {
+        storeFailCache(key, 1);
+        return false;
+    }
+
+    VctMove* const buf = &vctBuf_[static_cast<std::size_t>(level) * kBoardCells];
+    int n = 0;
+    for (int r = 0; r < kBoardSize; ++r) {
+        unsigned int mask =
+            static_cast<unsigned int>(board.emptyRowMask(r) & board.dist2RowMask(r));
+        while (mask != 0U) {
+            const int c = std::countr_zero(mask);
+            mask &= (mask - 1U);
+            const Move m{r, c};
+            const MoveThreatInfo info = analyzeMoveThreats(board, m, att, attIsFbd);
+            if (info.isImmediateWin) {
+                if (pv != nullptr) {
+                    pv->assign(1U, m);
+                }
+                return true;
+            }
+            const bool four = info.threatCount > 0;
+            if (four ? info.threatCount != 1 : info.openThreeCount == 0) {
+                continue;  // (double fours / open fours are already decided by the sub-VCF)
+            }
+            if (attIsFbd && renjuChecker_.isForbidden(board, m, att)) {
+                continue;
+            }
+            int prio = four ? 10000 + info.openThreeCount * 20000
+                            : 30000 + (info.openThreeCount - 1) * 20000;
+            if (last.isValid()) {
+                const int dist = std::max(std::abs(m.r - last.r), std::abs(m.c - last.c));
+                prio += std::max(0, 6 - dist) * 300;
+            }
+            prio += (7 - std::max(std::abs(m.r - 7), std::abs(m.c - 7))) * 10;
+            if (level == 0 && vctHints_ != nullptr &&
+                std::find(vctHints_->begin(), vctHints_->end(), m) != vctHints_->end()) {
+                prio += 8000;
+            }
+            buf[n++] = VctMove{m, prio, four};
+        }
+    }
+    std::sort(buf, buf + n, [](const VctMove& a, const VctMove& b) { return a.priority > b.priority; });
+
+    const CellList none{};
+    const int width = std::min(n, kVctWidth);
+    for (int i = 0; i < width; ++i) {
+        const VctMove mv = buf[i];
+        if (!board.makeMove(mv.move, att)) {
+            continue;
+        }
+        std::vector<Move> childPv;
+        const bool ok = vctDefendNode(board, att, mv.move, none, mv.isFour ? depth : depth - 1,
+                                      level + 1, pv != nullptr ? &childPv : nullptr);
+        board.unmakeMove();
+        if (ok) {
+            if (pv != nullptr) {
+                pv->clear();
+                pv->push_back(mv.move);
+                pv->insert(pv->end(), childPv.begin(), childPv.end());
+            }
+            return true;
+        }
+        if (timedOut_ || nodeLimitHit_) {
+            return false;
+        }
+    }
+    storeFailCache(key, depth + 1);
+    return false;
+}
+
+// Defender to move after the attacker's `last` stone. Returns true iff every defense loses.
+bool VcfSearcher::vctDefendNode(Board& board, Stone att, Move last, const CellList& carry,
+                                int depth, int level, std::vector<Move>* pv) {
+    ++nodes_;
+    if (checkAbort() || level >= kVctMaxLevel) {
+        return false;
+    }
+    const Stone def = opposite(att);
+    const Stone fbdStone = renjuChecker_.ruleConfig().forbiddenStone;
+    const bool attIsFbd = (att == fbdStone);
+    const bool defIsFbd = (def == fbdStone);
+
+    // 1. Attacker four(s) on board: the defender is forced.
+    std::array<Move, 2> fv{};
+    const int nf = fiveCellsAround(board, last, att, fv);
+    if (nf >= 2) {
+        if (pv != nullptr) {
+            pv->clear();
+        }
+        return true;  // two distinct five cells, defender has no five of its own
+    }
+    if (nf == 1) {
+        const Move f = fv[0];
+        if (defIsFbd && renjuChecker_.isForbidden(board, f, def)) {
+            if (pv != nullptr) {
+                pv->clear();
+            }
+            return true;  // unique block is a forbidden point for the defender
+        }
+        if (!board.makeMove(f, def)) {
+            return false;
+        }
+        bool ok = false;
+        if (!winChecker_.checkWin(board, f, def)) {
+            ok = vctAttackNode(board, att, f, depth, level + 1, carry, pv);
+        }
+        board.unmakeMove();
+        if (ok && pv != nullptr) {
+            pv->insert(pv->begin(), f);
+        }
+        return ok;
+    }
+
+    // 2. Free defense: the attacker must threaten an open four / double four (set `wins`).
+    CellList cells = carry;
+    appendNearCells(board, last, cells);
+    if (cells.overflow) {
+        return false;
+    }
+    CellList wins;
+    for (int i = 0; i < cells.n; ++i) {
+        const Move w = cells.v[static_cast<std::size_t>(i)];
+        if (!board.isEmpty(w)) {
+            continue;
+        }
+        const MoveThreatInfo wi = analyzeMoveThreats(board, w, att, attIsFbd);
+        if ((wi.isImmediateWin || wi.threatCount >= 2) &&
+            !(attIsFbd && renjuChecker_.isForbidden(board, w, att))) {
+            wins.add(w);
+        }
+    }
+    if (wins.n == 0) {
+        return false;
+    }
+
+    // Defender candidates = every counter-four (anywhere) + every cell that can touch the first
+    // winning move's lines. Any other defender move loses at once to wins.v[0].
+    CellList defs;
+    for (int r = 0; r < kBoardSize; ++r) {
+        unsigned int mask =
+            static_cast<unsigned int>(board.emptyRowMask(r) & board.dist2RowMask(r));
+        while (mask != 0U) {
+            const int c = std::countr_zero(mask);
+            mask &= (mask - 1U);
+            const Move m{r, c};
+            const MoveThreatInfo ci = analyzeMoveThreats(board, m, def, defIsFbd);
+            if (ci.isImmediateWin) {
+                return false;  // defender already has a five available
+            }
+            if (ci.threatCount == 0) {
+                continue;
+            }
+            if (defIsFbd && renjuChecker_.isForbidden(board, m, def)) {
+                continue;
+            }
+            defs.add(m);
+        }
+    }
+    const int counterFourCount = defs.n;
+    appendNearCells(board, wins.v[0], defs);
+    defs.add(wins.v[0]);
+    if (defs.overflow) {
+        return false;
+    }
+
+    std::vector<Move> bestLine;
+    for (int i = 0; i < defs.n; ++i) {
+        const Move cmove = defs.v[static_cast<std::size_t>(i)];
+        if (!board.isEmpty(cmove)) {
+            continue;
+        }
+        if (i >= counterFourCount && defIsFbd && renjuChecker_.isForbidden(board, cmove, def)) {
+            continue;  // illegal for the defender
+        }
+        if (!board.makeMove(cmove, def)) {
+            continue;
+        }
+        if (winChecker_.checkWin(board, cmove, def)) {
+            board.unmakeMove();
+            return false;
+        }
+        std::array<Move, 2> tmp{};
+        const bool counter = fiveCellsAround(board, cmove, def, tmp) > 0;
+
+        bool ok = false;
+        std::vector<Move> line;
+        Move killer = kInvalidMove;
+        if (!counter) {
+            for (int k = 0; k < wins.n && !killer.isValid(); ++k) {
+                const Move w = wins.v[static_cast<std::size_t>(k)];
+                if (!board.isEmpty(w)) {
+                    continue;
+                }
+                const MoveThreatInfo wi = analyzeMoveThreats(board, w, att, attIsFbd);
+                if ((wi.isImmediateWin || wi.threatCount >= 2) &&
+                    !(attIsFbd && renjuChecker_.isForbidden(board, w, att))) {
+                    killer = w;
+                }
+            }
+        }
+        if (killer.isValid()) {
+            ok = true;
+            if (pv != nullptr) {
+                line = {cmove, killer};
+            }
+        } else {
+            std::vector<Move> child;
+            ok = vctAttackNode(board, att, cmove, depth, level + 1, wins,
+                               pv != nullptr ? &child : nullptr);
+            if (ok && pv != nullptr) {
+                line.push_back(cmove);
+                line.insert(line.end(), child.begin(), child.end());
+            }
+        }
+        board.unmakeMove();
+        if (!ok) {
+            return false;
+        }
+        if (pv != nullptr && line.size() > bestLine.size()) {
+            bestLine = std::move(line);
+        }
+    }
+    if (pv != nullptr) {
+        if (bestLine.empty()) {
+            bestLine.push_back(wins.v[0]);
+        }
+        *pv = std::move(bestLine);
+    }
+    return true;
+}
+
 VcfResult VcfSearcher::findWinningVctInPlace(Board& board, Stone attacker,
                                              const std::vector<Move>& candidates,
                                              const VcfLimits& limits) {
@@ -673,262 +1065,44 @@ VcfResult VcfSearcher::findWinningVctInPlace(Board& board, Stone attacker,
         return res;
     }
 
-    const Stone opp = opposite(attacker);
     Move oppImmWin = kInvalidMove;
-    if (hasImmediateWin(board, opp, oppImmWin)) {
+    if (hasImmediateWin(board, opposite(attacker), oppImmWin)) {
+        return res;
+    }
+    Move ownWin = kInvalidMove;
+    if (hasImmediateWin(board, attacker, ownWin)) {
+        res.found = true;
+        res.firstMove = ownWin;
+        res.pv = {ownWin};
+        res.nodes = 1ULL;
+        res.maxDepthReached = 1;
         return res;
     }
 
-    const bool ownForbidOverline = (attacker == renjuChecker_.ruleConfig().forbiddenStone);
-    const bool oppForbidOverline = (opp == renjuChecker_.ruleConfig().forbiddenStone);
+    deadline_ = limits.deadline;
+    maxNodes_ = limits.maxNodes;
+    nodes_ = 0ULL;
+    maxDepthReached_ = 0;
+    timedOut_ = false;
+    nodeLimitHit_ = false;
+    timeCheckMask_ = kVctTimeCheckMask;
+    vctSubPlies_ = std::clamp(limits.maxPlies, 4, 12);
+    vctHints_ = &candidates;
 
-    std::uint64_t totalNodes = 0ULL;
-    int checkedOpenThrees = 0;
-    constexpr int kMaxOpenThreeCands = 10;
+    std::vector<Move> pv;
+    const int depth = std::clamp(limits.maxVctDepth, 0, kMaxVctDepth);
+    const bool found = vctAttackNode(board, attacker, kInvalidMove, depth, 0, CellList{}, &pv);
+    vctHints_ = nullptr;
 
-    for (const Move m : candidates) {
-        if (checkedOpenThrees >= kMaxOpenThreeCands) {
-            break;
-        }
-        if (limits.deadline != TimePoint{} && Clock::now() >= limits.deadline) {
-            res.timedOut = true;
-            break;
-        }
-        if (limits.maxNodes > 0ULL && totalNodes >= limits.maxNodes) {
-            res.nodeLimitHit = true;
-            break;
-        }
-        if (!m.isValid() || !board.isEmpty(m)) {
-            continue;
-        }
-
-        const MoveThreatInfo info = analyzeMoveThreats(board, m, attacker, ownForbidOverline);
-        if (info.openThreeCount <= 0 || info.isImmediateWin || info.threatCount > 0) {
-            continue;
-        }
-        if (renjuChecker_.isForbidden(board, m, attacker)) {
-            continue;
-        }
-
-        ++checkedOpenThrees;
-        if (!board.makeMove(m, attacker)) {
-            continue;
-        }
-
-        // Verify `m` actually creates a real legal open-4 threat on at least one axis,
-        // and collect all empty cells within ±4 on every such threatening axis.
-        std::vector<Move> axisBlocks;
-        axisBlocks.reserve(10);
-        bool hasRealOpenFourThreat = false;
-
-        for (const auto& [dr, dc] : kDirections) {
-            bool axisHasOpenFour = false;
-            for (int off = -3; off <= 3; ++off) {
-                if (off == 0) {
-                    continue;
-                }
-                const int nr = m.r + off * dr;
-                const int nc = m.c + off * dc;
-                if (!Board::isInBounds(nr, nc) || !board.isEmpty(nr, nc)) {
-                    continue;
-                }
-                const Move ext{nr, nc};
-                const MoveThreatInfo extInfo =
-                    analyzeMoveThreats(board, ext, attacker, ownForbidOverline);
-                if (!extInfo.isImmediateWin && extInfo.threatCount >= 2 &&
-                    !renjuChecker_.isForbidden(board, ext, attacker)) {
-                    axisHasOpenFour = true;
-                    break;
-                }
-            }
-            if (axisHasOpenFour) {
-                hasRealOpenFourThreat = true;
-                for (int off = -4; off <= 4; ++off) {
-                    if (off == 0) {
-                        continue;
-                    }
-                    const int nr = m.r + off * dr;
-                    const int nc = m.c + off * dc;
-                    if (Board::isInBounds(nr, nc) && board.isEmpty(nr, nc)) {
-                        appendUniqueLegal(board, renjuChecker_, opp, Move{nr, nc}, axisBlocks);
-                    }
-                }
-            }
-        }
-
-        if (!hasRealOpenFourThreat || axisBlocks.empty()) {
-            board.unmakeMove();
-            continue;
-        }
-
-        // Collect opponent's legal counter-four moves (can preempt with tempo).
-        const std::vector<Move> oppCounterFours = collectFourCreatingMoves(board, opp);
-        if (oppCounterFours.size() > 2U) {
-            // Too many counter-fours: let full Alpha-Beta evaluate instead of VCT proof.
-            board.unmakeMove();
-            continue;
-        }
-
-        bool allDefensesRefuted = true;
-        Move sampleDef = kInvalidMove;
-        std::vector<Move> sampleVcfPv;
-
-        // 1. Check all opponent counter-four refutations first (cheapest to disprove!).
-        for (const Move cf : oppCounterFours) {
-            if (limits.deadline != TimePoint{} && Clock::now() >= limits.deadline) {
-                res.timedOut = true;
-                allDefensesRefuted = false;
-                break;
-            }
-            if (limits.maxNodes > 0ULL && totalNodes >= limits.maxNodes) {
-                res.nodeLimitHit = true;
-                allDefensesRefuted = false;
-                break;
-            }
-            const MoveThreatInfo cfInfo = analyzeMoveThreats(board, cf, opp, oppForbidOverline);
-            if (cfInfo.isImmediateWin || cfInfo.threatCount >= 2) {
-                allDefensesRefuted = false;
-                break;
-            }
-            if (!board.makeMove(cf, opp)) {
-                allDefensesRefuted = false;
-                break;
-            }
-            const Move forcedReply = cfInfo.threats[0];
-            if (!forcedReply.isValid() || !board.isEmpty(forcedReply) ||
-                renjuChecker_.isForbidden(board, forcedReply, attacker)) {
-                board.unmakeMove();
-                allDefensesRefuted = false;
-                break;
-            }
-            // Threat analysis of the attacker's forced reply (evaluated BEFORE it is placed).
-            const MoveThreatInfo repInfo =
-                analyzeMoveThreats(board, forcedReply, attacker, ownForbidOverline);
-            if (!board.makeMove(forcedReply, attacker)) {
-                board.unmakeMove();
-                allDefensesRefuted = false;
-                break;
-            }
-            // Turn bookkeeping: after cf (opp) + forcedReply (attacker) it is the OPPONENT's move.
-            // The attacker must never be granted two consecutive moves here.
-            bool won = winChecker_.checkWin(board, forcedReply, attacker);
-            if (!won) {
-                Move oppWin2 = kInvalidMove;
-                if (hasImmediateWin(board, opp, oppWin2)) {
-                    won = false;
-                } else if (repInfo.isImmediateWin) {
-                    won = true;
-                } else if (repInfo.threatCount >= 2) {
-                    // Open four / double four with no opponent immediate win: unstoppable.
-                    won = true;
-                } else if (repInfo.threatCount == 1) {
-                    const Move oppReply2 = repInfo.threats[0];
-                    if (!oppReply2.isValid() || !board.isEmpty(oppReply2)) {
-                        won = false;
-                    } else if (renjuChecker_.isForbidden(board, oppReply2, opp)) {
-                        // Forbidden-point trap: the opponent cannot legally block.
-                        won = true;
-                    } else if (!board.makeMove(oppReply2, opp)) {
-                        won = false;
-                    } else {
-                        // Opponent was forced to block; only now is it the attacker's turn.
-                        Move attWin = kInvalidMove;
-                        Move oppWin3 = kInvalidMove;
-                        if (hasImmediateWin(board, attacker, attWin)) {
-                            won = true;
-                        } else if (hasImmediateWin(board, opp, oppWin3)) {
-                            won = false;  // conservative: the block created an opponent four
-                        } else {
-                            VcfLimits sub{};
-                            sub.maxPlies = std::min(limits.maxPlies, 10);
-                            sub.deadline = limits.deadline;
-                            sub.maxNodes =
-                                (limits.maxNodes > 0ULL)
-                                    ? std::min<std::uint64_t>(2500ULL, limits.maxNodes - totalNodes)
-                                    : 2500ULL;
-                            const VcfResult subRes = findWinningVcfInPlace(board, attacker, sub);
-                            totalNodes += subRes.nodes;
-                            won = subRes.found;
-                        }
-                        board.unmakeMove();  // oppReply2
-                    }
-                } else {
-                    // Opponent has a free move: be conservative and delegate to Alpha-Beta.
-                    won = false;
-                }
-            }
-            board.unmakeMove();  // forcedReply
-            board.unmakeMove();  // cf
-            if (!won) {
-                allDefensesRefuted = false;
-                break;
-            }
-        }
-
-        // 2. Check every legal blocking square on the threatening axis(es).
-        if (allDefensesRefuted) {
-            for (const Move def : axisBlocks) {
-                if (limits.deadline != TimePoint{} && Clock::now() >= limits.deadline) {
-                    res.timedOut = true;
-                    allDefensesRefuted = false;
-                    break;
-                }
-                if (limits.maxNodes > 0ULL && totalNodes >= limits.maxNodes) {
-                    res.nodeLimitHit = true;
-                    allDefensesRefuted = false;
-                    break;
-                }
-                if (!board.makeMove(def, opp)) {
-                    allDefensesRefuted = false;
-                    break;
-                }
-                if (winChecker_.checkWin(board, def, opp)) {
-                    board.unmakeMove();
-                    allDefensesRefuted = false;
-                    break;
-                }
-                VcfLimits sub{};
-                sub.maxPlies = std::min(limits.maxPlies, 10);
-                sub.deadline = limits.deadline;
-                sub.maxNodes =
-                    (limits.maxNodes > 0ULL)
-                        ? std::min<std::uint64_t>(2500ULL, limits.maxNodes - totalNodes)
-                        : 2500ULL;
-                const VcfResult subRes = findWinningVcfInPlace(board, attacker, sub);
-                totalNodes += subRes.nodes;
-                board.unmakeMove();
-
-                if (!subRes.found) {
-                    allDefensesRefuted = false;
-                    break;
-                }
-                if (!sampleDef.isValid()) {
-                    sampleDef = def;
-                    sampleVcfPv = subRes.pv;
-                }
-            }
-        }
-
-        board.unmakeMove();  // undo m
-
-        if (allDefensesRefuted) {
-            res.found = true;
-            res.firstMove = m;
-            res.pv.clear();
-            res.pv.push_back(m);
-            if (sampleDef.isValid()) {
-                res.pv.push_back(sampleDef);
-            }
-            for (const Move pm : sampleVcfPv) {
-                res.pv.push_back(pm);
-            }
-            res.nodes = totalNodes;
-            res.maxDepthReached = static_cast<int>(res.pv.size());
-            return res;
-        }
+    res.nodes = nodes_;
+    res.timedOut = timedOut_;
+    res.nodeLimitHit = nodeLimitHit_;
+    if (found && !pv.empty() && pv[0].isValid() && board.isEmpty(pv[0])) {
+        res.found = true;
+        res.firstMove = pv[0];
+        res.pv = std::move(pv);
+        res.maxDepthReached = static_cast<int>(res.pv.size());
     }
-
-    res.nodes = totalNodes;
     return res;
 }
 

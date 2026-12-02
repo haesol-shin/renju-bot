@@ -16,6 +16,9 @@ struct VcfLimits {
     int maxPlies = 20;
     TimePoint deadline{};
     std::uint64_t maxNodes = 250000ULL;
+    // Threat levels (open-three style non-four threats) the VCT proof search may spend.
+    // 0 = VCF only; 1 = classic 1-step VCT; >=2 = multi-step threat-space search.
+    int maxVctDepth = 3;
 };
 
 struct VcfResult {
@@ -53,7 +56,9 @@ class VcfSearcher {
 public:
     static constexpr std::size_t kFailCacheSize = 1U << 16U;  // 65,536 slots (~1 MB)
     static constexpr int kMaxVcfPlies = 24;
-    static constexpr std::size_t kMaxFourCands = 64U;
+    static constexpr std::size_t kMaxFourCands = static_cast<std::size_t>(kBoardCells);
+    static constexpr int kMaxVctDepth = 6;
+    static constexpr int kVctMaxLevel = 40;
 
     VcfSearcher(const WinChecker& winChecker, const RenjuRuleChecker& renjuChecker);
 
@@ -68,9 +73,11 @@ public:
     // exact prior state before returning.
     VcfResult findWinningVcfInPlace(Board& board, Stone attacker, const VcfLimits& limits);
 
-    // 1-step VCT (Open-3 -> all legal defenses & counter-fours -> forced VCF) proof search.
-    // 100% sound: only returns found=true if every legal defense (including opponent counter-fours)
-    // is refuted by a proven winning VCF within `limits`.
+    // Multi-step VCT (threat-space AND/OR proof search): attacker fours and open-three style
+    // threats (up to `limits.maxVctDepth` of the latter), every legal defense (including all
+    // defender counter-fours and, for Black defenders, skipping forbidden points) must be refuted.
+    // Sound: returns found=true only for a complete proof within `limits`. `candidates` only
+    // prioritizes root moves; the searcher also generates its own threat moves.
     VcfResult findWinningVctInPlace(Board& board, Stone attacker,
                                     const std::vector<Move>& candidates, const VcfLimits& limits);
 
@@ -119,6 +126,30 @@ private:
         int priority = 0;
     };
 
+    struct CellList {
+        std::array<Move, 64> v{};
+        int n = 0;
+        bool overflow = false;
+        void add(Move m) noexcept {
+            for (int i = 0; i < n; ++i) {
+                if (v[static_cast<std::size_t>(i)] == m) {
+                    return;
+                }
+            }
+            if (n >= static_cast<int>(v.size())) {
+                overflow = true;
+                return;
+            }
+            v[static_cast<std::size_t>(n++)] = m;
+        }
+    };
+
+    struct VctMove {
+        Move move = kInvalidMove;
+        int priority = 0;
+        bool isFour = false;
+    };
+
     bool searchRecursive(Board& board, Stone attacker, int ply, int maxPlies, Move lastAttackerMove,
                          std::array<Move, kMaxVcfPlies>& outPv, int& outPvLen,
                          std::array<Move, 2>& outFinalThreats, int& outFinalThreatCount);
@@ -127,15 +158,38 @@ private:
     bool probeFailCache(std::uint64_t key, int remainingPlies) const noexcept;
     void storeFailCache(std::uint64_t key, int remainingPlies) noexcept;
 
+    // Attacker `m` is a legal single four (`info.threatCount == 1`). Plays it, the defender's
+    // forced block, and (if that block makes a defender four) the attacker's forced counter-block.
+    bool playFour(Board& board, Stone attacker, Move m, const MoveThreatInfo& info, int ply,
+                  int maxPlies, std::array<Move, kMaxVcfPlies>& outPv, int& outPvLen,
+                  std::array<Move, 2>& outFinalThreats, int& outFinalThreatCount);
+
     int generateFourCandidates(const Board& board, Stone attacker, Move lastAttackerMove,
-                               std::array<VcfCandidate, kMaxFourCands>& outCands) const noexcept;
+                               VcfCandidate* outCands) const noexcept;
+
+    // Distinct cells (max 2 reported) where `stone` would complete a legal five on the lines
+    // through `last`. Black (forbidden colour) needs an exact five; White wins with overlines.
+    int fiveCellsAround(const Board& board, Move last, Stone stone,
+                        std::array<Move, 2>& out) const noexcept;
+
+    bool runSubVcf(Board& board, Stone attacker, int maxPlies, std::uint64_t nodeCap,
+                   std::vector<Move>* pv);
+    bool vctAttackNode(Board& board, Stone attacker, Move last, int depth, int level,
+                       const CellList& carry, std::vector<Move>* pv);
+    bool vctDefendNode(Board& board, Stone attacker, Move last, const CellList& carry, int depth,
+                       int level, std::vector<Move>* pv);
 
     const WinChecker& winChecker_;
     const RenjuRuleChecker& renjuChecker_;
 
     std::vector<FailEntry> failCache_;
     std::uint32_t generation_ = 1U;
-    std::array<std::array<VcfCandidate, kMaxFourCands>, kMaxVcfPlies> candBuf_{};
+    std::vector<VcfCandidate> candBuf_;  // kMaxVcfPlies * kMaxFourCands, row = ply
+    std::vector<VctMove> vctBuf_;        // kVctMaxLevel * kBoardCells, row = level
+    const std::vector<Move>* vctHints_ = nullptr;
+    int vctSubPlies_ = 10;
+    std::uint64_t vctSubNodes_ = 1000ULL;
+    std::uint64_t timeCheckMask_ = 255ULL;
 
     TimePoint deadline_{};
     std::uint64_t maxNodes_ = 0;

@@ -17,13 +17,14 @@ static constexpr bool kEnableSafeRfp = true;
 static constexpr bool kEnableNullMove = false;
 static constexpr bool kEnableThreatAwarePruning = true;
 static constexpr bool kEnableDeferredTtMove = true;
+static constexpr bool kEnableLeafVcf = false;
 
 namespace {
 
 constexpr int kInfScore = 10000000;
 constexpr int kMateScore = TranspositionTable::kMateScore;
 constexpr int kMateThreshold = TranspositionTable::kMateThreshold;
-constexpr std::uint64_t kTimeCheckMask = 511ULL;  // Check steady_clock every 512 nodes.
+constexpr std::uint64_t kTimeCheckInterval = 512ULL;  // Check steady_clock every 512 nodes.
 constexpr int kHistoryMax = 16384;
 constexpr int kFourThreatThreshold = 3200;
 constexpr int kOpenThreeThreshold = 2200;
@@ -89,7 +90,8 @@ bool VcfSearchStrategy::checkTimeout() noexcept {
         timeUp_ = true;
         return true;
     }
-    if ((nodes_ & kTimeCheckMask) == 0ULL) {
+    if (nodes_ >= nextTimeCheck_) {
+        nextTimeCheck_ = nodes_ + kTimeCheckInterval;
         if (Clock::now() >= hardDeadline_) {
             timeUp_ = true;
             return true;
@@ -141,6 +143,40 @@ void VcfSearchStrategy::ageHistory() noexcept {
 
 Move VcfSearchStrategy::chooseOpeningMove(const Board& board, Stone sideToMove) const noexcept {
     return openingBook_.choose(board, sideToMove, renjuChecker_);
+}
+
+bool VcfSearchStrategy::leafVcf(Board& board, Stone sideToMove, int ply, int& outScore) {
+    // O(1) gate. A zero count guarantees the pattern is absent (counts may only over-estimate):
+    // no four/five on board (qsearch / ForcedDefense own those nodes) and enough own three
+    // material for a VCF to start. An own open three alone is already resolved by qsearch
+    // (open four), so the gate is "open three or two closed threes".
+    const TacticalSummary ts = evaluator_->tacticalSummary(sideToMove);
+    if (ts.ownFive != 0 || ts.oppFive != 0 || ts.ownFour != 0 || ts.oppFour != 0 ||
+        (ts.ownOpenThree == 0 && ts.ownClosedThree < 2)) {
+        return false;
+    }
+
+    VcfLimits limits{};
+    limits.maxPlies = kLeafVcfMaxPlies;
+    limits.deadline = hardDeadline_;
+    limits.maxNodes = kLeafVcfMaxNodes;
+
+    const VcfResult res = vcfSearcher_.findWinningVcfInPlace(board, sideToMove, limits);
+    nodes_ += res.nodes;
+    if (res.timedOut) {
+        timeUp_ = true;
+        return false;
+    }
+    if (!res.found || res.pv.empty()) {
+        return false;
+    }
+
+    const int extraPlies = (res.finalThreatCount > 0) ? 2 : 0;
+    outScore = kMateScore - (ply + static_cast<int>(res.pv.size()) + extraPlies);
+    const std::size_t p = static_cast<std::size_t>(ply);
+    pvTable_[p][0] = res.firstMove;
+    pvLength_[p] = 1;
+    return true;
 }
 
 int VcfSearchStrategy::qsearch(Board& board, Stone sideToMove, int alpha, int beta, int ply,
@@ -326,7 +362,20 @@ int VcfSearchStrategy::negamax(Board& board, Stone sideToMove, int depth, int al
     if (depth <= 0 || ply >= kMaxPly - 1) {
         if constexpr (kEnableQSearch) {
             if (depth <= 0 && ply < kMaxPly - 2) {
-                return qsearch(board, sideToMove, alpha, beta, ply, 0);
+                const int qScore = qsearch(board, sideToMove, alpha, beta, ply, 0);
+                if constexpr (kEnableLeafVcf) {
+                    // Leaf VCF (EXP-011): only when qsearch neither cut off nor already found a
+                    // mate; runs for either side to move so "my move, then opponent VCF" is seen.
+                    int vcfScore = 0;
+                    if (!timeUp_ && enableVcf_ && qScore < beta && qScore < kMateThreshold &&
+                        leafVcf(board, sideToMove, ply, vcfScore)) {
+                        return vcfScore;
+                    }
+                    if (timeUp_) {
+                        return 0;
+                    }
+                }
+                return qScore;
             }
         }
         return evaluator_->evaluateCurrent(sideToMove);
@@ -912,6 +961,7 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
 
     timeUp_ = false;
     nodes_ = 0ULL;
+    nextTimeCheck_ = 0ULL;
     pvLength_.fill(0);
 
     // 0. Deterministic Opening Book (D4-symmetric OpeningBook; disabled by --no-book).

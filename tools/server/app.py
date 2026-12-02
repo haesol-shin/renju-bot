@@ -90,6 +90,11 @@ def build_launcher_bat(origin: str, code: str) -> str:
     return "\r\n".join(lines) + "\r\n"
 
 
+HEARTBEAT_SNIPPET = (
+    b"<script>fetch('/api/heartbeat',{cache:'no-store'}).catch(function(){});</script>"
+)
+
+
 class OmokHTTPServer(ThreadingHTTPServer):
     """ThreadingHTTPServer holding shared RoomManager state."""
 
@@ -118,6 +123,9 @@ class OmokHTTPServer(ThreadingHTTPServer):
             trusted_executables=trusted_executables,
         )
         self.quiet = quiet
+        # Set by the desktop launcher: hook(+1)/hook(-1) as a tab opens/closes its heartbeat
+        # stream; also makes the index page open /api/heartbeat.
+        self.heartbeat_hook: Optional[Any] = None
         self.experiments = ExperimentRegistry()
         super().__init__(server_address, OmokRequestHandler)
 
@@ -162,6 +170,31 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
             return not self.omok_server.remote_only
         supplied = self.headers.get("X-Publish-Token") or ""
         return hmac.compare_digest(supplied.encode("utf-8"), token.encode("utf-8"))
+
+    def _serve_heartbeat(self) -> None:
+        """Hold the connection open while the browser tab lives; hook(+1)/hook(-1) bracket it."""
+        import time
+
+        hook = self.omok_server.heartbeat_hook
+        if hook is None:
+            self._send_json(HTTPStatus.OK, {"ok": True})
+            return
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+        hook(1)
+        try:
+            while True:
+                self.wfile.write(b".")
+                self.wfile.flush()
+                time.sleep(2.0)
+        except OSError:
+            pass
+        finally:
+            hook(-1)
 
     def _send_bytes(
         self,
@@ -243,6 +276,10 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if path == "/api/heartbeat":
+            self._serve_heartbeat()
+            return
+
         if path == "/experiments":
             if not EXPERIMENTS_HTML_PATH.is_file():
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "experiments.html not found"})
@@ -267,11 +304,10 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
             if not INDEX_HTML_PATH.is_file():
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "index.html not found"})
                 return
-            self._send_bytes(
-                HTTPStatus.OK,
-                INDEX_HTML_PATH.read_bytes(),
-                "text/html; charset=utf-8",
-            )
+            page = INDEX_HTML_PATH.read_bytes()
+            if self.omok_server.heartbeat_hook is not None:
+                page = page.replace(b"</body>", HEARTBEAT_SNIPPET + b"</body>", 1)
+            self._send_bytes(HTTPStatus.OK, page, "text/html; charset=utf-8")
             return
 
         if path == "/bridge.py":

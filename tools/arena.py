@@ -103,6 +103,8 @@ class BotConfig:
     executable: str
     args: tuple[str, ...] = ()
     name: str = ""
+    protocol: str = "stdin"  # "stdin" (course protocol) or "pbrain" (Gomocup adapter)
+    timeout_turn_ms: int = 1650  # INFO timeout_turn for pbrain engines
 
     @property
     def display_name(self) -> str:
@@ -120,6 +122,20 @@ class BotConfig:
         if opening_arg:
             cmd.extend(["--opening", opening_arg])
         return cmd
+
+    def launch(self, opening_arg: Optional[str] = None) -> BotProcess:
+        """Start the bot process using its protocol."""
+        if self.protocol == "pbrain":
+            try:
+                from tools.pbrain import PbrainProcess, parse_opening_arg
+            except ImportError:
+                from pbrain import PbrainProcess, parse_opening_arg  # type: ignore[no-redef]
+            return PbrainProcess(
+                [self.executable, *self.args],
+                opening_moves=parse_opening_arg(opening_arg),
+                timeout_turn_ms=self.timeout_turn_ms,
+            )
+        return BotProcess(self.build_command(opening_arg), expect_debug=self.expects_debug)
 
 
 @dataclass
@@ -590,18 +606,12 @@ def play_game(
     white_proc: Optional[BotProcess] = None
     try:
         try:
-            black_proc = BotProcess(
-                black_cfg.build_command(opening_arg),
-                expect_debug=black_cfg.expects_debug,
-            )
+            black_proc = black_cfg.launch(opening_arg)
         except OSError as exc:
             return set_winner(Stone.WHITE, REASON_CRASH, f"Failed to launch BLACK: {exc}")
 
         try:
-            white_proc = BotProcess(
-                white_cfg.build_command(opening_arg),
-                expect_debug=white_cfg.expects_debug,
-            )
+            white_proc = white_cfg.launch(opening_arg)
         except OSError as exc:
             return set_winner(Stone.BLACK, REASON_CRASH, f"Failed to launch WHITE: {exc}")
 
@@ -1532,6 +1542,55 @@ def run_match(
     )
 
 
+# Preset defaults (explicit CLI flags still win).
+# stc: nodes fixed on both sides, bots' own clocks relaxed so only the node budget limits search.
+# ltc: real 1650ms hard limit, few workers so CPU contention stays small.
+PRESETS: dict[str, dict[str, Any]] = {
+    "stc": {
+        "nodes": 200_000,
+        "time_limit_ms": 20000,
+        "warn_ms": 20000,
+        "workers": 4,
+        "sprt": True,
+        "opening_mode": "rif26",
+        "elo0": 0.0,
+        "elo1": 10.0,
+        "max_games": 1000,
+    },
+    "ltc": {
+        "time_limit_ms": 2000,
+        "workers": 2,
+        "sprt": True,
+        "opening_mode": "rif26",
+        "elo0": 0.0,
+        "elo1": 10.0,
+        "max_games": 600,
+    },
+}
+# Extra stdin-bot args applied by a preset when absent (bots' --time-ms/--soft-time-ms).
+PRESET_BOT_ARGS: dict[str, tuple[str, ...]] = {
+    "stc": ("--time-ms", "20000", "--soft-time-ms", "20000"),
+    "ltc": ("--time-ms", "1650"),
+}
+
+
+def _with_preset_args(
+    args: tuple[str, ...], protocol: str, nodes: int, preset: Optional[str]
+) -> tuple[str, ...]:
+    """Append preset/--nodes flags to a stdin bot's args unless the user already set them."""
+    if protocol != "stdin":
+        return args
+    extra: list[str] = []
+    if preset is not None:
+        pairs = PRESET_BOT_ARGS[preset]
+        for i in range(0, len(pairs), 2):
+            if pairs[i] not in args:
+                extra.extend(pairs[i : i + 2])
+    if nodes > 0 and "--nodes" not in args:
+        extra.extend(["--nodes", str(nodes)])
+    return (*args, *extra)
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="CLI Arena for 15x15 RIF Renju bots."
@@ -1547,6 +1606,36 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--args-b",
         default="",
         help="Extra CLI arguments passed to Bot B (e.g. '--strategy v1 --debug')",
+    )
+    parser.add_argument(
+        "--protocol-a",
+        choices=("stdin", "pbrain"),
+        default="stdin",
+        help="Bot A protocol: course stdin protocol or Gomocup pbrain (default: stdin)",
+    )
+    parser.add_argument(
+        "--protocol-b",
+        choices=("stdin", "pbrain"),
+        default="stdin",
+        help="Bot B protocol (default: stdin)",
+    )
+    parser.add_argument(
+        "--pbrain-timeout-ms",
+        type=int,
+        default=1650,
+        help="INFO timeout_turn sent to pbrain engines (default: 1650)",
+    )
+    parser.add_argument(
+        "--nodes",
+        type=int,
+        default=0,
+        help="Fix '--nodes N' for stdin bots (CPU-load independent); 0 = off",
+    )
+    parser.add_argument(
+        "--preset",
+        choices=tuple(PRESETS),
+        default=None,
+        help="stc: fixed nodes both sides, SPRT, rif26; ltc: 1650ms, SPRT, rif26",
     )
     parser.add_argument("--name-a", default="", help="Display name for Bot A")
     parser.add_argument("--name-b", default="", help="Display name for Bot B")
@@ -1589,7 +1678,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--workers",
         type=int,
         default=1,
-        help="Number of concurrent pair workers (default: 1, clamped to >= 1)",
+        help="Number of concurrent pair workers (default: 1, preset-dependent, clamped to >= 1)",
     )
     parser.add_argument(
         "--sprt",
@@ -1662,6 +1751,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
 def main(argv: Optional[list[str]] = None) -> int:
     parser = build_arg_parser()
+    pre, _ = parser.parse_known_args(argv)
+    if pre.preset is not None:
+        preset_defaults = dict(PRESETS[pre.preset])
+        parser.set_defaults(**preset_defaults)
     ns = parser.parse_args(argv)
 
     if ns.opening_mode is not None:
@@ -1699,13 +1792,21 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     bot_a = BotConfig(
         executable=ns.bot_a,
-        args=tuple(split_cli_args(ns.args_a)),
+        args=_with_preset_args(
+            tuple(split_cli_args(ns.args_a)), ns.protocol_a, ns.nodes, ns.preset
+        ),
         name=ns.name_a or "BotA",
+        protocol=ns.protocol_a,
+        timeout_turn_ms=ns.pbrain_timeout_ms,
     )
     bot_b = BotConfig(
         executable=ns.bot_b,
-        args=tuple(split_cli_args(ns.args_b)),
+        args=_with_preset_args(
+            tuple(split_cli_args(ns.args_b)), ns.protocol_b, ns.nodes, ns.preset
+        ),
         name=ns.name_b or "BotB",
+        protocol=ns.protocol_b,
+        timeout_turn_ms=ns.pbrain_timeout_ms,
     )
 
     publisher: Optional[ExperimentPublisher] = None
