@@ -227,6 +227,7 @@ int GameEngine::run(const BotConfig& config) {
             ctx.turnStart = turnStart;
             ctx.hardTimeMs = config.hardTimeMs;
             ctx.softTimeMs = config.softTimeMs;
+            ctx.threads = config.threads;
             ctx.softDeadline = turnStart + std::chrono::milliseconds(config.softTimeMs);
             ctx.deadline = turnStart + std::chrono::milliseconds(config.hardTimeMs);
             ctx.maxNodes = config.maxNodes;

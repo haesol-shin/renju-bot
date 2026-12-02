@@ -1,9 +1,11 @@
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <iostream>
 #include <memory>
 #include <random>
+#include <thread>
 #include <vector>
 
 #include "omok/alphabeta_strategy.hpp"
@@ -385,6 +387,144 @@ void testStrictTimeLimitCompliance() {
     }
 }
 
+void testLockFreeTranspositionTableConcurrency() {
+    omok::TranspositionTable tt(1U);
+    constexpr int kNumThreads = 4;
+    constexpr int kOpsPerThread = 25000;
+    constexpr std::uint64_t kKeyPool = 256ULL;
+
+    std::atomic<int> corruptCount{0};
+    std::atomic<std::uint64_t> totalProbes{0ULL};
+    std::atomic<std::uint64_t> totalHits{0ULL};
+
+    auto expectedKey = [](std::uint64_t idx) noexcept -> std::uint64_t {
+        return 0x9E3779B97F4A7C15ULL * (idx + 1ULL) ^ 0xBF58476D1CE4E5B9ULL;
+    };
+    auto expectedScore = [](std::uint64_t idx) noexcept -> int {
+        return static_cast<int>((idx * 37ULL) % 1000ULL) - 500;
+    };
+    auto expectedMove = [](std::uint64_t idx) noexcept -> omok::Move {
+        return omok::Move{static_cast<int>(idx % 15ULL), static_cast<int>((idx / 15ULL) % 15ULL)};
+    };
+
+    std::vector<std::thread> workers;
+    workers.reserve(kNumThreads);
+    for (int t = 0; t < kNumThreads; ++t) {
+        workers.emplace_back([&, t]() {
+            std::mt19937_64 rng(0x12345678ULL + static_cast<std::uint64_t>(t) * 997ULL);
+            std::uint64_t localProbes = 0ULL;
+            std::uint64_t localHits = 0ULL;
+            for (int i = 0; i < kOpsPerThread; ++i) {
+                const std::uint64_t idx = rng() % kKeyPool;
+                const std::uint64_t key = expectedKey(idx);
+                const int score = expectedScore(idx);
+                const omok::Move mv = expectedMove(idx);
+
+                if ((i & 1) == 0) {
+                    tt.store(key, score, 6, omok::TTBound::Exact, mv, 0);
+                } else {
+                    int outScore = 0;
+                    omok::Move outMove = omok::kInvalidMove;
+                    if (tt.probe(key, 6, -10000, 10000, 0, outScore, outMove, localProbes,
+                                 localHits)) {
+                        if (outScore != score || outMove != mv) {
+                            corruptCount.fetch_add(1, std::memory_order_relaxed);
+                        }
+                    } else if (outMove.isValid() && outMove != mv) {
+                        corruptCount.fetch_add(1, std::memory_order_relaxed);
+                    }
+                }
+            }
+            totalProbes.fetch_add(localProbes, std::memory_order_relaxed);
+            totalHits.fetch_add(localHits, std::memory_order_relaxed);
+        });
+    }
+    for (std::thread& th : workers) {
+        th.join();
+    }
+
+    tt.addStats(totalProbes.load(), totalHits.load());
+    EXPECT(corruptCount.load() == 0);
+    EXPECT(tt.probes() == totalProbes.load());
+    EXPECT(tt.hits() > 0ULL);
+    EXPECT(tt.hitRate() > 0.0 && tt.hitRate() <= 1.0);
+}
+
+void testLazySmpVcfSearch() {
+    omok::BotConfig cfg{};
+    cfg.ttMb = 8;
+    omok::WinChecker win(cfg.ruleConfig);
+    omok::RenjuRuleChecker renju(cfg.ruleConfig);
+    omok::EngineDeps deps{win, renju};
+
+    // Crowded tactical midgame board (same 28-stone testbed).
+    omok::Board baseBoard;
+    const std::vector<std::pair<omok::Move, omok::Stone>> stones = {
+        {{7, 7}, omok::Stone::Black},  {{7, 8}, omok::Stone::White},
+        {{8, 7}, omok::Stone::Black},  {{6, 7}, omok::Stone::White},
+        {{8, 8}, omok::Stone::Black},  {{6, 8}, omok::Stone::White},
+        {{9, 6}, omok::Stone::Black},  {{6, 6}, omok::Stone::White},
+        {{7, 6}, omok::Stone::Black},  {{9, 9}, omok::Stone::White},
+        {{5, 8}, omok::Stone::Black},  {{8, 6}, omok::Stone::White},
+        {{5, 6}, omok::Stone::Black},  {{9, 7}, omok::Stone::White},
+        {{6, 9}, omok::Stone::Black},  {{10, 6}, omok::Stone::White},
+        {{4, 7}, omok::Stone::Black},  {{5, 7}, omok::Stone::White},
+        {{8, 9}, omok::Stone::Black},  {{7, 5}, omok::Stone::White},
+        {{10, 8}, omok::Stone::Black}, {{6, 5}, omok::Stone::White},
+        {{5, 9}, omok::Stone::Black},  {{9, 8}, omok::Stone::White},
+        {{10, 7}, omok::Stone::Black}, {{4, 8}, omok::Stone::White},
+        {{7, 9}, omok::Stone::Black},  {{10, 9}, omok::Stone::White},
+    };
+    for (const auto& [mv, st] : stones) {
+        EXPECT(baseBoard.makeMove(mv, st));
+    }
+
+    // Compare single-threaded (1) and Lazy SMP (4) on the same board: legality + hard time bound.
+    for (const int threads : {1, 4}) {
+        auto strategy = omok::StrategyFactory::create("vcf", deps, cfg);
+        omok::SearchContext ctx = makeCtx(350, 200, 29);
+        ctx.threads = threads;
+        const auto t0 = omok::Clock::now();
+        const auto res = strategy->chooseMove(baseBoard, omok::Stone::Black, ctx);
+        const auto wallMs =
+            std::chrono::duration_cast<std::chrono::milliseconds>(omok::Clock::now() - t0).count();
+
+        EXPECT(omok::Board::isInBounds(res.move));
+        EXPECT(baseBoard.isEmpty(res.move));
+        EXPECT(!renju.isForbidden(baseBoard, res.move, omok::Stone::Black));
+        EXPECT(wallMs < 500);
+        EXPECT(res.stats.nodes > 0ULL);
+        EXPECT(res.stats.depth >= 1);
+        EXPECT(!res.stats.pv.empty());
+        EXPECT(!res.stats.topMoves.empty());
+    }
+
+    // Multi-turn pool reuse on one VcfSearchStrategy instance (zero crash/deadlock across turns).
+    {
+        auto strategy = omok::StrategyFactory::create("vcf", deps, cfg);
+        omok::Board b = baseBoard;
+        omok::Stone side = omok::Stone::Black;
+        for (int ply = 0; ply < 4; ++ply) {
+            omok::SearchContext ctx = makeCtx(250, 140, 29 + ply);
+            ctx.threads = 4;
+            const auto t0 = omok::Clock::now();
+            const auto res = strategy->chooseMove(b, side, ctx);
+            const auto wallMs =
+                std::chrono::duration_cast<std::chrono::milliseconds>(omok::Clock::now() - t0)
+                    .count();
+            EXPECT(omok::Board::isInBounds(res.move));
+            EXPECT(b.isEmpty(res.move));
+            EXPECT(!renju.isForbidden(b, res.move, side));
+            EXPECT(wallMs < 400);
+            EXPECT(b.makeMove(res.move, side));
+            if (win.checkWin(b, res.move, side)) {
+                break;
+            }
+            side = omok::opposite(side);
+        }
+    }
+}
+
 void testFactoryRegistrations() {
     omok::BotConfig cfg{};
     cfg.ttMb = 4;
@@ -412,7 +552,10 @@ int main() {
     testIncrementalEvaluatorInvariance();
     testBasicTacticsForStrategy("alphabeta");
     testBasicTacticsForStrategy("id_tt");
+    testBasicTacticsForStrategy("vcf");
     testStrictTimeLimitCompliance();
+    testLockFreeTranspositionTableConcurrency();
+    testLazySmpVcfSearch();
     testFactoryRegistrations();
 
     std::cout << "test_search: " << gPassed << " passed, " << gFailed << " failed\n";

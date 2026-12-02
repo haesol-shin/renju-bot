@@ -1,10 +1,14 @@
 #pragma once
 
 #include <array>
+#include <atomic>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "omok/evaluator.hpp"
@@ -22,7 +26,8 @@ namespace omok {
 
 // v4 Strategy: Attack/Defense VCF (strictly capped <= min(25% turn budget, 400ms))
 // + Classical Renju Opening + White Forbidden-Point Trap awareness
-// + Iterative Deepening / 32MB pre-touch TT / Incremental 4-line Evaluator / Shallow VCT Probe.
+// + Lazy SMP Iterative Deepening / 32MB lock-free shared TT / Incremental 4-line Evaluator
+// + Shallow VCT Probe / Pass-Threat Gated Root Safety + Post-Verification.
 class VcfSearchStrategy : public IMoveStrategy {
 public:
     static constexpr int kMaxIterDepth = 16;
@@ -63,6 +68,12 @@ public:
                       std::unique_ptr<ISearchEvaluator> evaluator,
                       std::size_t ttSizeMb = TranspositionTable::kDefaultSizeMb,
                       int maxDepth = kMaxIterDepth);
+    ~VcfSearchStrategy() override;
+
+    VcfSearchStrategy(const VcfSearchStrategy&) = delete;
+    VcfSearchStrategy& operator=(const VcfSearchStrategy&) = delete;
+    VcfSearchStrategy(VcfSearchStrategy&&) = delete;
+    VcfSearchStrategy& operator=(VcfSearchStrategy&&) = delete;
 
     std::string_view name() const noexcept override { return "vcf"; }
 
@@ -100,6 +111,60 @@ private:
         std::uint64_t nodes = 0;
     };
 
+    // Strictly thread-local search state (one owned by main thread, N-1 owned by persistent pool).
+    struct SearchWorker {
+        int threadId = 0;
+        Board board{};
+        std::unique_ptr<ISearchEvaluator> evaluator;
+        VcfSearcher vcfSearcher;
+
+        TimePoint hardDeadline{};
+        std::uint64_t maxNodes = 0ULL;
+        bool enableVcf = true;
+
+        bool timeUp = false;
+        std::uint64_t nodes = 0ULL;
+        std::uint64_t nextTimeCheck = 0ULL;
+        std::uint64_t reportedNodes = 0ULL;
+        std::uint64_t ttProbes = 0ULL;
+        std::uint64_t ttHits = 0ULL;
+
+        std::array<std::array<Move, 2>, kMaxPly> killers{};
+        std::array<std::array<int, kBoardCells>, 2> history{};
+        std::array<std::array<Move, kBoardCells>, 2> countermoves{};
+        std::array<std::array<ScoredMove, kBoardCells>, kMaxPly> moveBuf{};
+        std::array<std::array<Move, kMaxPly>, kMaxPly> pvTable{};
+        std::array<int, kMaxPly> pvLength{};
+
+        // Completed iterative-deepening outcome for thread voting.
+        Move bestMove = kInvalidMove;
+        int bestScore = 0;
+        int completedDepth = 0;
+        std::vector<Move> bestPv;
+        std::vector<ScoredMove> topMoves;
+        bool hasResult = false;
+
+        SearchWorker(int id, const WinChecker& winChecker, const RenjuRuleChecker& renjuChecker,
+                     std::unique_ptr<ISearchEvaluator> eval);
+
+        void prepareNewTurn() noexcept;
+        void ageHistory() noexcept;
+        void recordKiller(int ply, Move m) noexcept;
+        void recordHistory(Stone sideToMove, Move m, int depth) noexcept;
+        void penalizeHistory(Stone sideToMove, Move m, int depth) noexcept;
+    };
+
+    // Immutable per-turn job snapshot published by main thread before waking helpers.
+    struct SmpJob {
+        Board rootBoard{};
+        Stone sideToMove = Stone::Empty;
+        std::vector<Move> rootOrder;
+        int maxDepth = kMaxIterDepth;
+        TimePoint hardDeadline{};
+        std::uint64_t maxNodes = 0ULL;
+        bool enableVcf = true;
+    };
+
     Move chooseOpeningMove(const Board& board, Stone sideToMove) const noexcept;
     OpponentProofResult proveOpponentWinAfterMove(Board& board, Stone sideToMove, Move m,
                                                   bool checkVcf, bool checkVct, int vcfMaxPlies,
@@ -107,43 +172,52 @@ private:
                                                   int vctMaxDepth, std::uint64_t vctMaxNodes,
                                                   TimePoint deadline,
                                                   const std::vector<Move>& oppHints);
-    RootSearchOutcome searchRoot(Board& board, Stone sideToMove, int depth, int alpha, int beta,
+    RootSearchOutcome searchRoot(SearchWorker& w, Stone sideToMove, int depth, int alpha, int beta,
                                  const std::vector<Move>& rootOrder);
-    int negamax(Board& board, Stone sideToMove, int depth, int alpha, int beta, int ply,
+    int negamax(SearchWorker& w, Stone sideToMove, int depth, int alpha, int beta, int ply,
                 int extensions, bool allowNull = true);
-    int qsearch(Board& board, Stone sideToMove, int alpha, int beta, int ply, int qDepth);
-    bool leafVcf(Board& board, Stone sideToMove, int ply, int& outScore);
-    bool checkTimeout() noexcept;
-    void recordKiller(int ply, Move m) noexcept;
-    void recordHistory(Stone sideToMove, Move m, int depth) noexcept;
-    void penalizeHistory(Stone sideToMove, Move m, int depth) noexcept;
-    void ageHistory() noexcept;
+    int qsearch(SearchWorker& w, Stone sideToMove, int alpha, int beta, int ply, int qDepth);
+    bool leafVcf(SearchWorker& w, Stone sideToMove, int ply, int& outScore);
+    bool checkTimeout(SearchWorker& w) noexcept;
     bool isLegalMove(const Board& board, Move m, Stone sideToMove) const noexcept;
+
+    // Persistent Lazy SMP thread pool lifecycle and helpers.
+    void ensureThreadPool(int desiredThreads);
+    void shutdownThreadPool() noexcept;
+    void helperThreadLoop(std::size_t helperIdx);
+    void runHelperSearch(SearchWorker& w);
+    void startHelperBatch();
+    void stopAndWaitHelpers() noexcept;
+
+    static std::vector<Move> diversifyRootOrder(const std::vector<Move>& baseOrder, int threadId,
+                                                std::uint64_t boardHash);
+    static bool shouldHelperSkipDepth(int threadId, int depth, int maxDepth) noexcept;
 
     const WinChecker& winChecker_;
     const RenjuRuleChecker& renjuChecker_;
     CandidateMoveGenerator moveGenerator_;
-    VcfSearcher vcfSearcher_;
     OpeningBook openingBook_;
-    std::unique_ptr<ISearchEvaluator> evaluator_;
     TranspositionTable tt_;
     TimeManager timeManager_{};
     int maxDepth_ = kMaxIterDepth;
 
-    TimePoint hardDeadline_{};
-    TimePoint softDeadline_{};
-    std::uint64_t maxNodes_ = 0ULL;
-    bool timeUp_ = false;
-    std::uint64_t nextTimeCheck_ = 0;
-    bool enableVcf_ = true;
-    std::uint64_t nodes_ = 0;
+    SearchWorker mainWorker_;
 
-    std::array<std::array<Move, 2>, kMaxPly> killers_{};
-    std::array<std::array<int, kBoardCells>, 2> history_{};
-    std::array<std::array<Move, kBoardCells>, 2> countermoves_{};
-    std::array<std::array<ScoredMove, kBoardCells>, kMaxPly> moveBuf_{};
-    std::array<std::array<Move, kMaxPly>, kMaxPly> pvTable_{};
-    std::array<int, kMaxPly> pvLength_{};
+    // Lazy SMP shared coordination (no mutable search state shared other than lock-free TT).
+    std::atomic<bool> stopSearch_{false};
+    std::atomic<std::uint64_t> sharedNodes_{0ULL};
+    int activeThreads_ = 1;
+
+    SmpJob smpJob_{};
+    std::mutex poolMutex_;
+    std::condition_variable poolWakeCv_;
+    std::condition_variable poolDoneCv_;
+    std::vector<std::unique_ptr<SearchWorker>> helperWorkers_;
+    std::vector<std::thread> helperThreads_;
+    std::uint64_t jobGeneration_ = 0ULL;
+    int pendingHelpers_ = 0;
+    bool poolShutdown_ = false;
+    int poolHelperCount_ = 0;
 };
 
 }  // namespace omok

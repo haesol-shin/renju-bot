@@ -517,6 +517,34 @@ void testCliLevels() {
         omok::BotConfig c{};
         EXPECT(!parse({"--level"}, c, err));
     }
+
+    // --threads parsing and default value.
+    {
+        omok::BotConfig c{};
+        EXPECT(c.threads >= 1);
+        EXPECT(c.threads == omok::defaultThreadCount());
+        EXPECT(parse({"--threads", "1"}, c, err));
+        EXPECT(c.threads == 1);
+        EXPECT(parse({"--threads", "4"}, c, err));
+        EXPECT(c.threads == 4);
+        EXPECT(parse({"--threads", "8"}, c, err));
+        EXPECT(c.threads == 8);
+        EXPECT(parse({"--threads", "64"}, c, err));
+        EXPECT(c.threads == 64);
+    }
+    {
+        omok::BotConfig c{};
+        EXPECT(parse({"--level", "5", "--threads", "1"}, c, err));
+        EXPECT(c.strategy == "vcf" && c.threads == 1);
+    }
+    for (const char* bad : {"0", "-1", "65", "abc", ""}) {
+        omok::BotConfig c{};
+        EXPECT(!parse({"--threads", bad}, c, err));
+    }
+    {
+        omok::BotConfig c{};
+        EXPECT(!parse({"--threads"}, c, err));
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -563,12 +591,15 @@ void testStrategySwitches() {
             strategy->chooseMove(board, Stone::White, makeCtx(false, false, 1500ULL));
         EXPECT(res.move == (Move{7, 11}));
     }
-    {  // Node-limited run respects the cap loosely and stays legal.
+    {  // Node-limited run respects the cap loosely and stays legal (1T and 4T).
         Board board;
         place(board, {{7, 7}, {8, 8}}, {{7, 8}, {8, 7}});
-        const omok::SearchResult res =
-            strategy->chooseMove(board, Stone::Black, makeCtx(false, true, 1500ULL));
-        EXPECT(res.move.isValid() && board.isEmpty(res.move));
+        for (const int threads : {1, 4}) {
+            auto ctx = makeCtx(false, true, 1500ULL);
+            ctx.threads = threads;
+            const omok::SearchResult res = strategy->chooseMove(board, Stone::Black, ctx);
+            EXPECT(res.move.isValid() && board.isEmpty(res.move));
+        }
     }
 }
 

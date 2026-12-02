@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -94,11 +95,19 @@ enum class IoStatus : std::uint8_t {
     Eof = 2,
 };
 
+// Default Lazy SMP worker count: assumes 2-way hyperthreading/SMT so physical cores ~=
+// hardware_concurrency() / 2, clamped to at least 1.
+inline int defaultThreadCount() noexcept {
+    const unsigned int hw = std::thread::hardware_concurrency();
+    return (hw >= 2U) ? static_cast<int>(hw / 2U) : 1;
+}
+
 struct BotConfig {
     std::string strategy = "best";
     int hardTimeMs = 1650;
     int softTimeMs = 900;
     int ttMb = 32;
+    int threads = defaultThreadCount();
     std::uint64_t maxNodes = 0ULL;
     std::string opening;
     bool debug = false;
@@ -141,6 +150,7 @@ struct SearchContext {
     TimePoint deadline{};
     int hardTimeMs = 1650;
     int softTimeMs = 900;
+    int threads = defaultThreadCount();
     std::uint64_t maxNodes = 0ULL;
     int turnNumber = 1;
     bool enableVcf = true;

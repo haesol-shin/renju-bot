@@ -7,6 +7,8 @@
 #include <utility>
 #include <vector>
 
+#include "omok/incremental_evaluator.hpp"
+
 namespace omok {
 
 static constexpr bool kEnableQSearch = true;
@@ -28,6 +30,7 @@ constexpr int kInfScore = 10000000;
 constexpr int kMateScore = TranspositionTable::kMateScore;
 constexpr int kMateThreshold = TranspositionTable::kMateThreshold;
 constexpr std::uint64_t kTimeCheckInterval = 512ULL;  // Check steady_clock every 512 nodes.
+constexpr std::uint64_t kSmallNodeCapCheckInterval = 64ULL;
 constexpr int kHistoryMax = 16384;
 constexpr int kFourThreatThreshold = 3200;
 constexpr int kOpenThreeThreshold = 2200;
@@ -66,7 +69,96 @@ std::uint64_t computeSafeNps(std::uint64_t nodes, int timeMs) noexcept {
     return (nodes * 1000ULL) / static_cast<std::uint64_t>(timeMs);
 }
 
+std::uint64_t splitMix64(std::uint64_t& state) noexcept {
+    std::uint64_t z = (state += 0x9E3779B97F4A7C15ULL);
+    z = (z ^ (z >> 30U)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27U)) * 0x94D049BB133111EBULL;
+    return z ^ (z >> 31U);
+}
+
 }  // namespace
+
+VcfSearchStrategy::SearchWorker::SearchWorker(int id, const WinChecker& winChecker,
+                                              const RenjuRuleChecker& renjuChecker,
+                                              std::unique_ptr<ISearchEvaluator> eval)
+    : threadId(id), evaluator(std::move(eval)), vcfSearcher(winChecker, renjuChecker) {
+    for (auto& arr : history) {
+        arr.fill(0);
+    }
+    for (auto& arr : countermoves) {
+        arr.fill(kInvalidMove);
+    }
+    for (auto& k : killers) {
+        k[0] = kInvalidMove;
+        k[1] = kInvalidMove;
+    }
+    pvLength.fill(0);
+}
+
+void VcfSearchStrategy::SearchWorker::prepareNewTurn() noexcept {
+    vcfSearcher.newTurn();
+    ageHistory();
+    for (auto& arr : countermoves) {
+        arr.fill(kInvalidMove);
+    }
+    for (auto& k : killers) {
+        k[0] = kInvalidMove;
+        k[1] = kInvalidMove;
+    }
+    timeUp = false;
+    nodes = 0ULL;
+    nextTimeCheck = 0ULL;
+    reportedNodes = 0ULL;
+    ttProbes = 0ULL;
+    ttHits = 0ULL;
+    pvLength.fill(0);
+
+    bestMove = kInvalidMove;
+    bestScore = 0;
+    completedDepth = 0;
+    bestPv.clear();
+    topMoves.clear();
+    hasResult = false;
+}
+
+void VcfSearchStrategy::SearchWorker::ageHistory() noexcept {
+    for (auto& sideHist : history) {
+        for (int& h : sideHist) {
+            h /= 2;
+        }
+    }
+}
+
+void VcfSearchStrategy::SearchWorker::recordKiller(int ply, Move m) noexcept {
+    if (ply < 0 || ply >= kMaxPly || !m.isValid()) {
+        return;
+    }
+    auto& slot = killers[static_cast<std::size_t>(ply)];
+    if (slot[0] != m) {
+        slot[1] = slot[0];
+        slot[0] = m;
+    }
+}
+
+void VcfSearchStrategy::SearchWorker::recordHistory(Stone sideToMove, Move m,
+                                                    int depth) noexcept {
+    if (sideToMove == Stone::Empty || !m.isValid()) {
+        return;
+    }
+    int& h = history[colorIndex(sideToMove)][cellIndex(m)];
+    const int bonus = std::min(depth * depth * 32, 2048);
+    h += bonus - (h * bonus) / kHistoryMax;
+}
+
+void VcfSearchStrategy::SearchWorker::penalizeHistory(Stone sideToMove, Move m,
+                                                      int depth) noexcept {
+    if (sideToMove == Stone::Empty || !m.isValid()) {
+        return;
+    }
+    int& h = history[colorIndex(sideToMove)][cellIndex(m)];
+    const int malus = std::min(depth * depth * 16, 1024);
+    h += -malus - (h * malus) / kHistoryMax;
+}
 
 VcfSearchStrategy::VcfSearchStrategy(const WinChecker& winChecker,
                                      const RenjuRuleChecker& renjuChecker,
@@ -75,34 +167,208 @@ VcfSearchStrategy::VcfSearchStrategy(const WinChecker& winChecker,
     : winChecker_(winChecker),
       renjuChecker_(renjuChecker),
       moveGenerator_(winChecker, renjuChecker),
-      vcfSearcher_(winChecker, renjuChecker),
-      evaluator_(std::move(evaluator)),
       tt_(ttSizeMb),
-      maxDepth_(std::clamp(maxDepth, 1, kMaxIterDepth)) {
-    for (auto& arr : history_) {
-        arr.fill(0);
+      maxDepth_(std::clamp(maxDepth, 1, kMaxIterDepth)),
+      mainWorker_(0, winChecker, renjuChecker, std::move(evaluator)) {}
+
+VcfSearchStrategy::~VcfSearchStrategy() {
+    shutdownThreadPool();
+}
+
+void VcfSearchStrategy::ensureThreadPool(int desiredThreads) {
+    const int desiredHelpers = std::max(0, desiredThreads - 1);
+    if (desiredHelpers == poolHelperCount_) {
+        return;
     }
-    for (auto& arr : countermoves_) {
-        arr.fill(kInvalidMove);
+
+    if (poolHelperCount_ > 0) {
+        shutdownThreadPool();
     }
-    for (auto& k : killers_) {
-        k[0] = kInvalidMove;
-        k[1] = kInvalidMove;
+
+    if (desiredHelpers == 0) {
+        return;
+    }
+
+    poolShutdown_ = false;
+    jobGeneration_ = 0ULL;
+    pendingHelpers_ = 0;
+
+    helperWorkers_.reserve(static_cast<std::size_t>(desiredHelpers));
+    helperThreads_.reserve(static_cast<std::size_t>(desiredHelpers));
+    for (int i = 0; i < desiredHelpers; ++i) {
+        auto eval = std::make_unique<IncrementalPatternEvaluator>(renjuChecker_.ruleConfig());
+        helperWorkers_.push_back(
+            std::make_unique<SearchWorker>(i + 1, winChecker_, renjuChecker_, std::move(eval)));
+    }
+    for (int i = 0; i < desiredHelpers; ++i) {
+        helperThreads_.emplace_back(&VcfSearchStrategy::helperThreadLoop, this,
+                                    static_cast<std::size_t>(i));
+    }
+    poolHelperCount_ = desiredHelpers;
+}
+
+void VcfSearchStrategy::shutdownThreadPool() noexcept {
+    if (helperThreads_.empty()) {
+        helperWorkers_.clear();
+        poolHelperCount_ = 0;
+        return;
+    }
+    stopSearch_.store(true, std::memory_order_relaxed);
+    {
+        std::lock_guard<std::mutex> lock(poolMutex_);
+        poolShutdown_ = true;
+    }
+    poolWakeCv_.notify_all();
+    for (std::thread& t : helperThreads_) {
+        if (t.joinable()) {
+            t.join();
+        }
+    }
+    helperThreads_.clear();
+    helperWorkers_.clear();
+    poolHelperCount_ = 0;
+    pendingHelpers_ = 0;
+}
+
+void VcfSearchStrategy::helperThreadLoop(std::size_t helperIdx) {
+    SearchWorker& worker = *helperWorkers_[helperIdx];
+    std::uint64_t seenGen = 0ULL;
+
+    while (true) {
+        {
+            std::unique_lock<std::mutex> lock(poolMutex_);
+            poolWakeCv_.wait(lock,
+                             [&]() { return poolShutdown_ || (jobGeneration_ != seenGen); });
+            if (poolShutdown_) {
+                return;
+            }
+            seenGen = jobGeneration_;
+        }
+
+        runHelperSearch(worker);
+
+        {
+            std::lock_guard<std::mutex> lock(poolMutex_);
+            --pendingHelpers_;
+            if (pendingHelpers_ == 0) {
+                poolDoneCv_.notify_one();
+            }
+        }
     }
 }
 
-bool VcfSearchStrategy::checkTimeout() noexcept {
-    if (timeUp_) {
+void VcfSearchStrategy::startHelperBatch() {
+    {
+        std::lock_guard<std::mutex> lock(poolMutex_);
+        pendingHelpers_ = poolHelperCount_;
+        ++jobGeneration_;
+    }
+    poolWakeCv_.notify_all();
+}
+
+void VcfSearchStrategy::stopAndWaitHelpers() noexcept {
+    stopSearch_.store(true, std::memory_order_relaxed);
+    std::unique_lock<std::mutex> lock(poolMutex_);
+    poolDoneCv_.wait(lock, [&]() { return pendingHelpers_ == 0; });
+}
+
+bool VcfSearchStrategy::shouldHelperSkipDepth(int threadId, int depth, int maxDepth) noexcept {
+    if (threadId <= 0 || depth >= maxDepth) {
+        return false;
+    }
+    // Stagger odd-id helpers at depth 1 so half the pool starts directly at depth 2.
+    if (depth == 1) {
+        return (threadId % 2) == 1;
+    }
+    if (depth < 3) {
+        return false;
+    }
+    // 4-lane Lazy SMP skip schedule so 2T/4T/8T all diversify while maintaining strong coverage
+    // across critical Omok depths (7..11).
+    switch (threadId % 4) {
+        case 1:
+            return (depth >= 4) && ((depth % 2) == 0);  // 2, 3, 5, 7, 9, 11...
+        case 2:
+            return (depth >= 3) && ((depth % 2) == 1);  // 1, 2, 4, 6, 8, 10...
+        case 3:
+            return (depth == 3) || (depth == 6) || (depth == 8) || (depth == 11);  // 2, 4, 5, 7, 9, 10...
+        default:
+            return (depth == 4) || (depth == 7) || (depth == 10);  // 1, 2, 3, 5, 6, 8, 9, 11...
+    }
+}
+
+std::vector<Move> VcfSearchStrategy::diversifyRootOrder(const std::vector<Move>& baseOrder,
+                                                        int threadId, std::uint64_t boardHash) {
+    std::vector<Move> order = baseOrder;
+    const std::size_t n = order.size();
+    if (n <= 1U || threadId <= 0) {
+        return order;
+    }
+
+    std::uint64_t rng =
+        boardHash ^ (static_cast<std::uint64_t>(threadId) * 0x9E3779B97F4A7C15ULL + 0xA5A5A5A5ULL);
+
+    // Every 3rd helper promotes an alternative top candidate to index 0 to probe PV switches early.
+    if ((threadId % 3) == 0 && n >= 2U) {
+        const std::size_t altMax = std::min<std::size_t>(n - 1U, 3U);
+        const std::size_t altIdx =
+            1U + (static_cast<std::size_t>(threadId / 3 - 1) % altMax);
+        std::swap(order[0], order[altIdx]);
+    }
+
+    // Permute top tier [1..tierEnd) and tail [tierEnd..n) separately to preserve strong ordering
+    // while giving every helper genuinely distinct root search trees.
+    const std::size_t tierEnd = std::min<std::size_t>(n, 8U);
+    for (std::size_t i = tierEnd; i > 2U; --i) {
+        const std::size_t j = 1U + static_cast<std::size_t>(splitMix64(rng) % (i - 1U));
+        std::swap(order[i - 1U], order[j]);
+    }
+    for (std::size_t i = n; i > tierEnd + 1U; --i) {
+        const std::size_t span = i - tierEnd;
+        const std::size_t j = tierEnd + static_cast<std::size_t>(splitMix64(rng) % span);
+        std::swap(order[i - 1U], order[j]);
+    }
+
+    return order;
+}
+
+bool VcfSearchStrategy::checkTimeout(SearchWorker& w) noexcept {
+    if (w.timeUp) {
         return true;
     }
-    if (maxNodes_ > 0ULL && nodes_ >= maxNodes_) {
-        timeUp_ = true;
+    if (activeThreads_ == 1 && w.maxNodes > 0ULL && w.nodes >= w.maxNodes) {
+        w.timeUp = true;
         return true;
     }
-    if (nodes_ >= nextTimeCheck_) {
-        nextTimeCheck_ = nodes_ + kTimeCheckInterval;
-        if (Clock::now() >= hardDeadline_) {
-            timeUp_ = true;
+    if (w.nodes >= w.nextTimeCheck) {
+        const std::uint64_t interval =
+            (activeThreads_ > 1 && w.maxNodes > 0ULL && w.maxNodes < 16384ULL)
+                ? kSmallNodeCapCheckInterval
+                : kTimeCheckInterval;
+        w.nextTimeCheck = w.nodes + interval;
+
+        if (activeThreads_ > 1) {
+            if (stopSearch_.load(std::memory_order_relaxed)) {
+                w.timeUp = true;
+                return true;
+            }
+            if (w.maxNodes > 0ULL) {
+                const std::uint64_t delta = w.nodes - w.reportedNodes;
+                w.reportedNodes = w.nodes;
+                const std::uint64_t total =
+                    sharedNodes_.fetch_add(delta, std::memory_order_relaxed) + delta;
+                if (total >= w.maxNodes) {
+                    stopSearch_.store(true, std::memory_order_relaxed);
+                    w.timeUp = true;
+                    return true;
+                }
+            }
+        }
+        if (Clock::now() >= w.hardDeadline) {
+            if (activeThreads_ > 1) {
+                stopSearch_.store(true, std::memory_order_relaxed);
+            }
+            w.timeUp = true;
             return true;
         }
     }
@@ -113,67 +379,35 @@ bool VcfSearchStrategy::isLegalMove(const Board& board, Move m, Stone sideToMove
     return m.isValid() && board.isEmpty(m) && !renjuChecker_.isForbidden(board, m, sideToMove);
 }
 
-void VcfSearchStrategy::recordKiller(int ply, Move m) noexcept {
-    if (ply < 0 || ply >= kMaxPly || !m.isValid()) {
-        return;
-    }
-    auto& slot = killers_[static_cast<std::size_t>(ply)];
-    if (slot[0] != m) {
-        slot[1] = slot[0];
-        slot[0] = m;
-    }
-}
-
-void VcfSearchStrategy::recordHistory(Stone sideToMove, Move m, int depth) noexcept {
-    if (sideToMove == Stone::Empty || !m.isValid()) {
-        return;
-    }
-    int& h = history_[colorIndex(sideToMove)][cellIndex(m)];
-    const int bonus = std::min(depth * depth * 32, 2048);
-    h += bonus - (h * bonus) / kHistoryMax;
-}
-
-void VcfSearchStrategy::penalizeHistory(Stone sideToMove, Move m, int depth) noexcept {
-    if (sideToMove == Stone::Empty || !m.isValid()) {
-        return;
-    }
-    int& h = history_[colorIndex(sideToMove)][cellIndex(m)];
-    const int malus = std::min(depth * depth * 16, 1024);
-    h += -malus - (h * malus) / kHistoryMax;
-}
-
-void VcfSearchStrategy::ageHistory() noexcept {
-    for (auto& sideHist : history_) {
-        for (int& h : sideHist) {
-            h /= 2;
-        }
-    }
-}
-
 Move VcfSearchStrategy::chooseOpeningMove(const Board& board, Stone sideToMove) const noexcept {
     return openingBook_.choose(board, sideToMove, renjuChecker_);
 }
 
-bool VcfSearchStrategy::leafVcf(Board& board, Stone sideToMove, int ply, int& outScore) {
+bool VcfSearchStrategy::leafVcf(SearchWorker& w, Stone sideToMove, int ply, int& outScore) {
     // O(1) gate. A zero count guarantees the pattern is absent (counts may only over-estimate):
     // no four/five on board (qsearch / ForcedDefense own those nodes) and enough own three
     // material for a VCF to start. An own open three alone is already resolved by qsearch
     // (open four), so the gate is "open three or two closed threes".
-    const TacticalSummary ts = evaluator_->tacticalSummary(sideToMove);
+    const TacticalSummary ts = w.evaluator->tacticalSummary(sideToMove);
     if (ts.ownFive != 0 || ts.oppFive != 0 || ts.ownFour != 0 || ts.oppFour != 0 ||
         (ts.ownOpenThree == 0 && ts.ownClosedThree < 2)) {
         return false;
     }
 
+    if (activeThreads_ > 1 && stopSearch_.load(std::memory_order_relaxed)) {
+        w.timeUp = true;
+        return false;
+    }
+
     VcfLimits limits{};
     limits.maxPlies = kLeafVcfMaxPlies;
-    limits.deadline = hardDeadline_;
+    limits.deadline = w.hardDeadline;
     limits.maxNodes = kLeafVcfMaxNodes;
 
-    const VcfResult res = vcfSearcher_.findWinningVcfInPlace(board, sideToMove, limits);
-    nodes_ += res.nodes;
+    const VcfResult res = w.vcfSearcher.findWinningVcfInPlace(w.board, sideToMove, limits);
+    w.nodes += res.nodes;
     if (res.timedOut) {
-        timeUp_ = true;
+        w.timeUp = true;
         return false;
     }
     if (!res.found || res.pv.empty()) {
@@ -183,24 +417,25 @@ bool VcfSearchStrategy::leafVcf(Board& board, Stone sideToMove, int ply, int& ou
     const int extraPlies = (res.finalThreatCount > 0) ? 2 : 0;
     outScore = kMateScore - (ply + static_cast<int>(res.pv.size()) + extraPlies);
     const std::size_t p = static_cast<std::size_t>(ply);
-    pvTable_[p][0] = res.firstMove;
-    pvLength_[p] = 1;
+    w.pvTable[p][0] = res.firstMove;
+    w.pvLength[p] = 1;
     return true;
 }
 
-int VcfSearchStrategy::qsearch(Board& board, Stone sideToMove, int alpha, int beta, int ply,
+int VcfSearchStrategy::qsearch(SearchWorker& w, Stone sideToMove, int alpha, int beta, int ply,
                                int qDepth) {
-    ++nodes_;
-    if (checkTimeout()) {
+    ++w.nodes;
+    if (checkTimeout(w)) {
         return 0;
     }
 
+    Board& board = w.board;
     if (board.isFull()) {
         return 0;
     }
 
     if (qDepth >= kQSearchMaxDepth || ply >= kMaxPly - 1) {
-        return evaluator_->evaluateCurrent(sideToMove);
+        return w.evaluator->evaluateCurrent(sideToMove);
     }
 
     const std::size_t p = static_cast<std::size_t>(ply);
@@ -211,9 +446,9 @@ int VcfSearchStrategy::qsearch(Board& board, Stone sideToMove, int alpha, int be
     // threes (double four), or an opponent open three to defend; without those, qsearch
     // can only return stand-pat.
     {
-        const TacticalSummary ts = evaluator_->tacticalSummary(sideToMove);
+        const TacticalSummary ts = w.evaluator->tacticalSummary(sideToMove);
         if (ts.ownFive == 0 && ts.oppFive == 0 && ts.ownFour == 0 && ts.oppFour == 0) {
-            const int pat = evaluator_->evaluateCurrent(sideToMove);
+            const int pat = w.evaluator->evaluateCurrent(sideToMove);
             if (pat >= beta) {
                 return pat;
             }
@@ -229,7 +464,7 @@ int VcfSearchStrategy::qsearch(Board& board, Stone sideToMove, int alpha, int be
         }
     }
 
-    auto& moves = moveBuf_[p];
+    auto& moves = w.moveBuf[p];
     int count = 0;
     const bool lazyForbidden = (sideToMove == renjuChecker_.ruleConfig().forbiddenStone);
     const TacticalStatus status =
@@ -250,27 +485,27 @@ int VcfSearchStrategy::qsearch(Board& board, Stone sideToMove, int alpha, int be
     if (status == TacticalStatus::ForcedDefense) {
         const Move m = moves[0].move;
         if (!board.makeMove(m, sideToMove)) {
-            return evaluator_->evaluateCurrent(sideToMove);
+            return w.evaluator->evaluateCurrent(sideToMove);
         }
-        evaluator_->onMakeMove(board, m, sideToMove);
+        w.evaluator->onMakeMove(board, m, sideToMove);
 
         int score = 0;
         if (winChecker_.checkWin(board, m, sideToMove)) {
             score = kMateScore - (ply + 1);
         } else {
-            score = -qsearch(board, opp, -beta, -alpha, ply + 1, qDepth + 1);
+            score = -qsearch(w, opp, -beta, -alpha, ply + 1, qDepth + 1);
         }
 
         board.unmakeMove();
-        evaluator_->onUnmakeMove(board, m, sideToMove);
-        if (timeUp_) {
+        w.evaluator->onUnmakeMove(board, m, sideToMove);
+        if (w.timeUp) {
             return 0;
         }
         return score;
     }
 
     // TacticalStatus::Normal: stand-pat evaluation.
-    const int pat = evaluator_->evaluateCurrent(sideToMove);
+    const int pat = w.evaluator->evaluateCurrent(sideToMove);
     if (pat >= beta) {
         return pat;
     }
@@ -316,19 +551,19 @@ int VcfSearchStrategy::qsearch(Board& board, Stone sideToMove, int alpha, int be
         if (!board.makeMove(m, sideToMove)) {
             continue;
         }
-        evaluator_->onMakeMove(board, m, sideToMove);
+        w.evaluator->onMakeMove(board, m, sideToMove);
 
         int score = 0;
         if (winChecker_.checkWin(board, m, sideToMove)) {
             score = kMateScore - (ply + 1);
         } else {
-            score = -qsearch(board, opp, -beta, -alpha, ply + 1, qDepth + 1);
+            score = -qsearch(w, opp, -beta, -alpha, ply + 1, qDepth + 1);
         }
 
         board.unmakeMove();
-        evaluator_->onUnmakeMove(board, m, sideToMove);
+        w.evaluator->onUnmakeMove(board, m, sideToMove);
 
-        if (timeUp_) {
+        if (w.timeUp) {
             return 0;
         }
 
@@ -344,16 +579,17 @@ int VcfSearchStrategy::qsearch(Board& board, Stone sideToMove, int alpha, int be
     return alpha;
 }
 
-int VcfSearchStrategy::negamax(Board& board, Stone sideToMove, int depth, int alpha, int beta,
+int VcfSearchStrategy::negamax(SearchWorker& w, Stone sideToMove, int depth, int alpha, int beta,
                                int ply, int extensions, bool allowNull) {
     const std::size_t p = static_cast<std::size_t>(ply);
-    pvLength_[p] = 0;
+    w.pvLength[p] = 0;
 
-    ++nodes_;
-    if (checkTimeout()) {
+    ++w.nodes;
+    if (checkTimeout(w)) {
         return 0;
     }
 
+    Board& board = w.board;
     if (board.isFull()) {
         return 0;
     }
@@ -371,23 +607,23 @@ int VcfSearchStrategy::negamax(Board& board, Stone sideToMove, int depth, int al
     if (depth <= 0 || ply >= kMaxPly - 1) {
         if constexpr (kEnableQSearch) {
             if (depth <= 0 && ply < kMaxPly - 2) {
-                const int qScore = qsearch(board, sideToMove, alpha, beta, ply, 0);
+                const int qScore = qsearch(w, sideToMove, alpha, beta, ply, 0);
                 if constexpr (kEnableLeafVcf) {
                     // Leaf VCF (EXP-011): only when qsearch neither cut off nor already found a
                     // mate; runs for either side to move so "my move, then opponent VCF" is seen.
                     int vcfScore = 0;
-                    if (!timeUp_ && enableVcf_ && qScore < beta && qScore < kMateThreshold &&
-                        leafVcf(board, sideToMove, ply, vcfScore)) {
+                    if (!w.timeUp && w.enableVcf && qScore < beta && qScore < kMateThreshold &&
+                        leafVcf(w, sideToMove, ply, vcfScore)) {
                         return vcfScore;
                     }
-                    if (timeUp_) {
+                    if (w.timeUp) {
                         return 0;
                     }
                 }
                 return qScore;
             }
         }
-        return evaluator_->evaluateCurrent(sideToMove);
+        return w.evaluator->evaluateCurrent(sideToMove);
     }
 
     const bool isPvNode = (beta - alpha > 1);
@@ -395,7 +631,7 @@ int VcfSearchStrategy::negamax(Board& board, Stone sideToMove, int depth, int al
 
     int ttScore = 0;
     Move ttMove = kInvalidMove;
-    if (tt_.probe(hashKey, depth, alpha, beta, ply, ttScore, ttMove)) {
+    if (tt_.probe(hashKey, depth, alpha, beta, ply, ttScore, ttMove, w.ttProbes, w.ttHits)) {
         if (!isPvNode) {
             return ttScore;
         }
@@ -407,7 +643,7 @@ int VcfSearchStrategy::negamax(Board& board, Stone sideToMove, int depth, int al
     }
 
     // O(1) tactical snapshot (EXP-009b).
-    const TacticalSummary ts = evaluator_->tacticalSummary(sideToMove);
+    const TacticalSummary ts = w.evaluator->tacticalSummary(sideToMove);
     const bool noFiveFour =
         (ts.ownFive == 0 && ts.oppFive == 0 && ts.ownFour == 0 && ts.oppFour == 0);
 
@@ -415,7 +651,7 @@ int VcfSearchStrategy::negamax(Board& board, Stone sideToMove, int depth, int al
     // either side (false open threes of Black are over-valued by the static eval).
     if (kEnableSafeRfp && !isPvNode && depth <= 3 && std::abs(beta) < kMateThreshold &&
         noFiveFour && ts.oppOpenThree == 0 && ts.ownOpenThree == 0) {
-        const int staticEval = evaluator_->evaluateCurrent(sideToMove);
+        const int staticEval = w.evaluator->evaluateCurrent(sideToMove);
         if (staticEval - depth * kRfpMarginPerDepth >= beta) {
             return beta;
         }
@@ -426,13 +662,13 @@ int VcfSearchStrategy::negamax(Board& board, Stone sideToMove, int depth, int al
     if (kEnableNullMove && allowNull && !isPvNode && depth >= 3 && ply >= 1 &&
         std::abs(beta) < kMateThreshold && noFiveFour && ts.oppOpenThree == 0 &&
         ts.ownOpenThree == 0 && board.moveCount() < 180) {
-        const int staticEval = evaluator_->evaluateCurrent(sideToMove);
+        const int staticEval = w.evaluator->evaluateCurrent(sideToMove);
         if (staticEval >= beta) {
             const int r = (depth >= 6) ? 3 : 2;
             const int nullDepth = std::max(0, depth - 1 - r);
-            const int nullScore = -negamax(board, opposite(sideToMove), nullDepth, -beta, -beta + 1,
+            const int nullScore = -negamax(w, opposite(sideToMove), nullDepth, -beta, -beta + 1,
                                            ply + 1, extensions, false);
-            if (timeUp_) {
+            if (w.timeUp) {
                 return 0;
             }
             if (nullScore >= beta && nullScore < kMateThreshold) {
@@ -442,19 +678,18 @@ int VcfSearchStrategy::negamax(Board& board, Stone sideToMove, int depth, int al
     }
 
     // Threat-aware pruning applies when the opponent has an open three and nobody has a four.
-    const bool threatAware = kEnableThreatAwarePruning && !isPvNode && noFiveFour &&
-                             ts.oppOpenThree > 0;
+    const bool threatAware =
+        kEnableThreatAwarePruning && !isPvNode && noFiveFour && ts.oppOpenThree > 0;
 
     const Stone opp = opposite(sideToMove);
     const bool oppIsForbiddenColor = (opp == renjuChecker_.ruleConfig().forbiddenStone);
     const bool lazyForbidden = (sideToMove == renjuChecker_.ruleConfig().forbiddenStone);
     const std::size_t cIdx = colorIndex(sideToMove);
-    const Move k0 = killers_[p][0];
-    const Move k1 = killers_[p][1];
-    const Move prevMove =
-        (board.moveCount() > 0) ? board.history().back().move : kInvalidMove;
+    const Move k0 = w.killers[p][0];
+    const Move k1 = w.killers[p][1];
+    const Move prevMove = (board.moveCount() > 0) ? board.history().back().move : kInvalidMove;
     const Move cm = (kEnableCountermoveAndMalus && prevMove.isValid())
-                        ? countermoves_[cIdx][cellIndex(prevMove)]
+                        ? w.countermoves[cIdx][cellIndex(prevMove)]
                         : kInvalidMove;
 
     const int origAlpha = alpha;
@@ -495,27 +730,27 @@ int VcfSearchStrategy::negamax(Board& board, Stone sideToMove, int depth, int al
 
         if (provesInstantWin(ttMove, ttH, 0)) {
             const int winScore = kMateScore - (ply + 3);
-            pvTable_[p][0] = ttMove;
-            pvLength_[p] = 1;
+            w.pvTable[p][0] = ttMove;
+            w.pvLength[p] = 1;
             tt_.store(hashKey, winScore, std::max(depth, 1), TTBound::Exact, ttMove, ply);
             return winScore;
         }
 
         if (board.makeMove(ttMove, sideToMove)) {
-            evaluator_->onMakeMove(board, ttMove, sideToMove);
+            w.evaluator->onMakeMove(board, ttMove, sideToMove);
 
             int score = 0;
             if (winChecker_.checkWin(board, ttMove, sideToMove)) {
                 score = kMateScore - (ply + 1);
-                pvLength_[p + 1U] = 0;
+                w.pvLength[p + 1U] = 0;
             } else {
-                score = -negamax(board, opp, depth - 1, -beta, -alpha, ply + 1, extensions);
+                score = -negamax(w, opp, depth - 1, -beta, -alpha, ply + 1, extensions);
             }
 
             board.unmakeMove();
-            evaluator_->onUnmakeMove(board, ttMove, sideToMove);
+            w.evaluator->onUnmakeMove(board, ttMove, sideToMove);
 
-            if (timeUp_) {
+            if (w.timeUp) {
                 return 0;
             }
 
@@ -526,21 +761,21 @@ int VcfSearchStrategy::negamax(Board& board, Stone sideToMove, int depth, int al
 
             if (score > alpha) {
                 alpha = score;
-                pvTable_[p][0] = ttMove;
-                const int childLen = pvLength_[p + 1U];
+                w.pvTable[p][0] = ttMove;
+                const int childLen = w.pvLength[p + 1U];
                 for (int k = 0; k < childLen && (k + 1) < kMaxPly; ++k) {
-                    pvTable_[p][static_cast<std::size_t>(k + 1)] =
-                        pvTable_[p + 1U][static_cast<std::size_t>(k)];
+                    w.pvTable[p][static_cast<std::size_t>(k + 1)] =
+                        w.pvTable[p + 1U][static_cast<std::size_t>(k)];
                 }
-                pvLength_[p] = std::min(childLen + 1, kMaxPly);
+                w.pvLength[p] = std::min(childLen + 1, kMaxPly);
 
                 if (alpha >= beta) {
                     if (!ttOpenThree) {
-                        recordKiller(ply, ttMove);
-                        recordHistory(sideToMove, ttMove, depth);
+                        w.recordKiller(ply, ttMove);
+                        w.recordHistory(sideToMove, ttMove, depth);
                         if constexpr (kEnableCountermoveAndMalus) {
                             if (prevMove.isValid()) {
-                                countermoves_[cIdx][cellIndex(prevMove)] = ttMove;
+                                w.countermoves[cIdx][cellIndex(prevMove)] = ttMove;
                             }
                         }
                     }
@@ -557,15 +792,15 @@ int VcfSearchStrategy::negamax(Board& board, Stone sideToMove, int depth, int al
         }
     }
 
-    auto& moves = moveBuf_[p];
+    auto& moves = w.moveBuf[p];
     int count = 0;
     const TacticalStatus status =
         moveGenerator_.generateForSearch(board, sideToMove, moves, count, lazyForbidden);
 
     if (status == TacticalStatus::ImmediateWin) {
         const Move winMove = moves[0].move;
-        pvTable_[p][0] = winMove;
-        pvLength_[p] = 1;
+        w.pvTable[p][0] = winMove;
+        w.pvLength[p] = 1;
         const int winScore = kMateScore - (ply + 1);
         tt_.store(hashKey, winScore, std::max(depth, 1), TTBound::Exact, winMove, ply);
         return winScore;
@@ -583,36 +818,39 @@ int VcfSearchStrategy::negamax(Board& board, Stone sideToMove, int depth, int al
 
     // Ultra-lightweight PV-only Pre-VCF probe at ply == 2 (our 2nd move after opp reply).
     // Proves 1-move VCT setups leading into a forced VCF with negligible CPU cost.
-    if (enableVcf_ && status == TacticalStatus::Normal && isPvNode && ply == 2 && depth <= 2 &&
+    if (w.enableVcf && status == TacticalStatus::Normal && isPvNode && ply == 2 && depth <= 2 &&
         alpha < kMateThreshold && beta > -kMateThreshold &&
-        evaluator_->evaluateCurrent(sideToMove) >= kPvVcfTriggerEval) {
+        w.evaluator->evaluateCurrent(sideToMove) >= kPvVcfTriggerEval) {
+        if (activeThreads_ > 1 && stopSearch_.load(std::memory_order_relaxed)) {
+            w.timeUp = true;
+            return 0;
+        }
         VcfLimits probeLimits{};
         probeLimits.maxPlies = kPvVcfMaxPlies;
-        probeLimits.deadline = hardDeadline_;
+        probeLimits.deadline = w.hardDeadline;
         probeLimits.maxNodes = kPvVcfMaxNodes;
 
         const VcfResult probe =
-            vcfSearcher_.findWinningVcfInPlace(board, sideToMove, probeLimits);
+            w.vcfSearcher.findWinningVcfInPlace(board, sideToMove, probeLimits);
         if (probe.timedOut) {
-            timeUp_ = true;
+            w.timeUp = true;
             return 0;
         }
         if (probe.found && !probe.pv.empty()) {
             const int extraPlies = (probe.finalThreatCount > 0) ? 2 : 0;
             const int matePly = ply + static_cast<int>(probe.pv.size()) + extraPlies;
             const int winScore = kMateScore - matePly;
-            pvTable_[p][0] = probe.firstMove;
-            pvLength_[p] = 1;
+            w.pvTable[p][0] = probe.firstMove;
+            w.pvLength[p] = 1;
             tt_.store(hashKey, winScore, depth, TTBound::Exact, probe.firstMove, ply);
             return winScore;
         }
     }
 
-    const int ext =
-        (status == TacticalStatus::ForcedDefense && extensions < kMaxExtensions &&
-         ply < kMaxPly - 4)
-            ? 1
-            : 0;
+    const int ext = (status == TacticalStatus::ForcedDefense && extensions < kMaxExtensions &&
+                     ply < kMaxPly - 4)
+                        ? 1
+                        : 0;
 
     // Tiered Tactical-First Move Ordering:
     // 1. TT move (10,000,000)
@@ -644,7 +882,7 @@ int VcfSearchStrategy::negamax(Board& board, Stone sideToMove, int depth, int al
             } else if (m == k1) {
                 ord = 90000 + hScore;
             } else {
-                ord = hScore + history_[cIdx][cellIndex(m)];
+                ord = hScore + w.history[cIdx][cellIndex(m)];
             }
         }
         orderScores[idx] = ord;
@@ -696,8 +934,7 @@ int VcfSearchStrategy::negamax(Board& board, Stone sideToMove, int depth, int al
         // Threat-aware pruning (shallow): vs. an opponent open three, only open-three
         // defenses/counter-attacks (sm.score >= 2200, incl. the `W.BBB.` split-block) and the TT
         // move are searched. `legalTried > 0` guarantees at least one move is always searched.
-        if (threatAware && depth <= 2 && legalTried > 0 && !isOpenThreeTactical &&
-            m != ttMove) {
+        if (threatAware && depth <= 2 && legalTried > 0 && !isOpenThreeTactical && m != ttMove) {
             continue;
         }
 
@@ -711,8 +948,8 @@ int VcfSearchStrategy::negamax(Board& board, Stone sideToMove, int depth, int al
         // `sideToMove` wins immediately in 3 plies without needing to expand any child nodes!
         if (status == TacticalStatus::Normal && provesInstantWin(m, sm.score, legalTried)) {
             const int winScore = kMateScore - (ply + 3);
-            pvTable_[p][0] = m;
-            pvLength_[p] = 1;
+            w.pvTable[p][0] = m;
+            w.pvLength[p] = 1;
             tt_.store(hashKey, winScore, std::max(depth, 1), TTBound::Exact, m, ply);
             return winScore;
         }
@@ -720,19 +957,18 @@ int VcfSearchStrategy::negamax(Board& board, Stone sideToMove, int depth, int al
         if (!board.makeMove(m, sideToMove)) {
             continue;
         }
-        evaluator_->onMakeMove(board, m, sideToMove);
+        w.evaluator->onMakeMove(board, m, sideToMove);
 
         int score = 0;
         if (winChecker_.checkWin(board, m, sideToMove)) {
             score = kMateScore - (ply + 1);
-            pvLength_[p + 1U] = 0;
+            w.pvLength[p + 1U] = 0;
         } else {
             const int nextDepth = depth - 1 + ext;
             if (legalTried == 0) {
-                score = -negamax(board, opp, nextDepth, -beta, -alpha, ply + 1, extensions + ext);
+                score = -negamax(w, opp, nextDepth, -beta, -alpha, ply + 1, extensions + ext);
             } else {
-                const bool isCountermove =
-                    (kEnableCountermoveAndMalus && cm.isValid() && m == cm);
+                const bool isCountermove = (kEnableCountermoveAndMalus && cm.isValid() && m == cm);
                 const bool canReduce =
                     (legalTried >= 3 && nextDepth >= 2 && ext == 0 && !isOpenThreeTactical &&
                      m != k0 && m != k1 && !isCountermove);
@@ -746,23 +982,22 @@ int VcfSearchStrategy::negamax(Board& board, Stone sideToMove, int depth, int al
                 const int reducedDepth =
                     (reduction > 0) ? std::max(1, nextDepth - reduction) : nextDepth;
 
-                score = -negamax(board, opp, reducedDepth, -alpha - 1, -alpha, ply + 1,
+                score = -negamax(w, opp, reducedDepth, -alpha - 1, -alpha, ply + 1,
                                  extensions + ext);
-                if (!timeUp_ && canReduce && score > alpha) {
-                    score = -negamax(board, opp, nextDepth, -alpha - 1, -alpha, ply + 1,
+                if (!w.timeUp && canReduce && score > alpha) {
+                    score = -negamax(w, opp, nextDepth, -alpha - 1, -alpha, ply + 1,
                                      extensions + ext);
                 }
-                if (!timeUp_ && score > alpha && score < beta) {
-                    score = -negamax(board, opp, nextDepth, -beta, -alpha, ply + 1,
-                                     extensions + ext);
+                if (!w.timeUp && score > alpha && score < beta) {
+                    score = -negamax(w, opp, nextDepth, -beta, -alpha, ply + 1, extensions + ext);
                 }
             }
         }
 
         board.unmakeMove();
-        evaluator_->onUnmakeMove(board, m, sideToMove);
+        w.evaluator->onUnmakeMove(board, m, sideToMove);
 
-        if (timeUp_) {
+        if (w.timeUp) {
             return 0;
         }
 
@@ -775,25 +1010,25 @@ int VcfSearchStrategy::negamax(Board& board, Stone sideToMove, int depth, int al
             if (score > alpha) {
                 alpha = score;
 
-                pvTable_[p][0] = m;
-                const int childLen = pvLength_[p + 1U];
+                w.pvTable[p][0] = m;
+                const int childLen = w.pvLength[p + 1U];
                 for (int k = 0; k < childLen && (k + 1) < kMaxPly; ++k) {
-                    pvTable_[p][static_cast<std::size_t>(k + 1)] =
-                        pvTable_[p + 1U][static_cast<std::size_t>(k)];
+                    w.pvTable[p][static_cast<std::size_t>(k + 1)] =
+                        w.pvTable[p + 1U][static_cast<std::size_t>(k)];
                 }
-                pvLength_[p] = std::min(childLen + 1, kMaxPly);
+                w.pvLength[p] = std::min(childLen + 1, kMaxPly);
 
                 if (alpha >= beta) {
                     if (!isOpenThreeTactical) {
-                        recordKiller(ply, m);
-                        recordHistory(sideToMove, m, depth);
+                        w.recordKiller(ply, m);
+                        w.recordHistory(sideToMove, m, depth);
                         if constexpr (kEnableCountermoveAndMalus) {
                             if (prevMove.isValid()) {
-                                countermoves_[cIdx][cellIndex(prevMove)] = m;
+                                w.countermoves[cIdx][cellIndex(prevMove)] = m;
                             }
                             for (int qi = 0; qi < quietCount; ++qi) {
-                                penalizeHistory(sideToMove,
-                                                quietTried[static_cast<std::size_t>(qi)], depth);
+                                w.penalizeHistory(sideToMove,
+                                                  quietTried[static_cast<std::size_t>(qi)], depth);
                             }
                         }
                     }
@@ -818,23 +1053,23 @@ int VcfSearchStrategy::negamax(Board& board, Stone sideToMove, int depth, int al
         if (!board.makeMove(m, sideToMove)) {
             return 0;
         }
-        evaluator_->onMakeMove(board, m, sideToMove);
+        w.evaluator->onMakeMove(board, m, sideToMove);
         int score = 0;
         if (winChecker_.checkWin(board, m, sideToMove)) {
             score = kMateScore - (ply + 1);
         } else {
-            score = -negamax(board, opp, depth - 1, -beta, -alpha, ply + 1, extensions);
+            score = -negamax(w, opp, depth - 1, -beta, -alpha, ply + 1, extensions);
         }
         board.unmakeMove();
-        evaluator_->onUnmakeMove(board, m, sideToMove);
-        if (timeUp_) {
+        w.evaluator->onUnmakeMove(board, m, sideToMove);
+        if (w.timeUp) {
             return 0;
         }
         bestScore = score;
         bestMove = m;
     }
 
-    if (!timeUp_) {
+    if (!w.timeUp) {
         TTBound bound = TTBound::Exact;
         if (bestScore <= origAlpha) {
             bound = TTBound::Upper;
@@ -848,13 +1083,14 @@ int VcfSearchStrategy::negamax(Board& board, Stone sideToMove, int depth, int al
 }
 
 VcfSearchStrategy::RootSearchOutcome VcfSearchStrategy::searchRoot(
-    Board& board, Stone sideToMove, int depth, int alpha, int beta,
+    SearchWorker& w, Stone sideToMove, int depth, int alpha, int beta,
     const std::vector<Move>& rootOrder) {
     RootSearchOutcome outcome{};
     outcome.bestMove = rootOrder.front();
     outcome.bestScore = -kInfScore;
     outcome.scoredMoves.reserve(rootOrder.size());
 
+    Board& board = w.board;
     const int origAlpha = alpha;
     const Stone opp = opposite(sideToMove);
     int legalIdx = 0;
@@ -868,32 +1104,32 @@ VcfSearchStrategy::RootSearchOutcome VcfSearchStrategy::searchRoot(
         if (!board.makeMove(m, sideToMove)) {
             continue;
         }
-        evaluator_->onMakeMove(board, m, sideToMove);
+        w.evaluator->onMakeMove(board, m, sideToMove);
 
-        ++nodes_;
+        ++w.nodes;
         int score = 0;
         bool exact = false;
         // depth 1: every root move gets a full (-beta, -origAlpha) window => exact scores.
         const int searchAlpha = (depth == 1) ? origAlpha : alpha;
         if (winChecker_.checkWin(board, m, sideToMove)) {
             score = kMateScore - 1;
-            pvLength_[1] = 0;
+            w.pvLength[1] = 0;
             exact = true;
         } else if (legalIdx == 0 || depth == 1) {
-            score = -negamax(board, opp, depth - 1, -beta, -searchAlpha, 1, 0);
+            score = -negamax(w, opp, depth - 1, -beta, -searchAlpha, 1, 0);
             exact = (score > searchAlpha && score < beta);
         } else {
-            score = -negamax(board, opp, depth - 1, -alpha - 1, -alpha, 1, 0);
-            if (!timeUp_ && score > alpha && score < beta) {
-                score = -negamax(board, opp, depth - 1, -beta, -alpha, 1, 0);
+            score = -negamax(w, opp, depth - 1, -alpha - 1, -alpha, 1, 0);
+            if (!w.timeUp && score > alpha && score < beta) {
+                score = -negamax(w, opp, depth - 1, -beta, -alpha, 1, 0);
                 exact = (score > alpha && score < beta);
             }
         }
 
         board.unmakeMove();
-        evaluator_->onUnmakeMove(board, m, sideToMove);
+        w.evaluator->onUnmakeMove(board, m, sideToMove);
 
-        if (timeUp_) {
+        if (w.timeUp) {
             return outcome;
         }
 
@@ -911,9 +1147,9 @@ VcfSearchStrategy::RootSearchOutcome VcfSearchStrategy::searchRoot(
 
             outcome.pv.clear();
             outcome.pv.push_back(m);
-            const int childLen = pvLength_[1];
+            const int childLen = w.pvLength[1];
             for (int k = 0; k < childLen && (k + 1) < kMaxPly; ++k) {
-                outcome.pv.push_back(pvTable_[1][static_cast<std::size_t>(k)]);
+                outcome.pv.push_back(w.pvTable[1][static_cast<std::size_t>(k)]);
             }
         }
 
@@ -925,7 +1161,7 @@ VcfSearchStrategy::RootSearchOutcome VcfSearchStrategy::searchRoot(
         }
     }
 
-    outcome.completedFull = !timeUp_;
+    outcome.completedFull = !w.timeUp;
 
     if (outcome.completedFull && legalIdx > 0) {
         TTBound bound = TTBound::Exact;
@@ -941,6 +1177,204 @@ VcfSearchStrategy::RootSearchOutcome VcfSearchStrategy::searchRoot(
     return outcome;
 }
 
+void VcfSearchStrategy::runHelperSearch(SearchWorker& w) {
+    w.prepareNewTurn();
+    w.board = smpJob_.rootBoard;
+    w.evaluator->reset(w.board);
+    w.hardDeadline = smpJob_.hardDeadline;
+    w.maxNodes = smpJob_.maxNodes;
+    w.enableVcf = smpJob_.enableVcf;
+
+    const Stone sideToMove = smpJob_.sideToMove;
+    const int maxDepth = smpJob_.maxDepth;
+
+    std::vector<Move> localOrder =
+        diversifyRootOrder(smpJob_.rootOrder, w.threadId, w.board.zobristHash());
+    if (localOrder.empty()) {
+        return;
+    }
+
+    std::array<int, kBoardCells> prevRootEstimate{};
+    std::array<bool, kBoardCells> hasPrevRootEstimate{};
+
+    for (int depth = 1; depth <= maxDepth; ++depth) {
+        if (stopSearch_.load(std::memory_order_relaxed) || Clock::now() >= w.hardDeadline) {
+            break;
+        }
+        if (w.maxNodes > 0ULL && sharedNodes_.load(std::memory_order_relaxed) >= w.maxNodes) {
+            stopSearch_.store(true, std::memory_order_relaxed);
+            break;
+        }
+        if (shouldHelperSkipDepth(w.threadId, depth, maxDepth)) {
+            continue;
+        }
+
+        RootSearchOutcome outcome{};
+        const bool useAspiration =
+            (depth >= 4 && w.completedDepth >= 3 && std::abs(w.bestScore) < kMateThreshold);
+
+        if (!useAspiration) {
+            outcome = searchRoot(w, sideToMove, depth, -kInfScore, kInfScore, localOrder);
+            if (w.timeUp) {
+                if (outcome.bestScore >= kMateThreshold && outcome.bestMove.isValid() &&
+                    isLegalMove(w.board, outcome.bestMove, sideToMove)) {
+                    w.bestMove = outcome.bestMove;
+                    w.bestScore = outcome.bestScore;
+                    w.completedDepth = depth;
+                    w.hasResult = true;
+                    w.bestPv =
+                        outcome.pv.empty() ? std::vector<Move>{outcome.bestMove} : outcome.pv;
+                }
+                break;
+            }
+        } else {
+            int delta = 2500 + (w.threadId % 3) * 500;
+            int alpha = std::max(-kInfScore, w.bestScore - delta);
+            int beta = std::min(kInfScore, w.bestScore + delta);
+            Move provenFailHighMove = kInvalidMove;
+            int provenFailHighScore = -kInfScore;
+            std::vector<Move> provenFailHighPv;
+
+            while (true) {
+                outcome = searchRoot(w, sideToMove, depth, alpha, beta, localOrder);
+                if (w.timeUp) {
+                    if (outcome.bestScore >= kMateThreshold && outcome.bestMove.isValid() &&
+                        isLegalMove(w.board, outcome.bestMove, sideToMove)) {
+                        w.bestMove = outcome.bestMove;
+                        w.bestScore = outcome.bestScore;
+                        w.completedDepth = depth;
+                        w.hasResult = true;
+                        w.bestPv = outcome.pv.empty() ? std::vector<Move>{outcome.bestMove}
+                                                      : outcome.pv;
+                    } else if (provenFailHighMove.isValid() &&
+                               provenFailHighScore >= kMateThreshold &&
+                               isLegalMove(w.board, provenFailHighMove, sideToMove)) {
+                        w.bestMove = provenFailHighMove;
+                        w.bestScore = provenFailHighScore;
+                        w.completedDepth = depth;
+                        w.hasResult = true;
+                        w.bestPv = provenFailHighPv.empty()
+                                       ? std::vector<Move>{provenFailHighMove}
+                                       : provenFailHighPv;
+                    }
+                    break;
+                }
+
+                if (outcome.bestScore >= beta && outcome.bestMove.isValid() &&
+                    isLegalMove(w.board, outcome.bestMove, sideToMove)) {
+                    provenFailHighMove = outcome.bestMove;
+                    provenFailHighScore = outcome.bestScore;
+                    provenFailHighPv = outcome.pv;
+                    const auto fhIt =
+                        std::find(localOrder.begin(), localOrder.end(), outcome.bestMove);
+                    if (fhIt != localOrder.end()) {
+                        std::rotate(localOrder.begin(), fhIt, fhIt + 1);
+                    }
+                }
+
+                if (outcome.bestScore <= alpha && alpha > -kInfScore) {
+                    if (outcome.bestScore <= -kMateThreshold) {
+                        alpha = -kInfScore;
+                    } else {
+                        delta *= 4;
+                        if (delta >= 50000) {
+                            alpha = -kInfScore;
+                            beta = kInfScore;
+                        } else {
+                            alpha = std::max(-kInfScore, w.bestScore - delta);
+                        }
+                    }
+                } else if (outcome.bestScore >= beta && beta < kInfScore) {
+                    if (outcome.bestScore >= kMateThreshold) {
+                        beta = kInfScore;
+                    } else {
+                        delta *= 4;
+                        if (delta >= 50000) {
+                            alpha = -kInfScore;
+                            beta = kInfScore;
+                        } else {
+                            beta = std::min(kInfScore, w.bestScore + delta);
+                        }
+                    }
+                } else {
+                    break;
+                }
+            }
+
+            if (w.timeUp) {
+                break;
+            }
+        }
+
+        if (outcome.completedFull && outcome.bestMove.isValid() &&
+            isLegalMove(w.board, outcome.bestMove, sideToMove)) {
+            w.bestMove = outcome.bestMove;
+            w.bestScore = outcome.bestScore;
+            w.completedDepth = depth;
+            w.hasResult = true;
+            if (!outcome.pv.empty()) {
+                w.bestPv = outcome.pv;
+            } else {
+                w.bestPv = {outcome.bestMove};
+            }
+
+            if (!outcome.scoredMoves.empty()) {
+                std::vector<ScoredMove> sorted;
+                std::vector<ScoredMove> exactSorted;
+                sorted.reserve(outcome.scoredMoves.size());
+                for (std::size_t si = 0; si < outcome.scoredMoves.size(); ++si) {
+                    ScoredMove sm = outcome.scoredMoves[si];
+                    const bool isExact =
+                        (si < outcome.scoredExact.size()) && (outcome.scoredExact[si] != 0U);
+                    const std::size_t ci = cellIndex(sm.move);
+                    if (isExact || sm.move == w.bestMove) {
+                        prevRootEstimate[ci] = sm.score;
+                        hasPrevRootEstimate[ci] = true;
+                        exactSorted.push_back(sm);
+                    } else if (hasPrevRootEstimate[ci]) {
+                        sm.score = std::min(sm.score, prevRootEstimate[ci]);
+                        prevRootEstimate[ci] = sm.score;
+                    } else {
+                        prevRootEstimate[ci] = sm.score;
+                        hasPrevRootEstimate[ci] = true;
+                    }
+                    sorted.push_back(sm);
+                }
+                std::stable_sort(sorted.begin(), sorted.end(),
+                                 [](const ScoredMove& a, const ScoredMove& b) {
+                                     return a.score > b.score;
+                                 });
+                std::stable_sort(exactSorted.begin(), exactSorted.end(),
+                                 [](const ScoredMove& a, const ScoredMove& b) {
+                                     return a.score > b.score;
+                                 });
+                const std::size_t topN = std::min<std::size_t>(sorted.size(), 5U);
+                w.topMoves.assign(sorted.begin(), sorted.begin() + static_cast<std::ptrdiff_t>(topN));
+
+                std::vector<Move> nextOrder;
+                nextOrder.reserve(localOrder.size());
+                nextOrder.push_back(w.bestMove);
+                for (const ScoredMove& sm : exactSorted) {
+                    if (sm.move != w.bestMove) {
+                        nextOrder.push_back(sm.move);
+                    }
+                }
+                for (const Move m : localOrder) {
+                    if (std::find(nextOrder.begin(), nextOrder.end(), m) == nextOrder.end()) {
+                        nextOrder.push_back(m);
+                    }
+                }
+                localOrder = std::move(nextOrder);
+            }
+        }
+
+        if (w.hasResult &&
+            (w.bestScore >= kMateThreshold || (w.bestScore <= -kMateThreshold && depth >= 4))) {
+            break;
+        }
+    }
+}
+
 VcfSearchStrategy::OpponentProofResult VcfSearchStrategy::proveOpponentWinAfterMove(
     Board& board, Stone sideToMove, Move m, bool checkVcf, bool checkVct, int vcfMaxPlies,
     std::uint64_t vcfMaxNodes, int vctMaxPlies, int vctMaxDepth, std::uint64_t vctMaxNodes,
@@ -950,6 +1384,7 @@ VcfSearchStrategy::OpponentProofResult VcfSearchStrategy::proveOpponentWinAfterM
         return res;
     }
 
+    VcfSearcher& vcfSearcher = mainWorker_.vcfSearcher;
     const Stone opp = opposite(sideToMove);
     const Stone forbiddenStone = renjuChecker_.ruleConfig().forbiddenStone;
     const bool ownIsFbd = (sideToMove == forbiddenStone);
@@ -963,7 +1398,8 @@ VcfSearchStrategy::OpponentProofResult VcfSearchStrategy::proveOpponentWinAfterM
         }
     };
 
-    const MoveThreatInfo initialInfo = VcfSearcher::analyzeMoveThreats(board, m, sideToMove, ownIsFbd);
+    const MoveThreatInfo initialInfo =
+        VcfSearcher::analyzeMoveThreats(board, m, sideToMove, ownIsFbd);
     if (!board.makeMove(m, sideToMove)) {
         return res;
     }
@@ -976,7 +1412,7 @@ VcfSearchStrategy::OpponentProofResult VcfSearchStrategy::proveOpponentWinAfterM
     }
 
     Move oppImm = kInvalidMove;
-    if (vcfSearcher_.hasImmediateWin(board, opp, oppImm)) {
+    if (vcfSearcher.hasImmediateWin(board, opp, oppImm)) {
         res.provenLoss = true;
         res.isVcf = true;
         res.proofPlies = 1;
@@ -1033,7 +1469,7 @@ VcfSearchStrategy::OpponentProofResult VcfSearchStrategy::proveOpponentWinAfterM
             }
 
             Move ownImm = kInvalidMove;
-            if (vcfSearcher_.hasImmediateWin(board, sideToMove, ownImm)) {
+            if (vcfSearcher.hasImmediateWin(board, sideToMove, ownImm)) {
                 res.provenWin = true;
                 unwind();
                 return res;
@@ -1088,7 +1524,7 @@ VcfSearchStrategy::OpponentProofResult VcfSearchStrategy::proveOpponentWinAfterM
                 unwind();
                 return res;
             }
-            if (vcfSearcher_.hasImmediateWin(board, opp, oppImm)) {
+            if (vcfSearcher.hasImmediateWin(board, opp, oppImm)) {
                 res.provenLoss = true;
                 res.isVcf = true;
                 res.proofPlies = chainPlies + 1;
@@ -1122,7 +1558,7 @@ VcfSearchStrategy::OpponentProofResult VcfSearchStrategy::proveOpponentWinAfterM
         vcfLim.deadline = deadline;
         vcfLim.maxNodes = vcfMaxNodes;
 
-        const VcfResult vcfRes = vcfSearcher_.findWinningVcfInPlace(board, opp, vcfLim);
+        const VcfResult vcfRes = vcfSearcher.findWinningVcfInPlace(board, opp, vcfLim);
         res.nodes += vcfRes.nodes;
         if (vcfRes.found) {
             const int pvLen = std::max(1, static_cast<int>(vcfRes.pv.size()));
@@ -1146,7 +1582,7 @@ VcfSearchStrategy::OpponentProofResult VcfSearchStrategy::proveOpponentWinAfterM
         vctLim.deadline = deadline;
         vctLim.maxNodes = vctMaxNodes;
 
-        const VcfResult vctRes = vcfSearcher_.findWinningVctInPlace(board, opp, oppHints, vctLim);
+        const VcfResult vctRes = vcfSearcher.findWinningVctInPlace(board, opp, oppHints, vctLim);
         res.nodes += vctRes.nodes;
         if (vctRes.found) {
             const int pvLen = std::max(3, static_cast<int>(vctRes.pv.size()));
@@ -1176,27 +1612,20 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
 
     timeManager_.startTurn(ctx);
     const TimePoint startPoint = timeManager_.startPoint();
-    hardDeadline_ = timeManager_.hardDeadline();
-    softDeadline_ = timeManager_.currentSoftDeadline();
-    maxNodes_ = ctx.maxNodes;
-    enableVcf_ = ctx.enableVcf;
+
+    const int requestedThreads = (ctx.threads > 0) ? ctx.threads : defaultThreadCount();
+    activeThreads_ = std::clamp(requestedThreads, 1, 64);
+    // Lazily create the persistent worker pool once at game start (0 threads spawned if threads==1).
+    ensureThreadPool(activeThreads_);
 
     tt_.newGeneration();
     tt_.resetStats();
-    vcfSearcher_.newTurn();
-    ageHistory();
-    for (auto& arr : countermoves_) {
-        arr.fill(kInvalidMove);
-    }
-    for (auto& k : killers_) {
-        k[0] = kInvalidMove;
-        k[1] = kInvalidMove;
-    }
-
-    timeUp_ = false;
-    nodes_ = 0ULL;
-    nextTimeCheck_ = 0ULL;
-    pvLength_.fill(0);
+    mainWorker_.prepareNewTurn();
+    mainWorker_.hardDeadline = timeManager_.hardDeadline();
+    mainWorker_.maxNodes = ctx.maxNodes;
+    mainWorker_.enableVcf = ctx.enableVcf;
+    stopSearch_.store(false, std::memory_order_relaxed);
+    sharedNodes_.store(0ULL, std::memory_order_relaxed);
 
     // 0. Deterministic Opening Book (D4-symmetric OpeningBook; disabled by --no-book).
     const Move openingMove =
@@ -1223,22 +1652,23 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
         return result;
     }
 
-    Board work = board;
-    evaluator_->reset(work);
+    Board& work = mainWorker_.board;
+    work = board;
+    mainWorker_.evaluator->reset(work);
 
     if (candidates.size() == 1U ||
         winChecker_.wouldWin(work, candidates.front(), sideToMove)) {
         const Move m = candidates.front();
         work.makeMove(m, sideToMove);
-        evaluator_->onMakeMove(work, m, sideToMove);
+        mainWorker_.evaluator->onMakeMove(work, m, sideToMove);
         int score = 0;
         if (winChecker_.checkWin(work, m, sideToMove)) {
             score = kMateScore - 1;
         } else {
-            score = -evaluator_->evaluateCurrent(opposite(sideToMove));
+            score = -mainWorker_.evaluator->evaluateCurrent(opposite(sideToMove));
         }
         work.unmakeMove();
-        evaluator_->onUnmakeMove(work, m, sideToMove);
+        mainWorker_.evaluator->onUnmakeMove(work, m, sideToMove);
 
         result.move = m;
         result.stats.depth = 1;
@@ -1258,7 +1688,7 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
         0, std::chrono::duration_cast<std::chrono::milliseconds>(turnHardDeadline - startPoint)
                .count());
     const int postVerifyReserveMs =
-        (kEnablePostVerification && enableVcf_)
+        (kEnablePostVerification && mainWorker_.enableVcf)
             ? ((turnBudgetMs >= 1000)
                    ? std::min<int>(kPostVerifyReserveMs, static_cast<int>(turnBudgetMs / 4))
                    : ((turnBudgetMs >= 300) ? static_cast<int>(turnBudgetMs / 5) : 0))
@@ -1272,23 +1702,38 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
         (turnBudgetMs > kHardSafetyGuardMs)
             ? (turnHardDeadline - std::chrono::milliseconds(kHardSafetyGuardMs))
             : turnHardDeadline;
-    hardDeadline_ = searchHardDeadline;
-    softDeadline_ = std::min(timeManager_.currentSoftDeadline(), searchHardDeadline);
+
+    // Reserve a small join cushion when running multi-threaded ID so all helpers join cleanly
+    // before the hard deadline.
+    const std::int64_t smpJoinGuardMs =
+        (activeThreads_ > 1)
+            ? ((postVerifyReserveMs > 0) ? 5 : std::min<std::int64_t>(15, turnBudgetMs / 10))
+            : 0;
+    const TimePoint idHardDeadline =
+        (smpJoinGuardMs > 0)
+            ? std::max(startPoint + std::chrono::milliseconds(1),
+                       searchHardDeadline - std::chrono::milliseconds(smpJoinGuardMs))
+            : searchHardDeadline;
+
+    mainWorker_.hardDeadline = idHardDeadline;
+    const TimePoint softDeadline = std::min(timeManager_.currentSoftDeadline(), idHardDeadline);
 
     const std::int64_t totalVcfBudgetMs =
-        enableVcf_
+        mainWorker_.enableVcf
             ? std::min<std::int64_t>(turnBudgetMs / 4, static_cast<std::int64_t>(kMaxVcfBudgetMs))
             : 0;
     const TimePoint vcfStart = Clock::now();
     const TimePoint vcfDeadline =
         std::min(searchHardDeadline, vcfStart + std::chrono::milliseconds(totalVcfBudgetMs));
     auto capStageNodes = [&](std::uint64_t defaultCap) noexcept -> std::uint64_t {
-        if (maxNodes_ == 0ULL) {
+        if (mainWorker_.maxNodes == 0ULL) {
             return defaultCap;
         }
-        const std::uint64_t quarter = std::max<std::uint64_t>(500ULL, maxNodes_ / 4ULL);
+        const std::uint64_t quarter = std::max<std::uint64_t>(500ULL, mainWorker_.maxNodes / 4ULL);
         return std::min(defaultCap, quarter);
     };
+
+    VcfSearcher& mainVcf = mainWorker_.vcfSearcher;
 
     // 2a. Attack VCF (up to min(250ms, 65% of VCF budget)).
     if (totalVcfBudgetMs > 0 && vcfStart < vcfDeadline) {
@@ -1302,8 +1747,8 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
         attackLimits.maxNodes = capStageNodes(160000ULL);
 
         const VcfResult attackVcf =
-            vcfSearcher_.findWinningVcfInPlace(work, sideToMove, attackLimits);
-        nodes_ += attackVcf.nodes;
+            mainVcf.findWinningVcfInPlace(work, sideToMove, attackLimits);
+        mainWorker_.nodes += attackVcf.nodes;
 
         if (attackVcf.found && attackVcf.firstMove.isValid() &&
             isLegalMove(work, attackVcf.firstMove, sideToMove)) {
@@ -1314,7 +1759,7 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
             result.move = attackVcf.firstMove;
             result.stats.vcf = true;
             result.stats.depth = pvLen;
-            result.stats.nodes = std::max<std::uint64_t>(nodes_, 1ULL);
+            result.stats.nodes = std::max<std::uint64_t>(mainWorker_.nodes, 1ULL);
             result.stats.score = vcfScore;
             result.stats.pv = attackVcf.pv;
             result.stats.topMoves = {ScoredMove{attackVcf.firstMove, vcfScore}};
@@ -1354,8 +1799,8 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
         defVcfLimits.maxNodes = capStageNodes(60000ULL);
 
         const OpponentVcfAnalysis oppVcf =
-            vcfSearcher_.analyzeOpponentVcf(work, sideToMove, defVcfLimits);
-        nodes_ += oppVcf.nodes;
+            mainVcf.analyzeOpponentVcf(work, sideToMove, defVcfLimits);
+        mainWorker_.nodes += oppVcf.nodes;
 
         if (oppVcf.opponentHasVcf) {
             opponentHadVcf = true;
@@ -1375,9 +1820,9 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
                     vcfDeadline, defVctStart + std::chrono::milliseconds(kPassThreatVctCapMs));
                 defVctLimits.maxNodes = capStageNodes(kPassThreatVctMaxNodes);
 
-                const OpponentVcfAnalysis oppVct = vcfSearcher_.analyzeOpponentVct(
+                const OpponentVcfAnalysis oppVct = mainVcf.analyzeOpponentVct(
                     work, sideToMove, ensureOppCandidates(), defVctLimits);
-                nodes_ += oppVct.nodes;
+                mainWorker_.nodes += oppVct.nodes;
 
                 if (oppVct.opponentHasVcf) {
                     opponentHadVct = true;
@@ -1399,8 +1844,8 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
             vctLimits.maxNodes = capStageNodes(35000ULL);
 
             const VcfResult attackVct =
-                vcfSearcher_.findWinningVctInPlace(work, sideToMove, rootOrder, vctLimits);
-            nodes_ += attackVct.nodes;
+                mainVcf.findWinningVctInPlace(work, sideToMove, rootOrder, vctLimits);
+            mainWorker_.nodes += attackVct.nodes;
 
             if (attackVct.found && attackVct.firstMove.isValid() &&
                 isLegalMove(work, attackVct.firstMove, sideToMove)) {
@@ -1410,7 +1855,7 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
                 result.move = attackVct.firstMove;
                 result.stats.vcf = true;
                 result.stats.depth = pvLen;
-                result.stats.nodes = std::max<std::uint64_t>(nodes_, 1ULL);
+                result.stats.nodes = std::max<std::uint64_t>(mainWorker_.nodes, 1ULL);
                 result.stats.score = vctScore;
                 result.stats.pv = attackVct.pv;
                 result.stats.topMoves = {ScoredMove{attackVct.firstMove, vctScore}};
@@ -1443,19 +1888,15 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
     };
 
     // 2d. Root Candidate Safety Filter: gated on pass-threat (VCF/VCT) unless gating is disabled.
-    // Prioritizes opponent proof squares (attack & defense) + own four-creating moves, then
-    // eliminates candidates proven to allow an opponent VCF/VCT (unproven = kept as safe).
     const bool hasPassThreat = (opponentHadVcf || opponentHadVct);
-    const bool runRootSafety =
-        kEnableRootSafetyFilter && totalVcfBudgetMs > 0 &&
-        (hasPassThreat || !kEnablePassThreatGating);
+    const bool runRootSafety = kEnableRootSafetyFilter && totalVcfBudgetMs > 0 &&
+                               (hasPassThreat || !kEnablePassThreatGating);
 
     if (runRootSafety && Clock::now() < vcfDeadline) {
         const TimePoint safetyStart = Clock::now();
         const TimePoint safetyDeadline =
             std::min(vcfDeadline, safetyStart + std::chrono::milliseconds(kRootSafetyBudgetMs));
 
-        // Build defense-prioritized candidate list.
         std::vector<Move> verifyList;
         verifyList.reserve(rootOrder.size() + urgentDefenseMoves.size() + 8U);
 
@@ -1466,23 +1907,19 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
             }
         };
 
-        // 1) Opponent proof PV squares (attack and defense squares) first.
         for (const Move m : oppProofPv) {
             appendLegalUnique(m, verifyList);
         }
-        // 2) Remaining urgent defense moves (terminating endpoints / +/-2 axis / own fours).
         for (const Move m : urgentDefenseMoves) {
             appendLegalUnique(m, verifyList);
         }
-        // 3) Ensure own legal four-creating moves are included even when ungated.
         if (!hasPassThreat) {
             const std::vector<Move> ownFours =
-                vcfSearcher_.collectFourCreatingMoves(work, sideToMove);
+                mainVcf.collectFourCreatingMoves(work, sideToMove);
             for (const Move m : ownFours) {
                 appendLegalUnique(m, verifyList);
             }
         }
-        // 4) Remaining initial rootOrder moves.
         for (const Move m : rootOrder) {
             appendLegalUnique(m, verifyList);
         }
@@ -1498,14 +1935,14 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
         // Pass 1: Fast VCF safety check across all candidates in verifyList.
         for (const Move m : verifyList) {
             if (Clock::now() >= safetyDeadline) {
-                pass1Survivors.push_back(m);  // Unproven = keep as safe.
+                pass1Survivors.push_back(m);
                 continue;
             }
 
             const OpponentProofResult proof = proveOpponentWinAfterMove(
                 work, sideToMove, m, /*checkVcf=*/true, /*checkVct=*/false, 18,
                 capStageNodes(kRootSafetyVcfMaxNodes), 0, 0, 0ULL, safetyDeadline, oppVctHints);
-            nodes_ += proof.nodes;
+            mainWorker_.nodes += proof.nodes;
 
             if (proof.provenWin) {
                 isProvenWinMove[cellIndex(m)] = true;
@@ -1519,9 +1956,6 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
             if (proof.endedOnOurTurn) {
                 isCounterFourMove[cellIndex(m)] = true;
                 if (opponentHadVcf) {
-                    // Conservative VCF-refutation check for counter-fours: if opp still has a
-                    // winning VCF after m + forcedReply, demote m to fallback unless no direct
-                    // refuters survive (preserves sound counter-four filtering).
                     const MoveThreatInfo cfInfo =
                         VcfSearcher::analyzeMoveThreats(work, m, sideToMove, ownIsFbd);
                     const Move forcedReply =
@@ -1534,8 +1968,8 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
                             cfLim.deadline = safetyDeadline;
                             cfLim.maxNodes = capStageNodes(kRootSafetyVcfMaxNodes);
                             const VcfResult cfVcf =
-                                vcfSearcher_.findWinningVcfInPlace(work, opp, cfLim);
-                            nodes_ += cfVcf.nodes;
+                                mainVcf.findWinningVcfInPlace(work, opp, cfLim);
+                            mainWorker_.nodes += cfVcf.nodes;
                             stillHasVcf = cfVcf.found;
                             work.unmakeMove();
                         }
@@ -1551,7 +1985,6 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
             pass1Survivors.push_back(m);
         }
 
-        // Order Pass-1 survivors so urgent defenses & proven wins are VCT-checked first.
         auto isUrgentMove = [&](Move m) noexcept -> bool {
             return std::find(urgentDefenseMoves.begin(), urgentDefenseMoves.end(), m) !=
                    urgentDefenseMoves.end();
@@ -1569,7 +2002,7 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
             return scoreA > scoreB;
         });
 
-        // Pass 2: VCT safety check on Pass-1 survivors (with per-candidate time/node caps).
+        // Pass 2: VCT safety check on Pass-1 survivors.
         std::vector<Move> safeMoves;
         std::vector<Move> untestedMoves;
         safeMoves.reserve(pass1Survivors.size());
@@ -1593,7 +2026,7 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
                 continue;
             }
             if (vctChecked >= kRootSafetyMaxVctCandidates || Clock::now() >= safetyDeadline) {
-                untestedMoves.push_back(m);  // Unproven = treat as safe.
+                untestedMoves.push_back(m);
                 continue;
             }
 
@@ -1607,7 +2040,7 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
                 work, sideToMove, m, /*checkVcf=*/false, /*checkVct=*/true, 0, 0ULL, 10,
                 kRootSafetyVctDepth, capStageNodes(kRootSafetyVctMaxNodes), candDeadline,
                 oppVctHints);
-            nodes_ += proof.nodes;
+            mainWorker_.nodes += proof.nodes;
             ++vctChecked;
 
             if (proof.provenLoss) {
@@ -1632,7 +2065,6 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
             }
             rootOrder = std::move(counterFourFallback);
         } else if (!verifyList.empty()) {
-            // All candidates were proven lost: order by longest proof (then highest proof cost).
             std::stable_sort(verifyList.begin(), verifyList.end(), [&](Move a, Move b) {
                 const ProofLossInfo& la = rootProvenLoss[cellIndex(a)];
                 const ProofLossInfo& lb = rootProvenLoss[cellIndex(b)];
@@ -1651,7 +2083,6 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
             rootOrder = std::move(verifyList);
         }
     } else if (hasPassThreat && !urgentDefenseMoves.empty()) {
-        // Fallback when kEnableRootSafetyFilter is toggled off: still promote defense candidates.
         std::vector<Move> promoted;
         promoted.reserve(rootOrder.size() + urgentDefenseMoves.size());
         for (const Move m : urgentDefenseMoves) {
@@ -1693,7 +2124,7 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
         int dummyScore = 0;
         Move rootTtMove = kInvalidMove;
         (void)tt_.probe(work.hashForSide(sideToMove), 0, -kInfScore, kInfScore, 0, dummyScore,
-                        rootTtMove);
+                        rootTtMove, mainWorker_.ttProbes, mainWorker_.ttHits);
         if (rootTtMove.isValid() && isLegalMove(work, rootTtMove, sideToMove)) {
             auto it = std::find(rootOrder.begin(), rootOrder.end(), rootTtMove);
             if (it != rootOrder.end()) {
@@ -1702,7 +2133,7 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
         }
     }
 
-    // 4. Main Iterative Deepening + TT + Incremental Evaluator + Tactical-First Ordering.
+    // 4. Main Iterative Deepening (Lazy SMP when activeThreads_ > 1; single-threaded otherwise).
     Move completedMove = rootOrder.front();
     int completedScore = 0;
     int completedDepth = 0;
@@ -1718,18 +2149,59 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
     if (skipIterativeDeepening) {
         const Move m = completedMove;
         if (work.makeMove(m, sideToMove)) {
-            evaluator_->onMakeMove(work, m, sideToMove);
-            completedScore = -evaluator_->evaluateCurrent(opp);
+            mainWorker_.evaluator->onMakeMove(work, m, sideToMove);
+            completedScore = -mainWorker_.evaluator->evaluateCurrent(opp);
             work.unmakeMove();
-            evaluator_->onUnmakeMove(work, m, sideToMove);
+            mainWorker_.evaluator->onUnmakeMove(work, m, sideToMove);
         }
         completedDepth = 1;
         completedTopMoves = {ScoredMove{m, completedScore}};
     }
 
+    struct SmpBatchGuard {
+        VcfSearchStrategy* owner = nullptr;
+        bool active = false;
+        void finish() noexcept {
+            if (active && owner != nullptr) {
+                owner->stopAndWaitHelpers();
+                active = false;
+            }
+        }
+        ~SmpBatchGuard() { finish(); }
+    };
+
+    const bool runParallelId =
+        (activeThreads_ > 1 && poolHelperCount_ > 0 && !skipIterativeDeepening &&
+         rootOrder.size() > 1U && Clock::now() < idHardDeadline &&
+         (mainWorker_.maxNodes == 0ULL || mainWorker_.nodes < mainWorker_.maxNodes));
+
+    SmpBatchGuard smpGuard{this, false};
+    if (runParallelId) {
+        smpJob_.rootBoard = work;
+        smpJob_.sideToMove = sideToMove;
+        smpJob_.rootOrder = rootOrder;
+        smpJob_.maxDepth = maxDepth_;
+        smpJob_.hardDeadline = idHardDeadline;
+        smpJob_.maxNodes = mainWorker_.maxNodes;
+        smpJob_.enableVcf = mainWorker_.enableVcf;
+
+        stopSearch_.store(false, std::memory_order_relaxed);
+        sharedNodes_.store(mainWorker_.nodes, std::memory_order_relaxed);
+        mainWorker_.reportedNodes = mainWorker_.nodes;
+        startHelperBatch();
+        smpGuard.active = true;
+    }
+
     for (int depth = 1; !skipIterativeDeepening && depth <= maxDepth_; ++depth) {
-        if (Clock::now() >= searchHardDeadline || (maxNodes_ > 0ULL && nodes_ >= maxNodes_)) {
+        if (Clock::now() >= idHardDeadline) {
             break;
+        }
+        if (mainWorker_.maxNodes > 0ULL) {
+            const std::uint64_t curNodes =
+                runParallelId ? sharedNodes_.load(std::memory_order_relaxed) : mainWorker_.nodes;
+            if (curNodes >= mainWorker_.maxNodes) {
+                break;
+            }
         }
 
         RootSearchOutcome outcome{};
@@ -1737,8 +2209,9 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
             (depth >= 4 && completedDepth >= 3 && std::abs(completedScore) < kMateThreshold);
 
         if (!useAspiration) {
-            outcome = searchRoot(work, sideToMove, depth, -kInfScore, kInfScore, rootOrder);
-            if (timeUp_) {
+            outcome =
+                searchRoot(mainWorker_, sideToMove, depth, -kInfScore, kInfScore, rootOrder);
+            if (mainWorker_.timeUp) {
                 if (outcome.firstMoveCompleted && outcome.bestMove.isValid() &&
                     isLegalMove(work, outcome.bestMove, sideToMove)) {
                     completedMove = outcome.bestMove;
@@ -1759,8 +2232,8 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
             std::vector<Move> provenFailHighPv;
 
             while (true) {
-                outcome = searchRoot(work, sideToMove, depth, alpha, beta, rootOrder);
-                if (timeUp_) {
+                outcome = searchRoot(mainWorker_, sideToMove, depth, alpha, beta, rootOrder);
+                if (mainWorker_.timeUp) {
                     if (fullWindowUsed && outcome.firstMoveCompleted &&
                         outcome.bestMove.isValid() &&
                         isLegalMove(work, outcome.bestMove, sideToMove)) {
@@ -1785,8 +2258,6 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
                     provenFailHighMove = outcome.bestMove;
                     provenFailHighScore = outcome.bestScore;
                     provenFailHighPv = outcome.pv;
-                    // Promote the proven fail-high move immediately so the widened
-                    // re-search (and the next depth) searches it first.
                     const auto fhIt =
                         std::find(rootOrder.begin(), rootOrder.end(), provenFailHighMove);
                     if (fhIt != rootOrder.end()) {
@@ -1795,29 +2266,37 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
                 }
 
                 if (outcome.bestScore <= alpha && alpha > -kInfScore) {
-                    delta *= 4;
-                    if (delta >= 50000) {
+                    if (outcome.bestScore <= -kMateThreshold) {
                         alpha = -kInfScore;
-                        beta = kInfScore;
-                        fullWindowUsed = true;
                     } else {
-                        alpha = std::max(-kInfScore, completedScore - delta);
+                        delta *= 4;
+                        if (delta >= 50000) {
+                            alpha = -kInfScore;
+                            beta = kInfScore;
+                            fullWindowUsed = true;
+                        } else {
+                            alpha = std::max(-kInfScore, completedScore - delta);
+                        }
                     }
                 } else if (outcome.bestScore >= beta && beta < kInfScore) {
-                    delta *= 4;
-                    if (delta >= 50000) {
-                        alpha = -kInfScore;
+                    if (outcome.bestScore >= kMateThreshold) {
                         beta = kInfScore;
-                        fullWindowUsed = true;
                     } else {
-                        beta = std::min(kInfScore, completedScore + delta);
+                        delta *= 4;
+                        if (delta >= 50000) {
+                            alpha = -kInfScore;
+                            beta = kInfScore;
+                            fullWindowUsed = true;
+                        } else {
+                            beta = std::min(kInfScore, completedScore + delta);
+                        }
                     }
                 } else {
                     break;
                 }
             }
 
-            if (timeUp_) {
+            if (mainWorker_.timeUp) {
                 break;
             }
         }
@@ -1830,16 +2309,13 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
                 completedPv = outcome.pv;
             }
             if (!outcome.scoredMoves.empty()) {
-                // Estimate each root move's score. Exact scores are used as-is. Bound-only moves
-                // (null-window fail-low clamps near alpha) must NOT pollute ordering or the
-                // second-best margin: use min(bound, previous-depth estimate) instead.
                 std::vector<ScoredMove> sorted;
                 std::vector<ScoredMove> exactSorted;
                 sorted.reserve(outcome.scoredMoves.size());
                 for (std::size_t si = 0; si < outcome.scoredMoves.size(); ++si) {
                     ScoredMove sm = outcome.scoredMoves[si];
-                    const bool isExact = (si < outcome.scoredExact.size()) &&
-                                         (outcome.scoredExact[si] != 0U);
+                    const bool isExact =
+                        (si < outcome.scoredExact.size()) && (outcome.scoredExact[si] != 0U);
                     const std::size_t ci = cellIndex(sm.move);
                     if (isExact || sm.move == completedMove) {
                         prevRootEstimate[ci] = sm.score;
@@ -1866,9 +2342,6 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
                 completedTopMoves.assign(sorted.begin(),
                                          sorted.begin() + static_cast<std::ptrdiff_t>(topN));
 
-                // Next-iteration order: best move, then moves with exact scores (score desc),
-                // then everything else in its previous relative order (fail-low moves keep
-                // their earlier ordering information).
                 std::vector<Move> nextOrder;
                 nextOrder.reserve(rootOrder.size());
                 nextOrder.push_back(completedMove);
@@ -1891,51 +2364,229 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
             break;
         }
 
-        const int secondBestScore =
-            (completedTopMoves.size() >= 2U) ? completedTopMoves[1].score : (completedScore - 1000);
+        const int secondBestScore = (completedTopMoves.size() >= 2U)
+                                        ? completedTopMoves[1].score
+                                        : (completedScore - 1000);
 
-        if (maxNodes_ == 0ULL) {
+        if (mainWorker_.maxNodes == 0ULL) {
             if constexpr (kEnableDynamicTime) {
                 if (timeManager_.shouldStopAfterDepth(completedDepth, completedMove, prevBestMove,
                                                       completedScore, prevScore, secondBestScore,
                                                       stableCount) ||
-                    Clock::now() >= searchHardDeadline) {
+                    Clock::now() >= idHardDeadline) {
                     break;
                 }
             } else {
                 const TimePoint now = Clock::now();
-                if (now >= softDeadline_ || now >= searchHardDeadline) {
+                if (now >= softDeadline || now >= idHardDeadline) {
                     break;
                 }
             }
-        } else if (Clock::now() >= searchHardDeadline || nodes_ >= maxNodes_) {
-            break;
+        } else {
+            const std::uint64_t curNodes =
+                runParallelId ? sharedNodes_.load(std::memory_order_relaxed) : mainWorker_.nodes;
+            if (Clock::now() >= idHardDeadline || curNodes >= mainWorker_.maxNodes) {
+                break;
+            }
         }
 
         prevBestMove = completedMove;
         prevScore = completedScore;
     }
 
+    // Stop and join helper threads immediately once main iterative deepening finishes.
+    if (runParallelId) {
+        smpGuard.finish();
+
+        // Aggregate per-thread node counts and lock-free TT probe/hit statistics.
+        std::uint64_t totalNodes = mainWorker_.nodes;
+        std::uint64_t totalProbes = mainWorker_.ttProbes;
+        std::uint64_t totalHits = mainWorker_.ttHits;
+        for (const auto& hw : helperWorkers_) {
+            totalNodes += hw->nodes;
+            totalProbes += hw->ttProbes;
+            totalHits += hw->ttHits;
+        }
+        mainWorker_.nodes = totalNodes;
+        tt_.addStats(totalProbes, totalHits);
+        mainWorker_.ttProbes = 0ULL;
+        mainWorker_.ttHits = 0ULL;
+
+        // Populate main worker's completed result for standard depth/score thread voting.
+        mainWorker_.bestMove = completedMove;
+        mainWorker_.bestScore = completedScore;
+        mainWorker_.completedDepth = completedDepth;
+        mainWorker_.bestPv = completedPv;
+        mainWorker_.topMoves = completedTopMoves;
+        mainWorker_.hasResult =
+            (completedDepth > 0 && completedMove.isValid() && isLegalMove(work, completedMove, sideToMove));
+
+        std::vector<const SearchWorker*> validWorkers;
+        validWorkers.reserve(1U + helperWorkers_.size());
+        if (mainWorker_.hasResult) {
+            validWorkers.push_back(&mainWorker_);
+        }
+        for (const auto& hw : helperWorkers_) {
+            if (hw->hasResult && hw->completedDepth > 0 && hw->bestMove.isValid() &&
+                isLegalMove(work, hw->bestMove, sideToMove)) {
+                validWorkers.push_back(hw.get());
+            }
+        }
+
+        if (validWorkers.size() >= 2U) {
+            const SearchWorker* bestWorker = validWorkers.front();
+
+            // 1) If any worker proved a winning mate, choose the shortest mate (highest score).
+            const SearchWorker* bestWinWorker = nullptr;
+            for (const SearchWorker* w : validWorkers) {
+                if (w->bestScore >= kMateThreshold) {
+                    if (bestWinWorker == nullptr || w->bestScore > bestWinWorker->bestScore ||
+                        (w->bestScore == bestWinWorker->bestScore &&
+                         w->completedDepth > bestWinWorker->completedDepth)) {
+                        bestWinWorker = w;
+                    }
+                }
+            }
+
+            if (bestWinWorker != nullptr) {
+                bestWorker = bestWinWorker;
+            } else {
+                // 2) Check if all valid workers see a forced loss -> pick longest resistance.
+                bool allLosing = true;
+                for (const SearchWorker* w : validWorkers) {
+                    if (w->bestScore > -kMateThreshold) {
+                        allLosing = false;
+                        break;
+                    }
+                }
+
+                if (allLosing) {
+                    for (const SearchWorker* w : validWorkers) {
+                        if (w->bestScore > bestWorker->bestScore ||
+                            (w->bestScore == bestWorker->bestScore &&
+                             w->completedDepth > bestWorker->completedDepth)) {
+                            bestWorker = w;
+                        }
+                    }
+                } else {
+                    // 3) Standard Stockfish-style depth + score voting.
+                    int maxCompletedDepth = 0;
+                    for (const SearchWorker* w : validWorkers) {
+                        maxCompletedDepth = std::max(maxCompletedDepth, w->completedDepth);
+                    }
+
+                    std::vector<const SearchWorker*> voters;
+                    voters.reserve(validWorkers.size());
+                    for (const SearchWorker* w : validWorkers) {
+                        // Exclude threads lagging 2+ plies behind the deepest completed search
+                        // (always keep main thread if within 1 ply).
+                        if (w->completedDepth + 1 >= maxCompletedDepth) {
+                            voters.push_back(w);
+                        }
+                    }
+                    if (voters.empty()) {
+                        voters = validWorkers;
+                    }
+
+                    int minScore = 50000;
+                    for (const SearchWorker* w : voters) {
+                        const int sNorm = std::clamp(w->bestScore, -50000, 50000);
+                        minScore = std::min(minScore, sNorm);
+                    }
+
+                    std::array<std::int64_t, kBoardCells> moveVotes{};
+                    std::array<const SearchWorker*, kBoardCells> bestForMove{};
+                    for (const SearchWorker* w : voters) {
+                        const std::size_t ci = cellIndex(w->bestMove);
+                        const int sNorm = std::clamp(w->bestScore, -50000, 50000);
+                        const std::int64_t weight =
+                            (static_cast<std::int64_t>(sNorm - minScore) / 100 + 14) *
+                            static_cast<std::int64_t>(w->completedDepth);
+                        moveVotes[ci] += weight;
+
+                        const SearchWorker* cur = bestForMove[ci];
+                        if (cur == nullptr || w->completedDepth > cur->completedDepth ||
+                            (w->completedDepth == cur->completedDepth &&
+                             ((w->threadId == 0 && cur->threadId != 0) ||
+                              (cur->threadId != 0 && w->bestScore > cur->bestScore)))) {
+                            bestForMove[ci] = w;
+                        }
+                    }
+
+                    // Default to main thread's representative if main is in voters, else first voter.
+                    const SearchWorker* seed = voters.front();
+                    bestWorker = bestForMove[cellIndex(seed->bestMove)];
+                    std::int64_t bestVote = moveVotes[cellIndex(seed->bestMove)];
+
+                    for (const SearchWorker* w : voters) {
+                        const std::size_t ci = cellIndex(w->bestMove);
+                        const SearchWorker* rep = bestForMove[ci];
+                        if (rep == nullptr || rep == bestWorker) {
+                            continue;
+                        }
+                        if (moveVotes[ci] > bestVote) {
+                            if (rep->bestScore <= -kMateThreshold &&
+                                bestWorker->bestScore > -kMateThreshold &&
+                                rep->completedDepth <= bestWorker->completedDepth) {
+                                continue;
+                            }
+                            bestVote = moveVotes[ci];
+                            bestWorker = rep;
+                        }
+                    }
+                }
+            }
+
+            if (bestWorker != nullptr && bestWorker != &mainWorker_) {
+                completedMove = bestWorker->bestMove;
+                completedScore = bestWorker->bestScore;
+                completedDepth = bestWorker->completedDepth;
+                if (!bestWorker->bestPv.empty()) {
+                    completedPv = bestWorker->bestPv;
+                } else {
+                    completedPv = {completedMove};
+                }
+                if (!bestWorker->topMoves.empty()) {
+                    completedTopMoves = bestWorker->topMoves;
+                    for (const ScoredMove& sm : completedTopMoves) {
+                        if (sm.move.isValid()) {
+                            prevRootEstimate[cellIndex(sm.move)] = sm.score;
+                            hasPrevRootEstimate[cellIndex(sm.move)] = true;
+                        }
+                    }
+                }
+            }
+        } else if (validWorkers.size() == 1U && validWorkers.front() != &mainWorker_) {
+            const SearchWorker* hw = validWorkers.front();
+            completedMove = hw->bestMove;
+            completedScore = hw->bestScore;
+            completedDepth = hw->completedDepth;
+            completedPv = hw->bestPv.empty() ? std::vector<Move>{completedMove} : hw->bestPv;
+            if (!hw->topMoves.empty()) {
+                completedTopMoves = hw->topMoves;
+            }
+        }
+    } else {
+        tt_.addStats(mainWorker_.ttProbes, mainWorker_.ttHits);
+        mainWorker_.ttProbes = 0ULL;
+        mainWorker_.ttHits = 0ULL;
+    }
+
     // Restore turn hard deadline before post-verification.
-    hardDeadline_ = turnHardDeadline;
+    mainWorker_.hardDeadline = turnHardDeadline;
 
     if (!isLegalMove(work, completedMove, sideToMove)) {
         completedMove = candidates.front();
     }
 
     // 5. Final-Move Post-Verification (reserved budget <= postVerifyDeadline).
-    // Always verifies at least the chosen move (catching Renju exceptions where our own move
-    // creates a Black forbidden-point trap or unlocks a Black 3-3 point even without a pass
-    // threat). If proven lost, promotes and verifies next-best root candidates up to K times;
-    // if all tested candidates lose, picks the longest proof (then highest proof cost).
     if constexpr (kEnablePostVerification) {
-        if (enableVcf_ && isLegalMove(work, completedMove, sideToMove) &&
+        if (mainWorker_.enableVcf && isLegalMove(work, completedMove, sideToMove) &&
             computeRemainingMs(postVerifyDeadline) > 2) {
             const TimePoint pvEnd =
                 std::min(postVerifyDeadline,
                          Clock::now() + std::chrono::milliseconds(kPostVerifyBudgetCapMs));
 
-            // Build verification order: chosen move, then top scored moves, then remaining rootOrder.
             std::vector<Move> verifyOrder;
             verifyOrder.reserve(rootOrder.size() + completedTopMoves.size() + 4U);
             auto pushUniqueLegal = [&](Move m) {
@@ -1955,7 +2606,6 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
                     pushUniqueLegal(m);
                 }
             }
-            // If every root candidate was already proven lost, still allow ranking across them.
             if (verifyOrder.size() <= 1U) {
                 for (const Move m : rootOrder) {
                     pushUniqueLegal(m);
@@ -1978,7 +2628,6 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
                 }
             };
 
-            // Seed resistance fallback with any root moves already proven lost in Step 2d.
             for (const Move m : candidates) {
                 const ProofLossInfo& info = rootProvenLoss[cellIndex(m)];
                 if (info.proven && isLegalMove(work, m, sideToMove)) {
@@ -1996,9 +2645,8 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
                 if (hasPrevRootEstimate[chosenIdx]) {
                     completedScore = prevRootEstimate[chosenIdx];
                 }
-                auto topIt = std::find_if(
-                    completedTopMoves.begin(), completedTopMoves.end(),
-                    [&](const ScoredMove& sm) { return sm.move == chosen; });
+                auto topIt = std::find_if(completedTopMoves.begin(), completedTopMoves.end(),
+                                          [&](const ScoredMove& sm) { return sm.move == chosen; });
                 if (topIt != completedTopMoves.end()) {
                     std::rotate(completedTopMoves.begin(), topIt, topIt + 1);
                 } else {
@@ -2029,8 +2677,6 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
                 const int remMs = computeRemainingMs(pvEnd);
                 if (remMs <= 2) {
                     if (checked > 0) {
-                        // All previously checked candidates were proven lost; keep this unproven
-                        // candidate as safe rather than playing a proven loss.
                         promoteSelectedMove(cand);
                         accepted = true;
                     }
@@ -2052,7 +2698,7 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
                     work, sideToMove, cand, /*checkVcf=*/true, /*checkVct=*/true, 20,
                     capStageNodes(kPostVerifyVcfMaxNodes), 12, kPostVerifyVctDepth,
                     capStageNodes(kPostVerifyVctMaxNodes), candDeadline, oppVctHints);
-                nodes_ += proof.nodes;
+                mainWorker_.nodes += proof.nodes;
                 ++checked;
 
                 if (!proof.provenLoss) {
@@ -2064,12 +2710,9 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
                 rootProvenLoss[ci] = ProofLossInfo{true, proof.proofPlies, proof.nodes};
                 recordResistance(cand, proof.proofPlies, proof.nodes);
 
-                // Harvest opponent's winning PV: prepend to oppVctHints for faster subsequent
-                // refutation checks, and promote legal counter-blocks into verifyOrder.
                 for (auto it = proof.oppPv.rbegin(); it != proof.oppPv.rend(); ++it) {
                     const Move pm = *it;
-                    const auto existing =
-                        std::find(oppVctHints.begin(), oppVctHints.end(), pm);
+                    const auto existing = std::find(oppVctHints.begin(), oppVctHints.end(), pm);
                     if (existing != oppVctHints.end()) {
                         std::rotate(oppVctHints.begin(), existing, existing + 1);
                     } else {
@@ -2087,8 +2730,7 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
                     if (pvTested[dci] || rootProvenLoss[dci].proven) {
                         continue;
                     }
-                    const auto existing =
-                        std::find(verifyOrder.begin(), verifyOrder.end(), dm);
+                    const auto existing = std::find(verifyOrder.begin(), verifyOrder.end(), dm);
                     if (existing == verifyOrder.end()) {
                         verifyOrder.insert(
                             verifyOrder.begin() +
@@ -2116,7 +2758,7 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
 
     result.move = completedMove;
     result.stats.depth = std::max(completedDepth, 1);
-    result.stats.nodes = std::max<std::uint64_t>(nodes_, 1ULL);
+    result.stats.nodes = std::max<std::uint64_t>(mainWorker_.nodes, 1ULL);
     result.stats.score = completedScore;
     result.stats.pv = completedPv;
     result.stats.topMoves = completedTopMoves;

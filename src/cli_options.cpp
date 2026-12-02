@@ -124,6 +124,11 @@ bool parseBotArgs(int argc, const char* const argv[], BotConfig& config, std::st
                 errMsg = "invalid value for --tt-mb (expected 1..1024)";
                 return false;
             }
+        } else if (arg == "--threads") {
+            if (i + 1 >= argc || !parseCliInt(argv[++i], 1, 64, config.threads)) {
+                errMsg = "invalid value for --threads (expected 1..64)";
+                return false;
+            }
         } else if (arg == "--nodes") {
             if (i + 1 >= argc ||
                 !parseCliUint64(argv[++i], 0ULL, 1000000000ULL, config.maxNodes)) {

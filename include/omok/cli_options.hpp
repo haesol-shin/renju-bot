@@ -14,9 +14,10 @@ namespace omok {
 //   5: vcf, full 2.0 s power (hard 1650 ms, soft 900 ms, no node cap)
 bool applyLevelPreset(BotConfig& config, int level) noexcept;
 
-// Parses extended CLI options into `config` in argument order (later options override
-// earlier ones, e.g. `--level 3 --nodes 500` keeps 500 nodes). On failure returns false and
-// sets `errMsg`.
+// Parses extended CLI options (--strategy, --time-ms, --soft-time-ms, --tt-mb, --threads,
+// --nodes, --level, --opening, --no-book, --debug, --show-board) into `config` in argument order
+// (later options override earlier ones, e.g. `--level 3 --nodes 500` keeps 500 nodes). On failure
+// returns false and sets `errMsg`.
 bool parseBotArgs(int argc, const char* const argv[], BotConfig& config, std::string& errMsg);
 
 }  // namespace omok
