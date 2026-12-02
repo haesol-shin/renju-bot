@@ -176,6 +176,8 @@ class MatchServerIntegrationTests(unittest.TestCase):
         if payload is not None:
             data = json.dumps(payload).encode("utf-8")
             headers["Content-Type"] = "application/json"
+        elif method.upper() == "POST":
+            headers["Content-Type"] = "application/json"
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -851,6 +853,8 @@ class MatchServerIntegrationTests(unittest.TestCase):
         if payload is not None:
             data = json.dumps(payload).encode("utf-8")
             headers["Content-Type"] = "application/json"
+        elif method.upper() == "POST":
+            headers["Content-Type"] = "application/json"
         req = urllib.request.Request(base_url + path, data=data, headers=headers, method=method)
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -1448,6 +1452,178 @@ class StrengthAndAdaptiveServerTests(unittest.TestCase):
                 server.shutdown()
                 server.server_close()
                 th.join(timeout=2)
+
+
+class SecurityAndPackagingTests(unittest.TestCase):
+    def test_csrf_guards_and_content_type_on_local_posts(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            dummy_exe = td_path / "dummy.exe"
+            dummy_exe.write_bytes(b"MZ" + b"\x00" * 64)
+            srv = create_server(
+                host="127.0.0.1",
+                port=0,
+                repo_root=td_path,
+                quiet=True,
+                bots_upload_dir=td_path / "bots",
+                extra_bot_dirs=[],
+            )
+            port = srv.server_address[1]
+            base = f"http://127.0.0.1:{port}"
+            th = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+            th.start()
+
+            def post_raw(path: str, data: bytes, headers: dict[str, str]) -> int:
+                req = urllib.request.Request(base + path, data=data, headers=headers, method="POST")
+                try:
+                    with urllib.request.urlopen(req, timeout=5) as resp:
+                        return resp.status
+                except urllib.error.HTTPError as exc:
+                    return exc.code
+
+            try:
+                body = json.dumps({"path": str(dummy_exe)}).encode("utf-8")
+                # 1) Cross-site Origin blocked (403)
+                self.assertEqual(
+                    post_raw(
+                        "/api/register-local-bot",
+                        body,
+                        {"Content-Type": "application/json", "Origin": "https://evil.example"},
+                    ),
+                    403,
+                )
+                # 2) Different localhost port Origin blocked (403)
+                self.assertEqual(
+                    post_raw(
+                        "/api/register-local-bot",
+                        body,
+                        {"Content-Type": "application/json", "Origin": f"http://127.0.0.1:{port + 1}"},
+                    ),
+                    403,
+                )
+                # 3) Sec-Fetch-Site: cross-site blocked (403)
+                self.assertEqual(
+                    post_raw(
+                        "/api/register-local-bot",
+                        body,
+                        {"Content-Type": "application/json", "Sec-Fetch-Site": "cross-site"},
+                    ),
+                    403,
+                )
+                # 4) text/plain Content-Type blocked (415) on JSON endpoint
+                self.assertEqual(
+                    post_raw(
+                        "/api/register-local-bot",
+                        body,
+                        {"Content-Type": "text/plain"},
+                    ),
+                    415,
+                )
+                # 5) Upload endpoint rejects cross-site Origin (403) and text/plain (415)
+                self.assertEqual(
+                    post_raw(
+                        "/api/upload-local-bot?filename=ok.exe",
+                        b"MZ1234",
+                        {"Content-Type": "application/octet-stream", "Origin": "https://evil.example"},
+                    ),
+                    403,
+                )
+                self.assertEqual(
+                    post_raw(
+                        "/api/upload-local-bot?filename=ok.exe",
+                        b"MZ1234",
+                        {"Content-Type": "text/plain"},
+                    ),
+                    415,
+                )
+                # 6) Exact same-origin localhost/127.0.0.1 + application/json allowed (200)
+                self.assertEqual(
+                    post_raw(
+                        "/api/register-local-bot",
+                        body,
+                        {
+                            "Content-Type": "application/json",
+                            "Origin": f"http://127.0.0.1:{port}",
+                            "Sec-Fetch-Site": "same-origin",
+                        },
+                    ),
+                    200,
+                )
+                self.assertEqual(
+                    post_raw(
+                        "/api/register-local-bot",
+                        body,
+                        {
+                            "Content-Type": "application/json",
+                            "Origin": f"http://localhost:{port}",
+                            "Sec-Fetch-Site": "same-origin",
+                        },
+                    ),
+                    200,
+                )
+                # 7) /api/forbidden rejects >225 moves (400)
+                too_many = json.dumps({"moves": [[0, 0]] * 226}).encode("utf-8")
+                self.assertEqual(
+                    post_raw("/api/forbidden", too_many, {"Content-Type": "application/json"}),
+                    400,
+                )
+            finally:
+                srv.shutdown_rooms()
+                srv.shutdown()
+                srv.server_close()
+                th.join(timeout=2)
+
+    def test_resolve_review_engine_packaged_fallback_and_client_ip_and_sanitize(self) -> None:
+        from tools.server.app import OmokRequestHandler, resolve_review_engine, sanitize_bot_filename
+        from tools.server.engine import load_ladder_data, validate_local_bot_args
+
+        # R1 #4: Packaged Omok.exe stages omok_bot.exe directly under repo_root (%APPDATA%/Omok).
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            staged = td_path / "omok_bot.exe"
+            staged.write_bytes(b"MZ")
+            self.assertEqual(resolve_review_engine(td_path).resolve(), staged.resolve())
+
+            srv = create_server(
+                host="127.0.0.1",
+                port=0,
+                repo_root=td_path,
+                quiet=True,
+                bots_upload_dir=td_path / "bots",
+                extra_bot_dirs=[],
+            )
+            try:
+                self.assertEqual(Path(srv.reviews.command[0]).resolve(), staged.resolve())
+            finally:
+                srv.shutdown_rooms()
+                srv.server_close()
+
+        # R1 #11: --threads (1..64) and --no-ponder allowed; out-of-range rejected.
+        self.assertTrue(validate_local_bot_args(["--threads", "1", "--no-ponder"])[0])
+        self.assertTrue(validate_local_bot_args(["--threads", "64"])[0])
+        self.assertFalse(validate_local_bot_args(["--threads", "0"])[0])
+        self.assertFalse(validate_local_bot_args(["--threads", "65"])[0])
+
+        # R1 #12: Windows reserved device names rejected by sanitize_bot_filename.
+        for bad in ("CON.exe", "con.exe", "NUL.exe", "AUX.exe", "PRN.exe", "COM1.exe", "LPT9.exe", "con.extra.exe"):
+            self.assertIsNone(sanitize_bot_filename(bad), bad)
+        self.assertEqual(sanitize_bot_filename("my_bot.exe"), "my_bot.exe")
+
+        # R1 #12: _client_ip trusts proxy headers only when peer is loopback (tunnel/local proxy).
+        fake_lan = OmokRequestHandler.__new__(OmokRequestHandler)
+        fake_lan.client_address = ("192.168.1.42", 55555)
+        fake_lan.headers = {"CF-Connecting-IP": "1.2.3.4", "X-Forwarded-For": "5.6.7.8"}
+        self.assertEqual(fake_lan._client_ip(), "192.168.1.42")
+
+        fake_tunnel = OmokRequestHandler.__new__(OmokRequestHandler)
+        fake_tunnel.client_address = ("127.0.0.1", 55556)
+        fake_tunnel.headers = {"CF-Connecting-IP": "203.0.113.9"}
+        self.assertEqual(fake_tunnel._client_ip(), "203.0.113.9")
+
+        # L1 follow-up: tracked tools/ladder_ratings.json is loaded cleanly even for arbitrary repo_root.
+        ladder = load_ladder_data(Path(tempfile.gettempdir()))
+        self.assertEqual(ladder["source"], "ladder_ratings.json")
+        self.assertEqual(len(ladder["levels"]), 5)
 
 
 if __name__ == "__main__":

@@ -12,13 +12,14 @@ struct StrengthParams {
     std::uint64_t maxNodes = 0ULL;
     bool enableVcf = true;
     bool enableBook = true;
+    bool enablePonder = true;
     int threads = 1;
     int rootTopK = 1;
     double rootTemp = 0.0;
     double missFourBlockProb = 0.0;
 };
 
-// Fixed --strength anchor points for --level 1..5 (calibrated from tools/out/ladder.json).
+// Fixed --strength anchor points for --level 1..5 (calibrated from tools/ladder_ratings.json).
 inline constexpr std::array<int, 5> kLevelStrengths = {0, 32, 59, 91, 100};
 
 // Computes continuous strength parameters for `strength` in 0..100 (clamped).

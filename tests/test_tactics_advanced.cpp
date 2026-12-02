@@ -1088,6 +1088,148 @@ void testStrictTimeLimitOnV4() {
     EXPECT(!res.stats.topMoves.empty());
 }
 
+void testR1EngineRegressions() {
+    omok::RuleConfig rc{};
+    omok::WinChecker win(rc);
+    omok::RenjuRuleChecker renju(rc);
+
+    // R1 #6: Legacy VCT failCache must not be polluted by truncated searches (tight node limit).
+    {
+        omok::VcfSearcher searcher(win, renju);
+        omok::Board b;
+        // Black open-3 -> proven 1-step VCT win.
+        b.makeMove({7, 6}, omok::Stone::Black);
+        b.makeMove({0, 0}, omok::Stone::White);
+        b.makeMove({7, 7}, omok::Stone::Black);
+        b.makeMove({0, 1}, omok::Stone::White);
+        b.makeMove({7, 8}, omok::Stone::Black);
+        b.makeMove({0, 2}, omok::Stone::White);
+
+        // First call with ultra-tight node cap so search truncates/aborts without proving.
+        searcher.newTurn();
+        omok::VcfLimits tight{};
+        tight.useDfpn = false;
+        tight.maxVctDepth = 1;
+        tight.maxPlies = 8;
+        tight.maxNodes = 2ULL;
+        tight.deadline = omok::Clock::now() + std::chrono::milliseconds(500);
+        const auto r1 = searcher.findWinningVctInPlace(b, omok::Stone::Black, {}, tight);
+        EXPECT(!r1.found);
+
+        // Second call WITHOUT newTurn() and with normal budget must NOT hit a poisoned failCache.
+        omok::VcfLimits full{};
+        full.useDfpn = false;
+        full.maxVctDepth = 1;
+        full.maxPlies = 8;
+        full.maxNodes = 50000ULL;
+        full.deadline = omok::Clock::now() + std::chrono::milliseconds(500);
+        const auto r2 = searcher.findWinningVctInPlace(b, omok::Stone::Black, {}, full);
+        EXPECT(r2.found);
+        EXPECT(r2.firstMove == omok::Move{7, 5} || r2.firstMove == omok::Move{7, 9});
+    }
+
+    // R1 #7: df-pn VCT extractPv must preserve original deadline/node limits and still return
+    // firstMove even when budget is tight.
+    {
+        omok::VcfSearcher searcher(win, renju);
+        omok::Board b;
+        b.makeMove({7, 6}, omok::Stone::Black);
+        b.makeMove({0, 0}, omok::Stone::White);
+        b.makeMove({7, 7}, omok::Stone::Black);
+        b.makeMove({0, 1}, omok::Stone::White);
+        b.makeMove({7, 8}, omok::Stone::Black);
+        b.makeMove({0, 2}, omok::Stone::White);
+
+        searcher.newTurn();
+        omok::VcfLimits lim{};
+        lim.useDfpn = true;
+        lim.maxVctDepth = 2;
+        lim.maxPlies = 10;
+        lim.maxNodes = 20000ULL;
+        const auto t0 = omok::Clock::now();
+        lim.deadline = t0 + std::chrono::milliseconds(200);
+        const auto res = searcher.findWinningVctInPlace(b, omok::Stone::Black, {}, lim);
+        const auto elapsedMs =
+            std::chrono::duration_cast<std::chrono::milliseconds>(omok::Clock::now() - t0).count();
+        EXPECT(res.found);
+        EXPECT(res.firstMove.isValid() && b.isEmpty(res.firstMove));
+        EXPECT(elapsedMs < 250);
+    }
+
+    // R1 #8: Multi-pair forced counter-four chain must evaluate opponent VCF on the full
+    // post-chain board, not after just 1 pair.
+    {
+        omok::Board b;
+        // Black 2-step VCF: B(2,7) -> W(2,8) -> B(4,7) open-4 on col 7 (0,7..5,7).
+        b.makeMove({2, 3}, omok::Stone::White);
+        b.makeMove({2, 4}, omok::Stone::Black);
+        b.makeMove({2, 5}, omok::Stone::Black);
+        b.makeMove({2, 6}, omok::Stone::Black);
+        b.makeMove({1, 7}, omok::Stone::Black);
+        b.makeMove({3, 7}, omok::Stone::Black);
+
+        // White 2-pair forced counter-four chain:
+        //   Pair 1: W(9,11) -> forced B(5,11) [makes Black row-5 four pointing to (5,7)]
+        //   -> forced W(5,7) [caps col 7 destroying Black's VCF AND makes White row-5 four]
+        //   Pair 2: forced B(5,3) [no Black threats; Black no longer has VCF!].
+        b.makeMove({6, 11}, omok::Stone::White);
+        b.makeMove({7, 11}, omok::Stone::White);
+        b.makeMove({8, 11}, omok::Stone::White);
+        b.makeMove({10, 11}, omok::Stone::Black);
+
+        b.makeMove({5, 8}, omok::Stone::Black);
+        b.makeMove({5, 9}, omok::Stone::Black);
+        b.makeMove({5, 10}, omok::Stone::Black);
+        b.makeMove({5, 12}, omok::Stone::White);
+
+        b.makeMove({5, 2}, omok::Stone::Black);
+        b.makeMove({5, 4}, omok::Stone::White);
+        b.makeMove({5, 5}, omok::Stone::White);
+        b.makeMove({5, 6}, omok::Stone::White);
+        b.makeMove({4, 8}, omok::Stone::White);  // block incidental diagonal (2,6)-(5,9)
+        b.makeMove({3, 5}, omok::Stone::White);  // block incidental diagonal (1,7)-(5,3)
+        b.makeMove({3, 6}, omok::Stone::White);  // block incidental diagonal (2,5)-(5,8)
+
+        omok::VcfSearcher verifier(win, renju);
+        omok::VcfLimits vlim{};
+        vlim.maxPlies = 18;
+        vlim.deadline = omok::Clock::now() + std::chrono::milliseconds(300);
+        // Verify setup: Black has winning VCF before White moves.
+        EXPECT(verifier.findWinningVcf(b, omok::Stone::Black, vlim).found);
+
+        // Verify setup: after only 1 pair (W(9,11), B(5,11)), Black still has an immediate 5 at (5,7).
+        {
+            omok::Board onePair = b;
+            onePair.makeMove({9, 11}, omok::Stone::White);
+            onePair.makeMove({5, 11}, omok::Stone::Black);
+            omok::Move imm = omok::kInvalidMove;
+            EXPECT(verifier.hasImmediateWin(onePair, omok::Stone::Black, imm));
+            EXPECT(imm == omok::Move{5, 7});
+        }
+
+        // Verify setup: after the full 2-pair chain (W(9,11), B(5,11), W(5,7), B(5,3)), Black has NO VCF.
+        {
+            omok::Board twoPairs = b;
+            twoPairs.makeMove({9, 11}, omok::Stone::White);
+            twoPairs.makeMove({5, 11}, omok::Stone::Black);
+            twoPairs.makeMove({5, 7}, omok::Stone::White);
+            twoPairs.makeMove({5, 3}, omok::Stone::Black);
+            verifier.newTurn();
+            vlim.deadline = omok::Clock::now() + std::chrono::milliseconds(300);
+            EXPECT(!verifier.findWinningVcf(twoPairs, omok::Stone::Black, vlim).found);
+        }
+
+        omok::BotConfig cfg{};
+        cfg.ttMb = 8;
+        omok::EngineDeps deps{win, renju};
+        auto strategy = omok::StrategyFactory::create("vcf", deps, cfg);
+        auto ctx = makeCtx(600, 350, b.moveCount() + 1);
+        ctx.threads = 1;
+        const auto res = strategy->chooseMove(b, omok::Stone::White, ctx);
+        EXPECT(res.move.isValid() && b.isEmpty(res.move));
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1105,6 +1247,7 @@ int main() {
     testMultiStepVct();
     testDfpnVct();
     testVcfCandidateBufferNeverTruncates();
+    testR1EngineRegressions();
 
     std::cout << "test_tactics_advanced: " << gPassed << " passed, " << gFailed << " failed\n";
     return gFailed == 0 ? 0 : 1;

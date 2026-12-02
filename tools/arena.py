@@ -1640,16 +1640,17 @@ _FLAG_SUPPORT: dict[tuple[str, str], bool] = {}
 
 
 def _bot_supports(executable: str, option: tuple[str, ...]) -> bool:
-    """True unless the bot rejects the option as unknown (older baselines lack --threads/--no-ponder)."""
+    """True only when the bot exits with returncode 0 and does not reject the option as unknown."""
     key = (executable, option[0])
     if key not in _FLAG_SUPPORT:
         try:
             proc = subprocess.run(
                 [executable, *option], input="", capture_output=True, text=True, timeout=10
             )
-            _FLAG_SUPPORT[key] = "unknown option" not in (proc.stdout + proc.stderr)
+            combined = (proc.stdout + proc.stderr).lower()
+            _FLAG_SUPPORT[key] = proc.returncode == 0 and "unknown option" not in combined
         except (OSError, subprocess.TimeoutExpired):
-            _FLAG_SUPPORT[key] = True
+            _FLAG_SUPPORT[key] = False
     return _FLAG_SUPPORT[key]
 
 

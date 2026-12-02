@@ -263,6 +263,10 @@ VcfSearchStrategy::~VcfSearchStrategy() {
 void VcfSearchStrategy::startPonder(const Board& board, Stone opponent, Move predictedReply,
                                     const SearchContext& ctx) {
     stopPonder();
+    if (!ponderAdvancedGeneration_) {
+        tt_.newGeneration();
+        ponderAdvancedGeneration_ = true;
+    }
     activeThreads_ = 1;
     stopSearch_.store(false, std::memory_order_relaxed);
     sharedNodes_.store(0ULL, std::memory_order_relaxed);
@@ -542,7 +546,7 @@ int VcfSearchStrategy::restrictOpenThreeReplies(Board& board, Stone defender,
     int witnessDir = -1;
     bool hasLegalPoint = false;
     for (int r = 0; r < kBoardSize; ++r) {
-        if ((r & 3) == 0 && Clock::now() >= deadline) {
+        if ((r & 3) == 0 && (stopSearch_.load(std::memory_order_relaxed) || Clock::now() >= deadline)) {
             return kOpenThreeTimedOut;
         }
         unsigned bits = board.emptyRowMask(r) & board.adjRowMask(attacker, r);
@@ -620,7 +624,7 @@ int VcfSearchStrategy::restrictOpenThreeReplies(Board& board, Stone defender,
 
     int replies = 0;
     for (int i = 0; i < count; ++i) {
-        if ((i & 15) == 0 && Clock::now() >= deadline) {
+        if ((i & 15) == 0 && (stopSearch_.load(std::memory_order_relaxed) || Clock::now() >= deadline)) {
             return kOpenThreeTimedOut;
         }
         const ScoredMove sm = moves[static_cast<std::size_t>(i)];
@@ -632,7 +636,7 @@ int VcfSearchStrategy::restrictOpenThreeReplies(Board& board, Stone defender,
         // Rare recursive-legality case: the non-forbidden defender's stone can change which
         // of the attacker's geometric threes are legal even outside the generator's radius.
         for (int r = 0; r < kBoardSize; ++r) {
-            if (Clock::now() >= deadline) {
+            if (stopSearch_.load(std::memory_order_relaxed) || Clock::now() >= deadline) {
                 return kOpenThreeTimedOut;
             }
             unsigned bits = board.emptyRowMask(r) & ~static_cast<unsigned>(board.dist2RowMask(r));
@@ -1702,7 +1706,7 @@ void VcfSearchStrategy::runHelperSearch(SearchWorker& w) {
 VcfSearchStrategy::OpponentProofResult VcfSearchStrategy::proveOpponentWinAfterMove(
     Board& board, Stone sideToMove, Move m, bool checkVcf, bool checkVct, int vcfMaxPlies,
     std::uint64_t vcfMaxNodes, int vctMaxPlies, int vctMaxDepth, std::uint64_t vctMaxNodes,
-    TimePoint deadline, const std::vector<Move>& oppHints) {
+    TimePoint deadline, const std::vector<Move>& oppHints, bool checkPassVcfOnOurTurn) {
     OpponentProofResult res{};
     if (!isLegalMove(board, m, sideToMove)) {
         return res;
@@ -1813,6 +1817,15 @@ VcfSearchStrategy::OpponentProofResult VcfSearchStrategy::proveOpponentWinAfterM
             if (oppBlockInfo.threatCount == 0) {
                 // It is now OUR free turn; do not unsoundly assume we pass to opponent.
                 res.endedOnOurTurn = true;
+                if (checkPassVcfOnOurTurn && checkVcf && Clock::now() < deadline) {
+                    VcfLimits cfLim{};
+                    cfLim.maxPlies = vcfMaxPlies;
+                    cfLim.deadline = deadline;
+                    cfLim.maxNodes = vcfMaxNodes;
+                    const VcfResult cfVcf = vcfSearcher.findWinningVcfInPlace(board, opp, cfLim);
+                    res.nodes += cfVcf.nodes;
+                    res.oppStillHasVcfAfterChain = cfVcf.found;
+                }
                 unwind();
                 return res;
             }
@@ -1943,7 +1956,10 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
     // Lazily create the persistent worker pool once at game start (0 threads spawned if threads==1).
     ensureThreadPool(activeThreads_);
 
-    tt_.newGeneration();
+    if (!ponderAdvancedGeneration_) {
+        tt_.newGeneration();
+    }
+    ponderAdvancedGeneration_ = false;
     tt_.resetStats();
     mainWorker_.prepareNewTurn();
     mainWorker_.hardDeadline = timeManager_.hardDeadline();
@@ -2310,8 +2326,6 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
             appendLegalUnique(m, verifyList);
         }
 
-        const bool ownIsFbd = (sideToMove == renjuChecker_.ruleConfig().forbiddenStone);
-
         std::vector<Move> pass1Survivors;
         std::vector<Move> counterFourFallback;
         std::array<bool, kBoardCells> isProvenWinMove{};
@@ -2327,7 +2341,8 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
 
             const OpponentProofResult proof = proveOpponentWinAfterMove(
                 work, sideToMove, m, /*checkVcf=*/true, /*checkVct=*/false, 18,
-                capStageNodes(kRootSafetyVcfMaxNodes), 0, 0, 0ULL, safetyDeadline, oppVctHints);
+                capStageNodes(kRootSafetyVcfMaxNodes), 0, 0, 0ULL, safetyDeadline, oppVctHints,
+                /*checkPassVcfOnOurTurn=*/opponentHadVcf);
             mainWorker_.nodes += proof.nodes;
 
             if (proof.provenWin) {
@@ -2341,30 +2356,9 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
             }
             if (proof.endedOnOurTurn) {
                 isCounterFourMove[cellIndex(m)] = true;
-                if (opponentHadVcf) {
-                    const MoveThreatInfo cfInfo =
-                        VcfSearcher::analyzeMoveThreats(work, m, sideToMove, ownIsFbd);
-                    const Move forcedReply =
-                        (cfInfo.threatCount == 1) ? cfInfo.threats[0] : kInvalidMove;
-                    bool stillHasVcf = false;
-                    if (forcedReply.isValid() && work.makeMove(m, sideToMove)) {
-                        if (work.makeMove(forcedReply, opp)) {
-                            VcfLimits cfLim{};
-                            cfLim.maxPlies = 18;
-                            cfLim.deadline = safetyDeadline;
-                            cfLim.maxNodes = capStageNodes(kRootSafetyVcfMaxNodes);
-                            const VcfResult cfVcf =
-                                mainVcf.findWinningVcfInPlace(work, opp, cfLim);
-                            mainWorker_.nodes += cfVcf.nodes;
-                            stillHasVcf = cfVcf.found;
-                            work.unmakeMove();
-                        }
-                        work.unmakeMove();
-                    }
-                    if (stillHasVcf) {
-                        counterFourFallback.push_back(m);
-                        continue;
-                    }
+                if (opponentHadVcf && proof.oppStillHasVcfAfterChain) {
+                    counterFourFallback.push_back(m);
+                    continue;
                 }
             }
 

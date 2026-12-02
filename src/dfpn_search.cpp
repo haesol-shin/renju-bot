@@ -941,6 +941,10 @@ void DfpnVctSearcher::extractPv(Board& board, bool isOr, Move last, int rem, int
     if (level >= kMaxLevel - 2 || static_cast<int>(pv.size()) >= kPvCap) {
         return;
     }
+    if (timedOut_ || nodeLimitHit_ || (maxNodes_ > 0ULL && nodes_ >= maxNodes_) ||
+        (deadline_ != TimePoint{} && Clock::now() >= deadline_)) {
+        return;
+    }
     const TtEntry* e = probeTt(nodeKey(board.zobristHash(), isOr, rem));
     if (e == nullptr || e->pn != 0U) {
         return;
@@ -950,8 +954,20 @@ void DfpnVctSearcher::extractPv(Board& board, bool isOr, Move last, int rem, int
         if ((e->flags & kFlagVcfWin) != 0U) {
             VcfLimits l{};
             l.maxPlies = subPlies_;
-            l.maxNodes = 20000ULL;
+            l.deadline = deadline_;
+            std::uint64_t cap = 20000ULL;
+            if (maxNodes_ > 0ULL) {
+                if (nodes_ >= maxNodes_) {
+                    return;
+                }
+                cap = std::min(cap, maxNodes_ - nodes_);
+            }
+            l.maxNodes = cap;
             const VcfResult v = vcfSearcher_.findWinningVcfInPlace(board, attacker_, l);
+            nodes_ += v.nodes;
+            if (v.timedOut) {
+                timedOut_ = true;
+            }
             if (v.found) {
                 pv.insert(pv.end(), v.pv.begin(), v.pv.end());
             }
@@ -960,6 +976,9 @@ void DfpnVctSearcher::extractPv(Board& board, bool isOr, Move last, int rem, int
         Move best = kInvalidMove;
         std::uint8_t flags = e->flags;
         const Expand ex = expandOr(board, last, rem, level, true, frame, best, flags);
+        if (timedOut_ || nodeLimitHit_) {
+            return;
+        }
         if (ex == Expand::Proven) {
             if (best.isValid()) {
                 pv.push_back(best);
@@ -986,6 +1005,9 @@ void DfpnVctSearcher::extractPv(Board& board, bool isOr, Move last, int rem, int
 
     std::vector<Move> certLine;
     const Expand ex = expandAnd(board, last, rem, frame, &certLine);
+    if (timedOut_ || nodeLimitHit_) {
+        return;
+    }
     if (ex == Expand::Proven) {
         pv.insert(pv.end(), certLine.begin(), certLine.end());
         return;
@@ -1086,13 +1108,14 @@ VcfResult DfpnVctSearcher::search(Board& board, Stone attacker, const std::vecto
         return res;
     }
 
-    // Proof complete: extract a display / hint line (without limits).
-    deadline_ = TimePoint{};
-    maxNodes_ = 0ULL;
+    // Proof complete: extract a display / hint line while respecting the original deadline and
+    // node budget; if extraction runs out of budget, fall back to the already-proven `rootBest_`.
     std::vector<Move> pv;
     extractPv(board, true, kInvalidMove, rem, 0, pv);
     hints_ = nullptr;
-    const Move first = !pv.empty() ? pv[0] : rootBest_;
+    res.nodes = nodes_;
+    const Move first =
+        (!pv.empty() && pv[0].isValid() && board.isEmpty(pv[0])) ? pv[0] : rootBest_;
     if (first.isValid() && board.isEmpty(first)) {
         res.found = true;
         res.firstMove = first;
@@ -1100,7 +1123,7 @@ VcfResult DfpnVctSearcher::search(Board& board, Stone attacker, const std::vecto
             pv.push_back(first);
         }
         res.pv = std::move(pv);
-        res.maxDepthReached = static_cast<int>(res.pv.size());
+        res.maxDepthReached = std::max(res.maxDepthReached, static_cast<int>(res.pv.size()));
     }
     return res;
 }

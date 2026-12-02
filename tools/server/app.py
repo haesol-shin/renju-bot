@@ -128,6 +128,11 @@ def _load_static_cached(path: Path, inject_heartbeat: bool = False) -> tuple[byt
 
 MAX_BOT_UPLOAD_BYTES = 100 * 1024 * 1024  # 100 MiB
 _UNSAFE_FILENAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_WINDOWS_RESERVED_NAMES: frozenset[str] = frozenset({
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+})
 DEFAULT_RATE_LIMIT_CAPACITY = 30.0
 DEFAULT_RATE_LIMIT_REFILL = 5.0
 
@@ -230,7 +235,27 @@ def sanitize_bot_filename(raw_name: str) -> Optional[str]:
     stem = name[:-4].strip(" .")
     if not stem:
         return None
+    base_device = stem.split(".", 1)[0].strip(" .").upper()
+    if base_device in _WINDOWS_RESERVED_NAMES:
+        return None
     return name
+
+
+def resolve_review_engine(repo_root: Path) -> Path:
+    """Resolve the local engine executable for ReviewJobs (dev build or staged Omok.exe)."""
+    discovered = discover_local_bots(repo_root).get("executables") or []
+    for entry in discovered:
+        path = Path(entry["path"])
+        if path.name.lower() in ("omok_bot.exe", "omok_bot") and path.is_file():
+            return path
+    staged = repo_root / "omok_bot.exe"
+    if staged.is_file():
+        return staged
+    for entry in discovered:
+        path = Path(entry["path"])
+        if path.is_file():
+            return path
+    return repo_root / "build" / "release" / "omok_bot.exe"
 
 
 class OmokHTTPServer(ThreadingHTTPServer):
@@ -297,7 +322,7 @@ class OmokHTTPServer(ThreadingHTTPServer):
         # stream; also makes the index page open /api/heartbeat.
         self.heartbeat_hook: Optional[Any] = None
         self.experiments = ExperimentRegistry()
-        self.reviews = ReviewJobs([str(self.repo_root / "build" / "release" / "omok_bot.exe")])
+        self.reviews = ReviewJobs([str(resolve_review_engine(self.repo_root))])
         if not self.remote_only:
             self.sync_extra_local_bots()
         super().__init__(server_address, OmokRequestHandler)
@@ -337,11 +362,8 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
         if not self.omok_server.quiet:
             super().log_message(format, *args)
 
-    def _is_direct_loopback_request(self) -> bool:
-        """Return True only for direct (unproxied) loopback client connections."""
-        for proxy_hdr in ("X-Forwarded-For", "Forwarded", "CF-Connecting-IP", "X-Real-IP"):
-            if self.headers.get(proxy_hdr):
-                return False
+    def _is_peer_loopback(self) -> bool:
+        """Return True if the direct TCP peer socket is a loopback address."""
         host = str(self.client_address[0]) if self.client_address else ""
         try:
             addr = ipaddress.ip_address(host)
@@ -351,18 +373,50 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
         except ValueError:
             return host in ("127.0.0.1", "::1")
 
+    def _is_direct_loopback_request(self) -> bool:
+        """Return True only for direct (unproxied) loopback client connections."""
+        for proxy_hdr in ("X-Forwarded-For", "Forwarded", "CF-Connecting-IP", "X-Real-IP"):
+            if self.headers.get(proxy_hdr):
+                return False
+        return self._is_peer_loopback()
+
     def _client_ip(self) -> str:
-        """Return the effective client IP (CF-Connecting-IP / X-Forwarded-For / peer address)."""
-        cf_ip = (self.headers.get("CF-Connecting-IP") or "").strip()
-        if cf_ip:
-            return cf_ip
-        xff = (self.headers.get("X-Forwarded-For") or "").strip()
-        if xff:
-            return xff.split(",", 1)[0].strip() or "unknown"
-        xri = (self.headers.get("X-Real-IP") or "").strip()
-        if xri:
-            return xri
-        return str(self.client_address[0]) if self.client_address else "unknown"
+        """Return effective client IP; trust proxy headers only from a local tunnel/proxy peer."""
+        peer_ip = str(self.client_address[0]) if self.client_address else "unknown"
+        if self._is_peer_loopback():
+            cf_ip = (self.headers.get("CF-Connecting-IP") or "").strip()
+            if cf_ip:
+                return cf_ip
+            xff = (self.headers.get("X-Forwarded-For") or "").strip()
+            if xff:
+                return xff.split(",", 1)[0].strip() or peer_ip
+            xri = (self.headers.get("X-Real-IP") or "").strip()
+            if xri:
+                return xri
+        return peer_ip
+
+    def _check_local_csrf(self) -> Optional[str]:
+        """Reject browser cross-site POSTs targeting local-only endpoints (Origin + Sec-Fetch-Site)."""
+        sec_fetch_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        if sec_fetch_site == "cross-site":
+            return "Cross-site requests are blocked."
+        origin = (self.headers.get("Origin") or "").strip()
+        if origin:
+            port = int(self.omok_server.server_address[1])
+            allowed_origins = {
+                f"http://127.0.0.1:{port}",
+                f"http://localhost:{port}",
+                f"http://[::1]:{port}",
+            }
+            if port == 80:
+                allowed_origins.update({"http://127.0.0.1", "http://localhost", "http://[::1]"})
+            if origin not in allowed_origins:
+                return "Disallowed Origin header."
+        return None
+
+    def _has_content_type(self, expected_media_type: str) -> bool:
+        raw_ct = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        return raw_ct == expected_media_type
 
     def _check_public_rate_limit(self, cost: float = 1.0) -> bool:
         """Apply per-IP token bucket rate limiting for non-loopback/tunneled requests."""
@@ -739,6 +793,18 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
+        csrf_err = self._check_local_csrf()
+        if csrf_err is not None:
+            self._send_json(HTTPStatus.FORBIDDEN, {"error": csrf_err})
+            return
+
+        if not self._has_content_type("application/octet-stream"):
+            self._send_json(
+                HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
+                {"error": "Content-Type must be application/octet-stream."},
+            )
+            return
+
         raw_name = (qs.get("filename") or [""])[0] or (self.headers.get("X-Filename") or "")
         raw_name = urllib.parse.unquote(raw_name)
         safe_name = sanitize_bot_filename(raw_name)
@@ -815,6 +881,19 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/upload-local-bot":
             self._handle_upload_local_bot(qs)
+            return
+
+        if is_local:
+            csrf_err = self._check_local_csrf()
+            if csrf_err is not None:
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": csrf_err})
+                return
+
+        if not self._has_content_type("application/json"):
+            self._send_json(
+                HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
+                {"error": "Content-Type must be application/json."},
+            )
             return
 
         body, err = self._read_json_body()
@@ -963,6 +1042,12 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
             raw_moves = body.get("moves") or []
             if not isinstance(raw_moves, list):
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": "moves must be a list."})
+                return
+            if len(raw_moves) > 225:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": "moves must contain at most 225 entries."},
+                )
                 return
             board = RenjuBoard()
             for item in raw_moves:

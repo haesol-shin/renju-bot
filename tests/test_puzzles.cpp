@@ -12,10 +12,11 @@
 //   good:   r,c ...                (win)
 //   bad:    r,c ...                (avoid)
 //
-// Usage: test_puzzles [--dir D] [--hard MS] [--soft MS] [--filter SUBSTR] [--tt MB]
+// Usage: test_puzzles [--dir D] [--hard MS] [--soft MS] [--filter SUBSTR] [--tt MB] [--threads N]
 // Env:   PUZZLE_HARD_MS, PUZZLE_SOFT_MS (CLI flags win).
 // Exit code is non-zero only for unexpected failures (known-fail puzzles never fail the run).
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -152,6 +153,7 @@ int main(int argc, char** argv) {
     int hardMs = envInt("PUZZLE_HARD_MS", 1650);
     int softMs = envInt("PUZZLE_SOFT_MS", 900);
     int ttMb = 32;
+    int threads = 0;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         const bool hasVal = i + 1 < argc;
@@ -160,7 +162,16 @@ int main(int argc, char** argv) {
         else if (a == "--hard" && hasVal) hardMs = std::atoi(argv[++i]);
         else if (a == "--soft" && hasVal) softMs = std::atoi(argv[++i]);
         else if (a == "--tt" && hasVal) ttMb = std::atoi(argv[++i]);
-        else {
+        else if (a == "--threads" && hasVal) {
+            const std::string val = argv[++i];
+            int parsed = 0;
+            const auto [ptr, ec] = std::from_chars(val.data(), val.data() + val.size(), parsed);
+            if (ec != std::errc{} || ptr != val.data() + val.size() || parsed < 1 || parsed > 64) {
+                std::cerr << "invalid --threads value (expected 1..64): " << val << '\n';
+                return 2;
+            }
+            threads = parsed;
+        } else {
             std::cerr << "unknown/incomplete argument: " << a << '\n';
             return 2;
         }
@@ -186,6 +197,9 @@ int main(int argc, char** argv) {
     cfg.hardTimeMs = hardMs;
     cfg.softTimeMs = softMs;
     cfg.ttMb = ttMb;
+    if (threads > 0) {
+        cfg.threads = threads;
+    }
     omok::WinChecker win(cfg.ruleConfig);
     omok::RenjuRuleChecker renju(cfg.ruleConfig);
     omok::EngineDeps deps{win, renju};
@@ -226,6 +240,9 @@ int main(int argc, char** argv) {
         ctx.softDeadline = ctx.turnStart + std::chrono::milliseconds(softMs);
         ctx.deadline = ctx.turnStart + std::chrono::milliseconds(hardMs);
         ctx.turnNumber = static_cast<int>(p.moves.size()) + 1;
+        if (threads > 0) {
+            ctx.threads = threads;
+        }
         const auto t0 = omok::Clock::now();
         const omok::SearchResult res = strategy->chooseMove(board, side, ctx);
         const int ms = static_cast<int>(

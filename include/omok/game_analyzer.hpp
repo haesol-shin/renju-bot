@@ -27,6 +27,7 @@ struct MoveAnalysis {
     int forcedLen = 0;
     bool playedAllowsForcedLoss = false;
     bool playedMissedForcedWin = false;
+    bool forbidden = false;
     bool book = false;
 };
 

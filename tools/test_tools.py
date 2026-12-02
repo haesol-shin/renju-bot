@@ -1180,6 +1180,51 @@ class TestCloudflareTunnelUnit(unittest.TestCase):
         # After 1.1s refill, 1 token is available again
         self.assertTrue(limiter.allow("203.0.113.1", now=t0 + 1.1)[0])
 
+    def test_download_cleans_up_partial_tmp_file_on_failure(self) -> None:
+        import io
+        import threading
+        from unittest import mock
+        from tools.launcher.tunnel import CloudflareTunnelManager
+
+        with tempfile.TemporaryDirectory() as td:
+            bin_path = Path(td) / "cloudflared.exe"
+            tmp_path = bin_path.with_suffix(".exe.download")
+            mgr = CloudflareTunnelManager(binary_path=bin_path, verify_binary=False)
+
+            class TruncatedResp:
+                def __init__(self) -> None:
+                    self.headers = {"Content-Length": "100"}
+                    self._buf = io.BytesIO(b"short")
+
+                def read(self, n: int = -1) -> bytes:
+                    return self._buf.read(n)
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+            stop_ev = threading.Event()
+            with mock.patch("urllib.request.urlopen", return_value=TruncatedResp()):
+                ok = mgr._ensure_binary(stop_ev)
+            self.assertFalse(ok)
+            self.assertFalse(tmp_path.exists())
+
+    def test_arena_bot_supports_checks_returncode(self) -> None:
+        from tools.arena import _FLAG_SUPPORT, _bot_supports
+
+        with tempfile.TemporaryDirectory() as td:
+            # A script that exits 1 with "unrecognized flag" (NOT "unknown option") must return False.
+            bad_bot = Path(td) / "bad_flag_bot.cmd"
+            bad_bot.write_text("@echo unrecognized flag >&2\r\n@exit /b 1\r\n", encoding="utf-8")
+            ok_bot = Path(td) / "ok_flag_bot.cmd"
+            ok_bot.write_text("@exit /b 0\r\n", encoding="utf-8")
+            _FLAG_SUPPORT.pop((str(bad_bot), "--threads"), None)
+            _FLAG_SUPPORT.pop((str(ok_bot), "--threads"), None)
+            self.assertFalse(_bot_supports(str(bad_bot), ("--threads", "1")))
+            self.assertTrue(_bot_supports(str(ok_bot), ("--threads", "1")))
+
 
 class TestReview(unittest.TestCase):
     def test_ep_classification_boundaries_and_accuracy(self):
@@ -1203,6 +1248,14 @@ class TestReview(unittest.TestCase):
         self.assertEqual(review_move(dict(row, book=True))['classification'], 'book')
         self.assertEqual(review_move(dict(row, played=[7,8], score_before=3000, top=[{'score':3000},{'score':-3000}]))['classification'], 'great')
         self.assertNotEqual(review_move(dict(row, forced='loss', score_before=-999999, played_allows_forced_loss=True))['classification'], 'forced_blunder')
+        # R1 #1: Renju forbidden move in an equal/winning position must be a forced_blunder with EP loss.
+        fbd = review_move(dict(
+            row, side='B', played=[7, 6], best=[7, 9], score_before=1850, score_played=-999999,
+            forced='none', played_allows_forced_loss=True, forbidden=True,
+        ))
+        self.assertEqual(fbd['classification'], 'forced_blunder')
+        self.assertEqual(fbd['explanation'], '렌주 금수 반칙패')
+        self.assertGreater(fbd['ep_loss'], 0.5)
 
     def test_display_calibration_uses_completed_records(self):
         from tools.review import calibrate, score_to_ep

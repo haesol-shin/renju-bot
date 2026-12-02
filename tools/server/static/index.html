@@ -1573,8 +1573,10 @@
 
   async function api(method, path, body = null) {
     const opts = { method, headers: { 'Accept': 'application/json' } };
-    if (body !== null) {
+    if (method !== 'GET' && method !== 'HEAD') {
       opts.headers['Content-Type'] = 'application/json';
+    }
+    if (body !== null) {
       opts.body = JSON.stringify(body);
     }
     let resp;

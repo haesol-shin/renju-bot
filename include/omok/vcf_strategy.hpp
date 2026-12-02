@@ -106,6 +106,7 @@ private:
         bool provenLoss = false;
         bool provenWin = false;
         bool endedOnOurTurn = false;
+        bool oppStillHasVcfAfterChain = false;
         bool aborted = false;
         bool isVcf = false;
         int proofPlies = 0;
@@ -179,7 +180,8 @@ private:
                                                   std::uint64_t vcfMaxNodes, int vctMaxPlies,
                                                   int vctMaxDepth, std::uint64_t vctMaxNodes,
                                                   TimePoint deadline,
-                                                  const std::vector<Move>& oppHints);
+                                                  const std::vector<Move>& oppHints,
+                                                  bool checkPassVcfOnOurTurn = false);
     RootSearchOutcome searchRoot(SearchWorker& w, Stone sideToMove, int depth, int alpha, int beta,
                                  const std::vector<Move>& rootOrder);
     int negamax(SearchWorker& w, Stone sideToMove, int depth, int alpha, int beta, int ply,
@@ -218,6 +220,7 @@ private:
     // Exclusively owns mainWorker_ while the main thread is blocked in input.
     std::thread ponderThread_;
     Move ponderPrediction_ = kInvalidMove;
+    bool ponderAdvancedGeneration_ = false;
 
     // Lazy SMP shared coordination (no mutable search state shared other than lock-free TT).
     std::atomic<bool> stopSearch_{false};

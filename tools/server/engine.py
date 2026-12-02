@@ -69,7 +69,7 @@ KNOWN_STRATEGIES: tuple[str, ...] = ("best", "greedy", "alphabeta", "id_tt", "vc
 
 ALLOWED_LOCAL_BOT_BOOL_FLAGS: frozenset[str] = frozenset({"--debug", "--show-board", "--no-book", "--no-ponder"})
 ALLOWED_LOCAL_BOT_VALUE_FLAGS: frozenset[str] = frozenset(
-    {"--strategy", "--level", "--strength", "--seed", "--nodes", "--time-ms", "--soft-time-ms", "--tt-mb"}
+    {"--strategy", "--level", "--strength", "--seed", "--nodes", "--time-ms", "--soft-time-ms", "--tt-mb", "--threads"}
 )
 _SAFE_STRATEGY_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 
@@ -90,12 +90,18 @@ LADDER_RATING_NOTE = "우리 엔진 기준 상대 Elo (s=0 기준 0, 사람 레�
 
 
 def load_ladder_data(repo_root: Optional[Path] = None) -> dict[str, Any]:
-    """Load strength->Elo calibration from tools/out/ladder.json with safe fallback."""
-    root = repo_root or _REPO_ROOT
-    ladder_path = root / "tools" / "out" / "ladder.json"
+    """Load strength->Elo calibration from tools/ladder_ratings.json with safe fallback."""
+    candidates: list[Path] = []
+    if repo_root is not None:
+        candidates.append(repo_root / "tools" / "ladder_ratings.json")
+    candidates.append(_TOOLS_DIR / "ladder_ratings.json")
+    candidates.append((repo_root or _REPO_ROOT) / "tools" / "out" / "ladder.json")
+
     points: list[dict[str, Any]] = [dict(p) for p in DEFAULT_LADDER_POINTS]
     source = "builtin"
-    if ladder_path.is_file():
+    for ladder_path in candidates:
+        if not ladder_path.is_file():
+            continue
         try:
             raw = json.loads(ladder_path.read_text(encoding="utf-8"))
             raw_pts = raw.get("points") if isinstance(raw, dict) else None
@@ -111,9 +117,10 @@ def load_ladder_data(repo_root: Optional[Path] = None) -> dict[str, Any]:
                         )
                 if len(parsed_pts) >= 2:
                     points = parsed_pts
-                    source = "ladder.json"
+                    source = ladder_path.name
+                    break
         except (OSError, ValueError, TypeError):
-            pass
+            continue
 
     levels = select_equal_spaced_levels(points, count=5)
     min_elo = interpolate_elo_for_strength(points, 0)
@@ -314,6 +321,9 @@ def validate_local_bot_args(args: Sequence[str]) -> tuple[bool, str]:
             elif flag == "--nodes":
                 if not (0 <= num <= 1000000000):
                     return False, "Flag --nodes must be between 0 and 1000000000."
+            elif flag == "--threads":
+                if not (1 <= num <= 64):
+                    return False, "Flag --threads must be between 1 and 64."
             else:
                 if not (0 <= num <= 600000):
                     return False, f"Flag {flag} must be between 0 and 600000."

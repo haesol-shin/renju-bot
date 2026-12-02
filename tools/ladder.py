@@ -3,7 +3,7 @@
 
 Runs adjacent-pair matches across s in {0, step, ..., 100} reusing tools.arena.run_match
 with `--threads 1 --no-ponder` (no external node cap: strength itself controls budget),
-accumulates Elo differences into `tools/out/ladder.json`, and selects 5 equally-spaced
+accumulates Elo differences into `tools/ladder_ratings.json`, and selects 5 equally-spaced
 difficulty levels anchored at s=0 and s=100.
 """
 
@@ -31,7 +31,7 @@ from tools.arena import (
 )
 
 DEFAULT_BOT_PATH = str(_REPO_ROOT / "build" / "release" / "omok_bot.exe")
-DEFAULT_OUT_PATH = str(_TOOLS_DIR / "out" / "ladder.json")
+DEFAULT_OUT_PATH = str(_TOOLS_DIR / "ladder_ratings.json")
 
 
 def _monotone_points(points: Sequence[dict[str, Any]]) -> list[tuple[int, float]]:
@@ -276,7 +276,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "--anchor-elo", type=float, default=0.0, help="Relative Elo assigned to s=0 (default: 0)"
     )
     parser.add_argument(
-        "--out", default=DEFAULT_OUT_PATH, help="Output JSON path (default: tools/out/ladder.json)"
+        "--out", default=DEFAULT_OUT_PATH, help="Output JSON path (default: tools/ladder_ratings.json)"
     )
     parser.add_argument("--quiet", action="store_true", help="Suppress progress output")
     ns = parser.parse_args(argv)

@@ -541,7 +541,10 @@ void testPonderLifecycle() {
     ctx.threads = 1;
     ctx.enableBook = false;
     ctx.enableVcf = false;
+    const std::uint8_t genBeforePonder = strategy.transpositionTable().generation();
     strategy.startPonder(board, omok::Stone::White, reply, ctx);
+    const std::uint8_t genDuringPonder = strategy.transpositionTable().generation();
+    EXPECT(genDuringPonder == static_cast<std::uint8_t>((genBeforePonder + 1U) & 0x3FU));
     omok::Board predicted = board;
     EXPECT(predicted.makeMove(reply, omok::Stone::White));
     int cachedScore = 0;
@@ -570,9 +573,17 @@ void testPonderLifecycle() {
     ctx.enableBook = false;
     ctx.enableVcf = false;
     const auto result = strategy.chooseMove(board, omok::Stone::Black, ctx);
+    // chooseMove must reuse the generation already advanced by startPonder (no double increment).
+    EXPECT(strategy.transpositionTable().generation() == genDuringPonder);
     EXPECT(board.isEmpty(result.move));
     EXPECT(!renju.isForbidden(board, result.move, omok::Stone::Black));
+    // A subsequent chooseMove without an intervening ponder must advance generation once.
+    const auto result2 = strategy.chooseMove(board, omok::Stone::Black, ctx);
+    EXPECT(strategy.transpositionTable().generation() ==
+           static_cast<std::uint8_t>((genDuringPonder + 1U) & 0x3FU));
+    EXPECT(board.isEmpty(result2.move));
 
+    const std::uint8_t genBeforeMultiPonder = strategy.transpositionTable().generation();
     strategy.startPonder(board, omok::Stone::Black, {8, 8}, ctx);
     const auto miss = strategy.stopPonder({9, 9});
     EXPECT(!miss.hit);
@@ -580,6 +591,8 @@ void testPonderLifecycle() {
     strategy.startPonder(board, omok::Stone::Black, {8, 8}, ctx);
     strategy.stopPonder();
     strategy.startPonder(board, omok::Stone::Black, {8, 8}, ctx);
+    EXPECT(strategy.transpositionTable().generation() ==
+           static_cast<std::uint8_t>((genBeforeMultiPonder + 1U) & 0x3FU));
 }
 
 void testFactoryRegistrations() {

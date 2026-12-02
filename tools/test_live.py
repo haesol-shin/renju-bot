@@ -111,16 +111,16 @@ class ServerPublishTests(unittest.TestCase):
         self.assertEqual(_req(base2 + "/api/experiments/x1/events", ev, {"X-Publish-Token": "s3cret"})[0], 200)
 
     def test_pick_local_bot_registers_and_lists(self) -> None:
-        from unittest import mock
-
         _, base = self._serve()
         with tempfile.NamedTemporaryFile(suffix=".exe", delete=False) as f:
             exe = f.name
         self.addCleanup(lambda: Path(exe).unlink(missing_ok=True))
 
-        fake_proc = mock.Mock(returncode=0, stdout=exe, stderr="")
-        with mock.patch("subprocess.run", return_value=fake_proc):
-            st, body = _req(base + "/api/pick-local-bot", {})
+        # Empty path must be rejected (400) under the direct-path API contract.
+        st_empty, _ = _req(base + "/api/pick-local-bot", {})
+        self.assertEqual(st_empty, 400)
+
+        st, body = _req(base + "/api/pick-local-bot", {"path": exe})
         self.assertEqual(st, 200)
         data = json.loads(body)
         self.assertFalse(data["cancelled"])

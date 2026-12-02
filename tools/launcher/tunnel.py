@@ -467,6 +467,7 @@ class CloudflareTunnelManager:
             self.download_url,
             headers={"User-Agent": "OmokLauncher/1.0 (+https://github.com/cloudflare/cloudflared)"},
         )
+        download_ok = False
         try:
             with urllib.request.urlopen(req, timeout=self.download_timeout_s) as resp:
                 raw_len = resp.headers.get("Content-Length")
@@ -482,10 +483,11 @@ class CloudflareTunnelManager:
                     self._message = "cloudflared 다운로드 중... (0%)"
 
                 written = 0
+                exceeded = False
                 with open(tmp_path, "wb") as out:
                     while True:
                         if stop_event.is_set():
-                            return False
+                            break
                         chunk = resp.read(DOWNLOAD_CHUNK_BYTES)
                         if not chunk:
                             break
@@ -496,7 +498,8 @@ class CloudflareTunnelManager:
                                 "verify_failed",
                                 "다운로드 파일 크기가 허용 한도를 초과했습니다.",
                             )
-                            return False
+                            exceeded = True
+                            break
                         pct = int(min(100, (written * 100) // total)) if total > 0 else 0
                         mb_done = written / (1024 * 1024)
                         with self._lock:
@@ -510,6 +513,9 @@ class CloudflareTunnelManager:
                             else:
                                 self._message = f"cloudflared 다운로드 중... ({mb_done:.1f} MB)"
 
+                if stop_event.is_set() or exceeded:
+                    return False
+
                 if total > 0 and written != total:
                     self._set_error(
                         "download_failed",
@@ -517,8 +523,9 @@ class CloudflareTunnelManager:
                     )
                     return False
 
+                download_ok = True
+
         except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
-            self._safe_unlink(tmp_path)
             if stop_event.is_set():
                 return False
             self._set_error(
@@ -527,6 +534,9 @@ class CloudflareTunnelManager:
                 f"({exc})",
             )
             return False
+        finally:
+            if not download_ok:
+                self._safe_unlink(tmp_path)
 
         if stop_event.is_set():
             self._safe_unlink(tmp_path)

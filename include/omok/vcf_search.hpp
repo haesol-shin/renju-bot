@@ -185,11 +185,11 @@ private:
                         std::array<Move, 2>& out) const noexcept;
 
     bool runSubVcf(Board& board, Stone attacker, int maxPlies, std::uint64_t nodeCap,
-                   std::vector<Move>* pv);
+                   std::vector<Move>* pv, bool& truncated);
     bool vctAttackNode(Board& board, Stone attacker, Move last, int depth, int level,
-                       const CellList& carry, std::vector<Move>* pv);
+                       const CellList& carry, std::vector<Move>* pv, bool& truncated);
     bool vctDefendNode(Board& board, Stone attacker, Move last, const CellList& carry, int depth,
-                       int level, std::vector<Move>* pv);
+                       int level, std::vector<Move>* pv, bool& truncated);
 
     const WinChecker& winChecker_;
     const RenjuRuleChecker& renjuChecker_;

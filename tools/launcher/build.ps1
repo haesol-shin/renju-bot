@@ -212,6 +212,8 @@ $nuitkaArgs = @(
     "--include-package=tools.server", "--include-package=tools.launcher", "--include-module=tools.renju_referee", "--include-module=tools.bridge", "--include-module=tools",
     "--include-data-dir=$StaticMin=tools/server/static",
     "--include-data-files=$Repo\tools\bridge.py=tools/bridge.py",
+    "--include-data-files=$Repo\tools\review_calibration.json=tools/review_calibration.json",
+    "--include-data-files=$Repo\tools\ladder_ratings.json=tools/ladder_ratings.json",
     "--company-name=Omok", "--product-name=Omok",
     "--file-description=Omok 15x15 Renju Bot & Web Analysis Launcher",
     "--file-version=$WinVersion", "--product-version=$WinVersion"

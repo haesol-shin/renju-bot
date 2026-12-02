@@ -138,8 +138,7 @@ MoveAnalysis GameAnalyzer::analyze(const Board& position, Stone side, Move playe
     const bool forbidden = renju_.isForbidden(board, played, side);
     board.makeMove(played, side);
     if (forbidden) {
-        result.forced = "loss";
-        result.forcedLen = 1;
+        result.forbidden = true;
         result.scorePlayed = -kMate + 1;
         result.playedAllowsForcedLoss = true;
     } else if (win_.checkWin(board, played, side)) {
@@ -147,19 +146,42 @@ MoveAnalysis GameAnalyzer::analyze(const Board& position, Stone side, Move playe
     } else if (board.isFull()) {
         result.scorePlayed = 0;
     } else {
-        const auto after = search(board, opposite(side), std::max(1, config_.analyzeMs / 4));
+        const Stone opp = opposite(side);
+        const auto after = search(board, opp, std::max(1, config_.analyzeMs / 4));
         result.scorePlayed = -after.stats.score;
-        const auto reply = prove(board, opposite(side));
+        const auto reply = prove(board, opp);
         result.playedAllowsForcedLoss = reply.found;
         if (winning.found && played != winning.firstMove) {
-            // A different entry is not a missed win if another complete proof survives.
-            result.playedMissedForcedWin = reply.found || !prove(board, side).found;
+            if (reply.found) {
+                result.playedMissedForcedWin = true;
+            } else if (result.scorePlayed >= kMateThreshold) {
+                result.playedMissedForcedWin = false;
+            } else if (after.move.isValid() && board.isEmpty(after.move) &&
+                       !renju_.isForbidden(board, after.move, opp)) {
+                // Check whether side's forced win still holds after opponent's best reply.
+                Board afterOpp = board;
+                afterOpp.makeMove(after.move, opp);
+                if (win_.checkWin(afterOpp, after.move, opp)) {
+                    result.playedMissedForcedWin = true;
+                } else {
+                    const auto stillWinning = prove(afterOpp, side);
+                    result.playedMissedForcedWin = !stillWinning.found;
+                    if (stillWinning.found) {
+                        result.scorePlayed = std::max(result.scorePlayed, mateScore(stillWinning));
+                    }
+                }
+            } else {
+                result.playedMissedForcedWin = false;
+            }
         }
         // The played move hands the opponent a proven win. It is a blunder only if some
         // alternative survives; if every candidate the engine considered also loses, the
         // position was already lost and the played move is forced.
         if (reply.found && !winning.found && result.forced != "loss") {
             Move safeAlternative = kInvalidMove;
+            int safeAlternativeScore = result.scoreBefore;
+            std::vector<Move> refutedCandidates;
+            refutedCandidates.push_back(played);
             for (const auto& candidate : before.stats.topMoves) {
                 const Move m = candidate.move;
                 if (m == played || !m.isValid() || !position.isEmpty(m) ||
@@ -169,13 +191,34 @@ MoveAnalysis GameAnalyzer::analyze(const Board& position, Stone side, Move playe
                 Board alternative = position;
                 alternative.makeMove(m, side);
                 if (win_.checkWin(alternative, m, side) ||
-                    !prove(alternative, opposite(side)).found) {
+                    !prove(alternative, opp).found) {
                     safeAlternative = m;
+                    safeAlternativeScore = candidate.score;
                     break;
                 }
+                refutedCandidates.push_back(m);
             }
             if (safeAlternative.isValid()) {
                 result.best = safeAlternative;  // the engine's first choice was refuted
+                result.scoreBefore = safeAlternativeScore;
+                const int refutedScore = -kMate + 2;
+                for (auto& entry : result.top) {
+                    if (std::find(refutedCandidates.begin(), refutedCandidates.end(), entry.move) !=
+                        refutedCandidates.end()) {
+                        entry.score = std::min(entry.score, refutedScore);
+                    }
+                }
+                const auto found = std::find_if(result.top.begin(), result.top.end(),
+                    [&](const ScoredMove& entry) { return entry.move == result.best; });
+                if (found != result.top.end()) {
+                    result.top.erase(found);
+                }
+                std::stable_sort(result.top.begin(), result.top.end(),
+                    [](const ScoredMove& a, const ScoredMove& b) { return a.score > b.score; });
+                result.top.insert(result.top.begin(), {result.best, safeAlternativeScore});
+                if (result.top.size() > static_cast<std::size_t>(config_.multiPv)) {
+                    result.top.resize(static_cast<std::size_t>(config_.multiPv));
+                }
             } else {
                 result.forced = "loss";
                 result.forcedLen = std::max(2, static_cast<int>(reply.pv.size()) + 1);
@@ -240,6 +283,7 @@ void writeMoveAnalysis(std::ostream& out, const MoveAnalysis& a) {
         << ",\"forced\":\"" << a.forced << "\",\"forced_len\":" << a.forcedLen
         << ",\"played_allows_forced_loss\":" << (a.playedAllowsForcedLoss ? "true" : "false")
         << ",\"played_missed_forced_win\":" << (a.playedMissedForcedWin ? "true" : "false")
+        << ",\"forbidden\":" << (a.forbidden ? "true" : "false")
         << ",\"book\":" << (a.book ? "true" : "false") << "}\n";
 }
 

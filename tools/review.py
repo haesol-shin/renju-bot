@@ -41,19 +41,22 @@ def review_move(row: dict, scale: float = DEFAULT_SCALE) -> dict:
     before = score_to_ep(row["score_before"], scale)
     if row.get("forced") in ("win", "loss"):
         before = float(row["forced"] == "win")
+    is_forbidden = bool(row.get("forbidden"))
     played = score_to_ep(row["score_played"], scale)
-    if row.get("played_allows_forced_loss"):
+    if row.get("played_allows_forced_loss") or is_forbidden:
         played = 0.0
     loss = max(0.0, before - played)
     already_lost = row.get("forced") == "loss" and not row.get("played_missed_forced_win")
-    if already_lost or row["played"] == row["best"]:
+    if not is_forbidden and (already_lost or row["played"] == row["best"]):
         loss = 0.0  # a lost position or the engine's own choice cannot lose expected points
         played = before
     kind = classify_loss(loss)
     explanation = "최선수 대비 기대 승점 손실 {:.1f}%".format(loss * 100)
     if already_lost:
         explanation = "이미 상대의 강제승이 성립한 국면"
-    if row.get("played_allows_forced_loss") and not already_lost and row["played"] != row["best"]:
+    if is_forbidden:
+        kind, explanation = "forced_blunder", "렌주 금수 반칙패"
+    elif row.get("played_allows_forced_loss") and not already_lost and row["played"] != row["best"]:
         kind, explanation = "forced_blunder", "상대의 VCF/VCT 필승을 허용"
     elif row.get("played_missed_forced_win"):
         kind, explanation = "miss", "내 VCF/VCT 필승을 놓침"
@@ -165,7 +168,8 @@ class ReviewJobs:
                     raise RuntimeError("서버가 종료되었습니다.")
                 proc = subprocess.Popen([*self.command, "--analyze", "--analyze-ms", str(ms), "--multipv", "3"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8")
                 self.process = proc
-            timer = threading.Timer(10 + len(moves) * (ms / 1000 + 2), proc.kill)
+            timeout_s = max(30.0, 20.0 + len(moves) * (ms / 1000.0 * 7.0 + 2.0))
+            timer = threading.Timer(timeout_s, proc.kill)
             timer.daemon = True
             timer.start()
             proc.stdin.write(json.dumps({"moves": moves}) + "\n")

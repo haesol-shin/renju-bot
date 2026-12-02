@@ -514,14 +514,14 @@ void testCliLevels() {
     {
         omok::BotConfig c{};
         EXPECT(parse({"--level", "4"}, c, err));
-        EXPECT(c.strategy == "vcf" && c.strength == omok::kLevelStrengths[3]);
+        EXPECT(c.strategy == "vcf" && c.strength == omok::kLevelStrengths[3] && !c.enablePonder);
     }
     {
         omok::BotConfig c{};
         EXPECT(parse({"--time-ms", "300", "--level", "5"}, c, err));  // level 5 resets time
         EXPECT(c.strategy == "vcf" && c.strength == 100 && c.hardTimeMs == 1650 &&
                c.softTimeMs == 900 && c.maxNodes == 0ULL && c.rootTemp == 0.0 &&
-               c.rootTopK == 1 && c.missFourBlockProb == 0.0);
+               c.rootTopK == 1 && c.missFourBlockProb == 0.0 && c.enablePonder);
     }
     {  // Later options override the preset.
         omok::BotConfig c{};
@@ -538,15 +538,16 @@ void testCliLevels() {
         omok::BotConfig c{};
         EXPECT(parse({"--strength", "0", "--seed", "42"}, c, err));
         EXPECT(c.strength == 0 && c.seed == 42ULL && !c.enableVcf && !c.enableBook &&
-               c.rootTemp > 0.0 && c.rootTopK > 1 && c.missFourBlockProb > 0.0);
+               !c.enablePonder && c.rootTemp > 0.0 && c.rootTopK > 1 &&
+               c.missFourBlockProb > 0.0);
     }
     {
         omok::BotConfig c{};
         EXPECT(parse({"--strength", "100"}, c, err));
         EXPECT(c.strength == 100 && c.maxNodes == 0ULL && c.enableVcf && c.enableBook &&
-               c.rootTemp == 0.0 && c.rootTopK == 1 && c.missFourBlockProb == 0.0 &&
-               c.threads == omok::defaultThreadCount() && c.hardTimeMs == 1650 &&
-               c.softTimeMs == 900);
+               c.enablePonder && c.rootTemp == 0.0 && c.rootTopK == 1 &&
+               c.missFourBlockProb == 0.0 && c.threads == omok::defaultThreadCount() &&
+               c.hardTimeMs == 1650 && c.softTimeMs == 900);
     }
     for (const char* bad : {"-1", "101", "abc", ""}) {
         omok::BotConfig c{};

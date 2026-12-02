@@ -58,6 +58,7 @@ StrengthParams computeStrengthParams(int strength) noexcept {
         p.maxNodes = 0ULL;
         p.enableVcf = true;
         p.enableBook = true;
+        p.enablePonder = true;
         p.threads = defaultThreadCount();
         p.rootTopK = 1;
         p.rootTemp = 0.0;
@@ -71,6 +72,7 @@ StrengthParams computeStrengthParams(int strength) noexcept {
     p.maxNodes = static_cast<std::uint64_t>(std::max<long long>(1LL, std::llround(nodesD)));
     p.enableVcf = (s >= 55);
     p.enableBook = (s >= 40);
+    p.enablePonder = false;
     p.threads = 1;
     p.rootTopK = std::clamp(10 - (s * 9) / 100, 2, 10);
     // Exponentially decaying softmax temperature: 6000 at s=0 down to 10 at s=99.
@@ -95,6 +97,7 @@ bool applyStrengthPreset(BotConfig& config, int strength) noexcept {
     config.maxNodes = p.maxNodes;
     config.enableVcf = p.enableVcf;
     config.enableBook = p.enableBook;
+    config.enablePonder = p.enablePonder;
     config.threads = p.threads;
     config.rootTopK = p.rootTopK;
     config.rootTemp = p.rootTemp;

@@ -757,11 +757,35 @@ void appendNearCells(const Board& board, Move center, List& out) {
     }
 }
 
+// Upper bound on true open-three axes through `m`: directions holding at least two other `side`
+// stones within +-3 cells. Matches E4/E6 recursive-forbidden guard.
+int rawThreeAxes(const Board& board, Move m, Stone side) noexcept {
+    int axes = 0;
+    for (const auto& [dr, dc] : kDirections) {
+        int cnt = 0;
+        for (int off = -3; off <= 3; ++off) {
+            if (off == 0) {
+                continue;
+            }
+            const int r = m.r + off * dr;
+            const int c = m.c + off * dc;
+            if (Board::isInBounds(r, c) && board.atUnchecked(r, c) == side) {
+                ++cnt;
+            }
+        }
+        if (cnt >= 2) {
+            ++axes;
+        }
+    }
+    return axes;
+}
+
 }  // namespace
 
 bool VcfSearcher::runSubVcf(Board& board, Stone attacker, int maxPlies, std::uint64_t nodeCap,
-                            std::vector<Move>* pv) {
+                            std::vector<Move>* pv, bool& truncated) {
     if (timedOut_ || nodeLimitHit_) {
+        truncated = true;
         return false;
     }
     const std::uint64_t savedMax = maxNodes_;
@@ -771,6 +795,7 @@ bool VcfSearcher::runSubVcf(Board& board, Stone attacker, int maxPlies, std::uin
     }
 
     bool found = false;
+    bool subTruncated = false;
     const std::array<int, 3> stages = {4, 8, 12};
     int prev = 0;
     for (const int raw : stages) {
@@ -792,6 +817,7 @@ bool VcfSearcher::runSubVcf(Board& board, Stone attacker, int maxPlies, std::uin
             break;
         }
         if (timedOut_ || nodeLimitHit_) {
+            subTruncated = true;
             break;
         }
     }
@@ -801,15 +827,19 @@ bool VcfSearcher::runSubVcf(Board& board, Stone attacker, int maxPlies, std::uin
     if (nodeLimitHit_ && (savedMax == 0ULL || nodes_ < savedMax)) {
         nodeLimitHit_ = false;
     }
+    if (!found && subTruncated) {
+        truncated = true;
+    }
     return found;
 }
 
 // Attacker to move. `last` is the defender's last stone (invalid at the root).
 // Returns true only if the attacker has a proven forced win (see findWinningVctInPlace).
 bool VcfSearcher::vctAttackNode(Board& board, Stone att, Move last, int depth, int level,
-                                const CellList& carry, std::vector<Move>* pv) {
+                                const CellList& carry, std::vector<Move>* pv, bool& truncated) {
     ++nodes_;
     if (checkAbort() || level >= kVctMaxLevel) {
+        truncated = true;
         return false;
     }
     const Stone def = opposite(att);
@@ -837,12 +867,19 @@ bool VcfSearcher::vctAttackNode(Board& board, Stone att, Move last, int depth, i
             if (!board.makeMove(gm, att)) {
                 return false;
             }
-            const bool ok = vctDefendNode(board, att, gm, carry, depth, level + 1, pv);
+            bool childTrunc = false;
+            const bool ok = vctDefendNode(board, att, gm, carry, depth, level + 1, pv, childTrunc);
             board.unmakeMove();
-            if (ok && pv != nullptr) {
-                pv->insert(pv->begin(), gm);
+            if (ok) {
+                if (pv != nullptr) {
+                    pv->insert(pv->begin(), gm);
+                }
+                return true;
             }
-            return ok;
+            if (childTrunc) {
+                truncated = true;
+            }
+            return false;
         }
     }
 
@@ -851,14 +888,20 @@ bool VcfSearcher::vctAttackNode(Board& board, Stone att, Move last, int depth, i
         return false;
     }
 
-    if (runSubVcf(board, att, vctSubPlies_, vctSubNodes_, pv)) {
+    bool subTrunc = false;
+    if (runSubVcf(board, att, vctSubPlies_, vctSubNodes_, pv, subTrunc)) {
         return true;
     }
     if (timedOut_ || nodeLimitHit_) {
+        truncated = true;
         return false;
     }
     if (depth <= 0) {
-        storeFailCache(key, 1);
+        if (subTrunc) {
+            truncated = true;
+        } else {
+            storeFailCache(key, 1);
+        }
         return false;
     }
 
@@ -903,14 +946,16 @@ bool VcfSearcher::vctAttackNode(Board& board, Stone att, Move last, int depth, i
 
     const CellList none{};
     const int width = std::min(n, kVctWidth);
+    bool anyTrunc = subTrunc;
     for (int i = 0; i < width; ++i) {
         const VctMove mv = buf[i];
         if (!board.makeMove(mv.move, att)) {
             continue;
         }
         std::vector<Move> childPv;
+        bool branchTrunc = false;
         const bool ok = vctDefendNode(board, att, mv.move, none, mv.isFour ? depth : depth - 1,
-                                      level + 1, pv != nullptr ? &childPv : nullptr);
+                                      level + 1, pv != nullptr ? &childPv : nullptr, branchTrunc);
         board.unmakeMove();
         if (ok) {
             if (pv != nullptr) {
@@ -921,18 +966,27 @@ bool VcfSearcher::vctAttackNode(Board& board, Stone att, Move last, int depth, i
             return true;
         }
         if (timedOut_ || nodeLimitHit_) {
+            truncated = true;
             return false;
         }
+        if (branchTrunc) {
+            anyTrunc = true;
+        }
     }
-    storeFailCache(key, depth + 1);
+    if (anyTrunc) {
+        truncated = true;
+    } else {
+        storeFailCache(key, depth + 1);
+    }
     return false;
 }
 
 // Defender to move after the attacker's `last` stone. Returns true iff every defense loses.
 bool VcfSearcher::vctDefendNode(Board& board, Stone att, Move last, const CellList& carry,
-                                int depth, int level, std::vector<Move>* pv) {
+                                int depth, int level, std::vector<Move>* pv, bool& truncated) {
     ++nodes_;
     if (checkAbort() || level >= kVctMaxLevel) {
+        truncated = true;
         return false;
     }
     const Stone def = opposite(att);
@@ -961,20 +1015,28 @@ bool VcfSearcher::vctDefendNode(Board& board, Stone att, Move last, const CellLi
             return false;
         }
         bool ok = false;
+        bool childTrunc = false;
         if (!winChecker_.checkWin(board, f, def)) {
-            ok = vctAttackNode(board, att, f, depth, level + 1, carry, pv);
+            ok = vctAttackNode(board, att, f, depth, level + 1, carry, pv, childTrunc);
         }
         board.unmakeMove();
-        if (ok && pv != nullptr) {
-            pv->insert(pv->begin(), f);
+        if (ok) {
+            if (pv != nullptr) {
+                pv->insert(pv->begin(), f);
+            }
+            return true;
         }
-        return ok;
+        if (childTrunc) {
+            truncated = true;
+        }
+        return false;
     }
 
     // 2. Free defense: the attacker must threaten an open four / double four (set `wins`).
     CellList cells = carry;
     appendNearCells(board, last, cells);
     if (cells.overflow) {
+        truncated = true;
         return false;
     }
     CellList wins;
@@ -993,8 +1055,28 @@ bool VcfSearcher::vctDefendNode(Board& board, Stone att, Move last, const CellLi
         return false;
     }
 
-    // Defender candidates = every counter-four (anywhere) + every cell that can touch the first
-    // winning move's lines. Any other defender move loses at once to wins.v[0].
+    // For a forbidden-stone attacker, a non-local defender move can only turn a winning point
+    // into a forbidden 3-3 if that point has >= 2 geometric three axes (false-three rule).
+    // Pick a safe anchor (<= 1 raw three axis); if none exists, abort this branch conservatively.
+    Move anchor = kInvalidMove;
+    if (!attIsFbd) {
+        anchor = wins.v[0];
+    } else {
+        for (int i = 0; i < wins.n; ++i) {
+            const Move w = wins.v[static_cast<std::size_t>(i)];
+            if (rawThreeAxes(board, w, att) <= 1) {
+                anchor = w;
+                break;
+            }
+        }
+        if (!anchor.isValid()) {
+            truncated = true;
+            return false;
+        }
+    }
+
+    // Defender candidates = every counter-four (anywhere) + every cell that can touch the anchor
+    // winning move's lines. Any other defender move loses at once to `anchor`.
     CellList defs;
     for (int r = 0; r < kBoardSize; ++r) {
         unsigned int mask =
@@ -1017,9 +1099,10 @@ bool VcfSearcher::vctDefendNode(Board& board, Stone att, Move last, const CellLi
         }
     }
     const int counterFourCount = defs.n;
-    appendNearCells(board, wins.v[0], defs);
-    defs.add(wins.v[0]);
+    appendNearCells(board, anchor, defs);
+    defs.add(anchor);
     if (defs.overflow) {
+        truncated = true;
         return false;
     }
 
@@ -1043,6 +1126,7 @@ bool VcfSearcher::vctDefendNode(Board& board, Stone att, Move last, const CellLi
         const bool counter = fiveCellsAround(board, cmove, def, tmp) > 0;
 
         bool ok = false;
+        bool childTrunc = false;
         std::vector<Move> line;
         Move killer = kInvalidMove;
         if (!counter) {
@@ -1066,7 +1150,7 @@ bool VcfSearcher::vctDefendNode(Board& board, Stone att, Move last, const CellLi
         } else {
             std::vector<Move> child;
             ok = vctAttackNode(board, att, cmove, depth, level + 1, wins,
-                               pv != nullptr ? &child : nullptr);
+                               pv != nullptr ? &child : nullptr, childTrunc);
             if (ok && pv != nullptr) {
                 line.push_back(cmove);
                 line.insert(line.end(), child.begin(), child.end());
@@ -1074,6 +1158,9 @@ bool VcfSearcher::vctDefendNode(Board& board, Stone att, Move last, const CellLi
         }
         board.unmakeMove();
         if (!ok) {
+            if (childTrunc) {
+                truncated = true;
+            }
             return false;
         }
         if (pv != nullptr && line.size() > bestLine.size()) {
@@ -1082,7 +1169,7 @@ bool VcfSearcher::vctDefendNode(Board& board, Stone att, Move last, const CellLi
     }
     if (pv != nullptr) {
         if (bestLine.empty()) {
-            bestLine.push_back(wins.v[0]);
+            bestLine.push_back(anchor);
         }
         *pv = std::move(bestLine);
     }
@@ -1131,7 +1218,9 @@ VcfResult VcfSearcher::findWinningVctInPlace(Board& board, Stone attacker,
 
     std::vector<Move> pv;
     const int depth = std::clamp(limits.maxVctDepth, 0, kMaxVctDepth);
-    const bool found = vctAttackNode(board, attacker, kInvalidMove, depth, 0, CellList{}, &pv);
+    bool rootTruncated = false;
+    const bool found =
+        vctAttackNode(board, attacker, kInvalidMove, depth, 0, CellList{}, &pv, rootTruncated);
     vctHints_ = nullptr;
 
     res.nodes = nodes_;
