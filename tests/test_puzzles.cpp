@@ -1,30 +1,33 @@
-// Puzzle runner: loads tests/puzzles/*.txt, asks the real "vcf" strategy for a move under
-// production time limits and checks the answer.
+// Puzzle runner: loads tests/puzzles/*.txt and checks moves from the real "vcf" strategy.
 //
 // File format (one puzzle per file, '#' starts a comment):
 //   name:   free text id
 //   type:   win | avoid | forbidden
-//             win       - chosen move must be one of `good`
-//             avoid     - chosen move must NOT be in `bad`
-//             forbidden - black to move; chosen move must not be a forbidden point
+//             win       - chosen move must be legal and one of `good`
+//             avoid     - chosen move must be legal and NOT in `bad`
+//             forbidden - black to move; chosen move must be legal
 //   expect: pass | known-fail      (default pass)
 //   moves:  r,c r,c ...            (alternating, Black first; side to move follows parity)
 //   good:   r,c ...                (win)
 //   bad:    r,c ...                (avoid)
 //
-// Usage: test_puzzles [--dir D] [--hard MS] [--soft MS] [--filter SUBSTR] [--tt MB] [--threads N]
-// Env:   PUZZLE_HARD_MS, PUZZLE_SOFT_MS (CLI flags win).
+// Usage: test_puzzles [--nodes N | --production-clock [--hard MS] [--soft MS]]
+//                     [--dir D] [--filter SUBSTR] [--tt MB] [--threads N]
+// Env in production-clock mode: PUZZLE_HARD_MS, PUZZLE_SOFT_MS (CLI flags win).
 // Exit code is non-zero only for unexpected failures (known-fail puzzles never fail the run).
 #include <algorithm>
 #include <charconv>
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <optional>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "omok/board.hpp"
@@ -150,8 +153,9 @@ std::string fmt(Move m) { return std::to_string(m.r) + "," + std::to_string(m.c)
 int main(int argc, char** argv) {
     std::string dir = PUZZLE_DIR;
     std::string filter;
-    int hardMs = envInt("PUZZLE_HARD_MS", 1650);
-    int softMs = envInt("PUZZLE_SOFT_MS", 900);
+    bool productionClock = false, hasNodeArg = false;
+    std::optional<int> hardOverride, softOverride;
+    std::uint64_t nodes = 500000ULL;
     int ttMb = 32;
     int threads = 0;
     for (int i = 1; i < argc; ++i) {
@@ -159,9 +163,18 @@ int main(int argc, char** argv) {
         const bool hasVal = i + 1 < argc;
         if (a == "--dir" && hasVal) dir = argv[++i];
         else if (a == "--filter" && hasVal) filter = argv[++i];
-        else if (a == "--hard" && hasVal) hardMs = std::atoi(argv[++i]);
-        else if (a == "--soft" && hasVal) softMs = std::atoi(argv[++i]);
-        else if (a == "--tt" && hasVal) ttMb = std::atoi(argv[++i]);
+        else if (a == "--production-clock") productionClock = true;
+        else if (a == "--hard" && hasVal) hardOverride = std::atoi(argv[++i]);
+        else if (a == "--soft" && hasVal) softOverride = std::atoi(argv[++i]);
+        else if (a == "--nodes" && hasVal) {
+            const std::string_view val = argv[++i];
+            const auto [ptr, ec] = std::from_chars(val.data(), val.data() + val.size(), nodes);
+            if (ec != std::errc{} || ptr != val.data() + val.size() || nodes == 0ULL) {
+                std::cerr << "invalid --nodes value (expected positive integer): " << val << '\n';
+                return 2;
+            }
+            hasNodeArg = true;
+        } else if (a == "--tt" && hasVal) ttMb = std::atoi(argv[++i]);
         else if (a == "--threads" && hasVal) {
             const std::string val = argv[++i];
             int parsed = 0;
@@ -176,11 +189,13 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
-    if (hardMs == 1650 && softMs == 900) {
-        // production limits
-    } else if (softMs > hardMs) {
-        softMs = hardMs;
+    if (productionClock ? hasNodeArg : (hardOverride || softOverride)) {
+        std::cerr << "choose either --nodes or --production-clock [--hard MS] [--soft MS]\n";
+        return 2;
     }
+    const int hardMs = productionClock ? hardOverride.value_or(envInt("PUZZLE_HARD_MS", 1650)) : 1650;
+    const int softMs = productionClock ? std::min(hardMs, softOverride.value_or(envInt("PUZZLE_SOFT_MS", 900))) : 900;
+    if (!productionClock && threads == 0) threads = 1;
 
     std::vector<std::filesystem::path> files;
     std::error_code ec;
@@ -240,6 +255,8 @@ int main(int argc, char** argv) {
         ctx.softDeadline = ctx.turnStart + std::chrono::milliseconds(softMs);
         ctx.deadline = ctx.turnStart + std::chrono::milliseconds(hardMs);
         ctx.turnNumber = static_cast<int>(p.moves.size()) + 1;
+        ctx.maxNodes = productionClock ? 0ULL : nodes;
+        ctx.useTimeLimit = productionClock;
         if (threads > 0) {
             ctx.threads = threads;
         }
@@ -248,16 +265,11 @@ int main(int argc, char** argv) {
         const int ms = static_cast<int>(
             std::chrono::duration_cast<std::chrono::milliseconds>(omok::Clock::now() - t0).count());
 
-        bool ok = false;
-        if (p.type == "win") {
-            ok = contains(p.good, res.move);
-        } else if (p.type == "avoid") {
-            ok = !contains(p.bad, res.move);
-        } else {
-            ok = res.move.isValid() && board.isEmpty(res.move) &&
-                 !renju.isForbidden(board, res.move, side);
-        }
-        const bool overTime = ms > hardMs + 150;
+        const bool legal = res.move.isValid() && board.isEmpty(res.move) &&
+                           !renju.isForbidden(board, res.move, side);
+        bool ok = legal && (p.type != "win" || contains(p.good, res.move)) &&
+                  (p.type != "avoid" || !contains(p.bad, res.move));
+        const bool overTime = productionClock && ms > hardMs + 150;
         if (overTime) ok = false;
 
         std::string verdict;

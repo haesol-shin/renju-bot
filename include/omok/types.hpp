@@ -175,6 +175,7 @@ struct SearchContext {
     int rootTopK = 1;
     double missFourBlockProb = 0.0;
     std::uint64_t seed = 0ULL;
+    bool useTimeLimit = true;  // Unset for node-budget regression runs.
 };
 
 }  // namespace omok

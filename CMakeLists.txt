@@ -103,7 +103,7 @@ add_executable(test_puzzles tests/test_puzzles.cpp)
 target_link_libraries(test_puzzles PRIVATE omok_core)
 target_compile_definitions(test_puzzles PRIVATE PUZZLE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/puzzles")
 apply_project_warnings(test_puzzles)
-add_test(NAME puzzles COMMAND test_puzzles)
+add_test(NAME puzzles COMMAND test_puzzles --nodes 500000 --threads 1)
 
 add_executable(test_analyzer tests/test_analyzer.cpp)
 target_link_libraries(test_analyzer PRIVATE omok_core)

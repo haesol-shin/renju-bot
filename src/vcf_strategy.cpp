@@ -1962,7 +1962,9 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
     ponderAdvancedGeneration_ = false;
     tt_.resetStats();
     mainWorker_.prepareNewTurn();
-    mainWorker_.hardDeadline = timeManager_.hardDeadline();
+    const TimePoint turnHardDeadline =
+        ctx.useTimeLimit ? timeManager_.hardDeadline() : TimePoint::max();
+    mainWorker_.hardDeadline = turnHardDeadline;
     mainWorker_.maxNodes = ctx.maxNodes;
     mainWorker_.enableVcf = ctx.enableVcf;
     stopSearch_.store(false, std::memory_order_relaxed);
@@ -2085,10 +2087,9 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
     }
 
     // 2. Integrated Attack + Defense VCF/VCT + Root Safety Budget, with Post-Verification Reserve.
-    const TimePoint turnHardDeadline = timeManager_.hardDeadline();
     const auto turnBudgetMs = std::max<std::int64_t>(
-        0, std::chrono::duration_cast<std::chrono::milliseconds>(turnHardDeadline - startPoint)
-               .count());
+        0, std::chrono::duration_cast<std::chrono::milliseconds>(
+               timeManager_.hardDeadline() - startPoint).count());
     const int postVerifyReserveMs =
         (kEnablePostVerification && mainWorker_.enableVcf)
             ? ((turnBudgetMs >= 1000)
@@ -2119,14 +2120,16 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
 
     mainWorker_.hardDeadline = idHardDeadline;
     const TimePoint softDeadline = std::min(timeManager_.currentSoftDeadline(), idHardDeadline);
+    auto stageDeadline = [&](TimePoint end, TimePoint start, std::int64_t ms) noexcept {
+        return ctx.useTimeLimit ? std::min(end, start + std::chrono::milliseconds(ms)) : end;
+    };
 
     const std::int64_t totalVcfBudgetMs =
         mainWorker_.enableVcf
             ? std::min<std::int64_t>(turnBudgetMs / 4, static_cast<std::int64_t>(kMaxVcfBudgetMs))
             : 0;
     const TimePoint vcfStart = Clock::now();
-    const TimePoint vcfDeadline =
-        std::min(searchHardDeadline, vcfStart + std::chrono::milliseconds(totalVcfBudgetMs));
+    const TimePoint vcfDeadline = stageDeadline(searchHardDeadline, vcfStart, totalVcfBudgetMs);
     auto capStageNodes = [&](std::uint64_t defaultCap) noexcept -> std::uint64_t {
         if (mainWorker_.maxNodes == 0ULL) {
             return defaultCap;
@@ -2144,8 +2147,7 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
             std::max<std::int64_t>(1, (totalVcfBudgetMs * 65) / 100));
         VcfLimits attackLimits{};
         attackLimits.maxPlies = kAttackVcfMaxPlies;
-        attackLimits.deadline =
-            std::min(vcfDeadline, vcfStart + std::chrono::milliseconds(attackBudgetMs));
+        attackLimits.deadline = stageDeadline(vcfDeadline, vcfStart, attackBudgetMs);
         attackLimits.maxNodes = capStageNodes(160000ULL);
 
         const VcfResult attackVcf =
@@ -2218,8 +2220,7 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
                 VcfLimits defVctLimits{};
                 defVctLimits.maxPlies = 10;
                 defVctLimits.maxVctDepth = kPassThreatVctDepth;
-                defVctLimits.deadline = std::min(
-                    vcfDeadline, defVctStart + std::chrono::milliseconds(kPassThreatVctCapMs));
+                defVctLimits.deadline = stageDeadline(vcfDeadline, defVctStart, kPassThreatVctCapMs);
                 defVctLimits.maxNodes = capStageNodes(kPassThreatVctMaxNodes);
 
                 const OpponentVcfAnalysis oppVct = mainVcf.analyzeOpponentVct(
@@ -2241,8 +2242,7 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
         if (vctStart < vcfDeadline) {
             VcfLimits vctLimits{};
             vctLimits.maxPlies = 10;
-            vctLimits.deadline =
-                std::min(vcfDeadline, vctStart + std::chrono::milliseconds(kAttackVctCapMs));
+            vctLimits.deadline = stageDeadline(vcfDeadline, vctStart, kAttackVctCapMs);
             vctLimits.maxNodes = capStageNodes(35000ULL);
 
             const VcfResult attackVct =
@@ -2296,8 +2296,7 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
 
     if (runRootSafety && Clock::now() < vcfDeadline) {
         const TimePoint safetyStart = Clock::now();
-        const TimePoint safetyDeadline =
-            std::min(vcfDeadline, safetyStart + std::chrono::milliseconds(kRootSafetyBudgetMs));
+        const TimePoint safetyDeadline = stageDeadline(vcfDeadline, safetyStart, kRootSafetyBudgetMs);
 
         std::vector<Move> verifyList;
         verifyList.reserve(rootOrder.size() + urgentDefenseMoves.size() + 8U);
@@ -2410,12 +2409,14 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
                 continue;
             }
 
-            const int remSafetyMs = computeRemainingMs(safetyDeadline);
-            const int slotsLeft = std::max(1, plannedVctChecks - vctChecked);
-            const int perCandMs =
-                std::min(remSafetyMs, std::max(kRootSafetyPerMoveMs, remSafetyMs / slotsLeft));
-            const TimePoint candDeadline =
-                std::min(safetyDeadline, Clock::now() + std::chrono::milliseconds(perCandMs));
+            TimePoint candDeadline = safetyDeadline;
+            if (ctx.useTimeLimit) {
+                const int remSafetyMs = computeRemainingMs(safetyDeadline);
+                const int slotsLeft = std::max(1, plannedVctChecks - vctChecked);
+                const int perCandMs =
+                    std::min(remSafetyMs, std::max(kRootSafetyPerMoveMs, remSafetyMs / slotsLeft));
+                candDeadline = stageDeadline(safetyDeadline, Clock::now(), perCandMs);
+            }
             const OpponentProofResult proof = proveOpponentWinAfterMove(
                 work, sideToMove, m, /*checkVcf=*/false, /*checkVct=*/true, 0, 0ULL, 10,
                 kRootSafetyVctDepth, capStageNodes(kRootSafetyVctMaxNodes), candDeadline,
@@ -2966,10 +2967,9 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
     // 5. Final-Move Post-Verification (reserved budget <= postVerifyDeadline).
     if constexpr (kEnablePostVerification) {
         if (mainWorker_.enableVcf && isLegalMove(work, completedMove, sideToMove) &&
-            computeRemainingMs(postVerifyDeadline) > 2) {
+            (!ctx.useTimeLimit || computeRemainingMs(postVerifyDeadline) > 2)) {
             const TimePoint pvEnd =
-                std::min(postVerifyDeadline,
-                         Clock::now() + std::chrono::milliseconds(kPostVerifyBudgetCapMs));
+                stageDeadline(postVerifyDeadline, Clock::now(), kPostVerifyBudgetCapMs);
 
             std::vector<Move> verifyOrder;
             verifyOrder.reserve(rootOrder.size() + completedTopMoves.size() + 4U);
@@ -3058,26 +3058,26 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
                     continue;
                 }
 
-                const int remMs = computeRemainingMs(pvEnd);
-                if (remMs <= 2) {
-                    if (checked > 0) {
-                        promoteSelectedMove(cand);
-                        accepted = true;
+                TimePoint candDeadline = pvEnd;
+                if (ctx.useTimeLimit) {
+                    const int remMs = computeRemainingMs(pvEnd);
+                    if (remMs <= 2) {
+                        if (checked > 0) {
+                            promoteSelectedMove(cand);
+                            accepted = true;
+                        }
+                        break;
                     }
-                    break;
+                    int perMoveMs = 0;
+                    if (checked == 0) {
+                        perMoveMs = std::min(remMs, kPostVerifyFirstMoveMs);
+                    } else {
+                        const int slots = std::max(1, kPostVerifyMaxCandidates - checked);
+                        const int fairShare = std::clamp(remMs / slots, 35, kPostVerifyNextMoveMs);
+                        perMoveMs = std::min(remMs, fairShare);
+                    }
+                    candDeadline = stageDeadline(pvEnd, Clock::now(), perMoveMs);
                 }
-
-                int perMoveMs = 0;
-                if (checked == 0) {
-                    perMoveMs = std::min(remMs, kPostVerifyFirstMoveMs);
-                } else {
-                    const int slots = std::max(1, kPostVerifyMaxCandidates - checked);
-                    const int fairShare = std::clamp(remMs / slots, 35, kPostVerifyNextMoveMs);
-                    perMoveMs = std::min(remMs, fairShare);
-                }
-
-                const TimePoint candDeadline =
-                    std::min(pvEnd, Clock::now() + std::chrono::milliseconds(perMoveMs));
                 const OpponentProofResult proof = proveOpponentWinAfterMove(
                     work, sideToMove, cand, /*checkVcf=*/true, /*checkVct=*/true, 20,
                     capStageNodes(kPostVerifyVcfMaxNodes), 12, kPostVerifyVctDepth,
