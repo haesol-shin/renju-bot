@@ -86,6 +86,11 @@ public:
     const TranspositionTable& transpositionTable() const noexcept { return tt_; }
 
 private:
+    friend struct OpenThreeSearchTestAccess;
+
+    enum class OpenThreeMode { Off, Restrict, Mate, Extend, AtMostTwo, PvOnly, NonConsecutive };
+    static const OpenThreeMode kOpenThreeMode;
+
     struct RootSearchOutcome {
         Move bestMove = kInvalidMove;
         int bestScore = 0;
@@ -178,11 +183,15 @@ private:
     RootSearchOutcome searchRoot(SearchWorker& w, Stone sideToMove, int depth, int alpha, int beta,
                                  const std::vector<Move>& rootOrder);
     int negamax(SearchWorker& w, Stone sideToMove, int depth, int alpha, int beta, int ply,
-                int extensions, bool allowNull = true);
+                int extensions, bool allowNull = true, bool previousOpenThreeExtension = false);
     int qsearch(SearchWorker& w, Stone sideToMove, int alpha, int beta, int ply, int qDepth);
     bool leafVcf(SearchWorker& w, Stone sideToMove, int ply, int& outScore);
     bool checkTimeout(SearchWorker& w) noexcept;
     bool isLegalMove(const Board& board, Move m, Stone sideToMove) const noexcept;
+    // Returns the reply count, or a negative sentinel for no threat / timeout.
+    int restrictOpenThreeReplies(Board& board, Stone defender,
+                                 std::array<ScoredMove, kBoardCells>& moves, int count,
+                                 TimePoint deadline) const;
 
     // Persistent Lazy SMP thread pool lifecycle and helpers.
     void ensureThreadPool(int desiredThreads);

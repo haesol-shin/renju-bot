@@ -1597,13 +1597,16 @@ def run_match(
 
 # Preset defaults (explicit CLI flags still win).
 # stc: nodes fixed on both sides, bots' own clocks relaxed so only the node budget limits search.
-# ltc: real 1650ms hard limit, few workers so CPU contention stays small.
+#      Bots run single-threaded without pondering, so each game uses one core and results do not
+#      depend on machine load; workers default to one per logical core minus one.
+# ltc: real 1650ms hard limit, 2 search threads per bot; with pondering both bots search at once,
+#      so 2 workers keep the total thread count at the core count.
 PRESETS: dict[str, dict[str, Any]] = {
     "stc": {
         "nodes": 200_000,
         "time_limit_ms": 20000,
         "warn_ms": 20000,
-        "workers": 4,
+        "workers": max(1, (os.cpu_count() or 2) - 1),
         "sprt": True,
         "opening_mode": "file",
         "openings_file": DEFAULT_OPENINGS_FILE,
@@ -1622,25 +1625,55 @@ PRESETS: dict[str, dict[str, Any]] = {
         "max_games": 600,
     },
 }
-# Extra stdin-bot args applied by a preset when absent (bots' --time-ms/--soft-time-ms).
-PRESET_BOT_ARGS: dict[str, tuple[str, ...]] = {
-    "stc": ("--time-ms", "20000", "--soft-time-ms", "20000"),
-    "ltc": ("--time-ms", "1650"),
+# Extra stdin-bot options applied by a preset when absent; each entry is (flag, *values).
+PRESET_BOT_ARGS: dict[str, tuple[tuple[str, ...], ...]] = {
+    "stc": (
+        ("--time-ms", "20000"),
+        ("--soft-time-ms", "20000"),
+        ("--threads", "1"),
+        ("--no-ponder",),
+    ),
+    "ltc": (("--time-ms", "1650"), ("--threads", "2")),
 }
+
+_FLAG_SUPPORT: dict[tuple[str, str], bool] = {}
+
+
+def _bot_supports(executable: str, option: tuple[str, ...]) -> bool:
+    """True unless the bot rejects the option as unknown (older baselines lack --threads/--no-ponder)."""
+    key = (executable, option[0])
+    if key not in _FLAG_SUPPORT:
+        try:
+            proc = subprocess.run(
+                [executable, *option], input="", capture_output=True, text=True, timeout=10
+            )
+            _FLAG_SUPPORT[key] = "unknown option" not in (proc.stdout + proc.stderr)
+        except (OSError, subprocess.TimeoutExpired):
+            _FLAG_SUPPORT[key] = True
+    return _FLAG_SUPPORT[key]
 
 
 def _with_preset_args(
-    args: tuple[str, ...], protocol: str, nodes: int, preset: Optional[str]
+    args: tuple[str, ...],
+    protocol: str,
+    nodes: int,
+    preset: Optional[str],
+    executable: Optional[str] = None,
 ) -> tuple[str, ...]:
-    """Append preset/--nodes flags to a stdin bot's args unless the user already set them."""
+    """Append preset/--nodes flags to a stdin bot's args unless the user already set them.
+
+    With `executable`, options the bot does not recognise are skipped.
+    """
     if protocol != "stdin":
         return args
     extra: list[str] = []
     if preset is not None:
-        pairs = PRESET_BOT_ARGS[preset]
-        for i in range(0, len(pairs), 2):
-            if pairs[i] not in args:
-                extra.extend(pairs[i : i + 2])
+        for option in PRESET_BOT_ARGS[preset]:
+            if option[0] in args:
+                continue
+            if executable is not None and not _bot_supports(executable, option):
+                continue
+            extra.extend(option)
     if nodes > 0 and "--nodes" not in args:
         extra.extend(["--nodes", str(nodes)])
     return (*args, *extra)
@@ -1859,7 +1892,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     bot_a = BotConfig(
         executable=ns.bot_a,
         args=_with_preset_args(
-            tuple(split_cli_args(ns.args_a)), ns.protocol_a, ns.nodes, ns.preset
+            tuple(split_cli_args(ns.args_a)), ns.protocol_a, ns.nodes, ns.preset, ns.bot_a
         ),
         name=ns.name_a or "BotA",
         protocol=ns.protocol_a,
@@ -1868,7 +1901,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     bot_b = BotConfig(
         executable=ns.bot_b,
         args=_with_preset_args(
-            tuple(split_cli_args(ns.args_b)), ns.protocol_b, ns.nodes, ns.preset
+            tuple(split_cli_args(ns.args_b)), ns.protocol_b, ns.nodes, ns.preset, ns.bot_b
         ),
         name=ns.name_b or "BotB",
         protocol=ns.protocol_b,

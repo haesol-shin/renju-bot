@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <utility>
@@ -41,6 +42,31 @@ constexpr int kRfpMarginPerDepth = 1800;
 constexpr int kPvVcfTriggerEval = 3500;
 constexpr int kPvVcfMaxPlies = 12;
 constexpr std::uint64_t kPvVcfMaxNodes = 300ULL;
+constexpr int kNoOpenThree = -1;
+constexpr int kOpenThreeTimedOut = -2;
+constexpr auto threatCode(pattern4::LineClass c) noexcept {
+    return pattern4::kThreatCode[static_cast<std::size_t>(c)];
+}
+
+int openFourDirection(pattern4::DirPack pack) noexcept {
+    for (int dir = 0; dir < 4; ++dir) {
+        if (pattern4::dirCode(pack, dir) == threatCode(pattern4::LineClass::Flex4)) {
+            return dir;
+        }
+    }
+    return -1;
+}
+
+bool createsFourOrFive(pattern4::DirPack pack) noexcept {
+    for (int dir = 0; dir < 4; ++dir) {
+        const auto code = pattern4::dirCode(pack, dir);
+        if (code >= threatCode(pattern4::LineClass::Block4) &&
+            code <= threatCode(pattern4::LineClass::Five)) {
+            return true;
+        }
+    }
+    return false;
+}
 
 constexpr std::size_t colorIndex(Stone s) noexcept {
     return (s == Stone::Black) ? 0U : 1U;
@@ -77,6 +103,13 @@ std::uint64_t splitMix64(std::uint64_t& state) noexcept {
 }
 
 }  // namespace
+
+constexpr VcfSearchStrategy::OpenThreeMode VcfSearchStrategy::kOpenThreeMode =
+#ifdef OMOK_E4_MODE
+    static_cast<OpenThreeMode>(OMOK_E4_MODE);
+#else
+    OpenThreeMode::Restrict;  // E4 mode 1: STC +27.6 ± 16.9 Elo (H1); Mate/Extend variants failed puzzles
+#endif
 
 VcfSearchStrategy::SearchWorker::SearchWorker(int id, const WinChecker& winChecker,
                                               const RenjuRuleChecker& renjuChecker,
@@ -444,6 +477,127 @@ bool VcfSearchStrategy::isLegalMove(const Board& board, Move m, Stone sideToMove
     return m.isValid() && board.isEmpty(m) && !renjuChecker_.isForbidden(board, m, sideToMove);
 }
 
+int VcfSearchStrategy::restrictOpenThreeReplies(Board& board, Stone defender,
+                                               std::array<ScoredMove, kBoardCells>& moves,
+                                               int count, TimePoint deadline) const {
+    const Stone attacker = opposite(defender);
+    const Stone forbidden = renjuChecker_.ruleConfig().forbiddenStone;
+    const bool attackForbidden = attacker == forbidden;
+    const auto& attackLut = pattern4::LineLut::get(attacker, attackForbidden);
+    const auto& defenseLut = pattern4::LineLut::get(defender, defender == forbidden);
+    std::array<Move, kBoardCells> points;
+    int pointCount = 0;
+    Move witness = kInvalidMove;
+    int witnessDir = -1;
+    bool hasLegalPoint = false;
+    for (int r = 0; r < kBoardSize; ++r) {
+        if ((r & 3) == 0 && Clock::now() >= deadline) {
+            return kOpenThreeTimedOut;
+        }
+        unsigned bits = board.emptyRowMask(r) & board.adjRowMask(attacker, r);
+        while (bits != 0U) {
+            const int c = std::countr_zero(bits);
+            bits &= bits - 1U;
+            // The directional LUT classifies the position after a hypothetical attack move.
+            const auto pack = pattern4::packCell(board, r, c, attackLut);
+            const int dir = openFourDirection(pack);
+            if (dir < 0) {
+                continue;
+            }
+            const Move m{r, c};
+            // Keep geometric points even if currently forbidden: a block could also remove
+            // the second threat that makes one of those moves illegal.
+            points[static_cast<std::size_t>(pointCount++)] = m;
+            if (witnessDir >= 0 || renjuChecker_.isForbidden(board, m, attacker)) {
+                continue;
+            }
+            hasLegalPoint = true;
+            int rawThrees = 0;
+            if (attackForbidden) {
+                for (int d = 0; d < 4; ++d) {
+                    if (pattern4::dirCode(pack, d) == threatCode(pattern4::LineClass::Flex3)) {
+                        ++rawThrees;
+                    }
+                }
+            }
+            // A legal move with at most one geometric three cannot become a double-three
+            // through an indirect change to the legality of a three's continuation.
+            if (rawThrees < 2) {
+                witness = m;
+                witnessDir = dir;
+            }
+        }
+    }
+    if (!hasLegalPoint) {
+        return kNoOpenThree;
+    }
+
+    std::array<bool, kBoardCells> touchesWitness{};
+    if (witnessDir >= 0) {
+        const auto [dr, dc] = kDirections[static_cast<std::size_t>(witnessDir)];
+        for (int k = -4; k <= 4; ++k) {
+            const Move m{witness.r + k * dr, witness.c + k * dc};
+            if (board.isEmpty(m)) {
+                touchesWitness[cellIndex(m)] = true;
+            }
+        }
+    }
+
+    auto isReply = [&](Move m) {
+        const bool counter = createsFourOrFive(pattern4::packCell(board, m.r, m.c, defenseLut));
+        if ((!counter && witnessDir >= 0 && !touchesWitness[cellIndex(m)]) ||
+            renjuChecker_.isForbidden(board, m, defender)) {
+            return false;
+        }
+        if (counter) {
+            return true;
+        }
+        board.makeMove(m, defender);
+        bool stopsThreat = true;
+        for (int i = 0; i < pointCount; ++i) {
+            const Move f = points[static_cast<std::size_t>(i)];
+            if (board.isEmpty(f) &&
+                openFourDirection(pattern4::packCell(board, f.r, f.c, attackLut)) >= 0 &&
+                !renjuChecker_.isForbidden(board, f, attacker)) {
+                stopsThreat = false;
+                break;
+            }
+        }
+        board.unmakeMove();
+        return stopsThreat;
+    };
+
+    int replies = 0;
+    for (int i = 0; i < count; ++i) {
+        if ((i & 15) == 0 && Clock::now() >= deadline) {
+            return kOpenThreeTimedOut;
+        }
+        const ScoredMove sm = moves[static_cast<std::size_t>(i)];
+        if (isReply(sm.move)) {
+            moves[static_cast<std::size_t>(replies++)] = sm;
+        }
+    }
+    if (witnessDir < 0) {
+        // Rare recursive-legality case: the non-forbidden defender's stone can change which
+        // of the attacker's geometric threes are legal even outside the generator's radius.
+        for (int r = 0; r < kBoardSize; ++r) {
+            if (Clock::now() >= deadline) {
+                return kOpenThreeTimedOut;
+            }
+            unsigned bits = board.emptyRowMask(r) & ~static_cast<unsigned>(board.dist2RowMask(r));
+            while (bits != 0U) {
+                const Move m{r, std::countr_zero(bits)};
+                bits &= bits - 1U;
+                if (isReply(m)) {
+                    moves[static_cast<std::size_t>(replies++)] =
+                        ScoredMove{m, moveGenerator_.heuristicMoveScore(board, m, defender)};
+                }
+            }
+        }
+    }
+    return replies;
+}
+
 Move VcfSearchStrategy::chooseOpeningMove(const Board& board, Stone sideToMove) const noexcept {
     return openingBook_.choose(board, sideToMove, renjuChecker_);
 }
@@ -654,7 +808,8 @@ int VcfSearchStrategy::qsearch(SearchWorker& w, Stone sideToMove, int alpha, int
 }
 
 int VcfSearchStrategy::negamax(SearchWorker& w, Stone sideToMove, int depth, int alpha, int beta,
-                               int ply, int extensions, bool allowNull) {
+                               int ply, int extensions, bool allowNull,
+                               bool previousOpenThreeExtension) {
     const std::size_t p = static_cast<std::size_t>(ply);
     w.pvLength[p] = 0;
 
@@ -751,9 +906,12 @@ int VcfSearchStrategy::negamax(SearchWorker& w, Stone sideToMove, int depth, int
         }
     }
 
-    // Threat-aware pruning applies when the opponent has an open three and nobody has a four.
+    // Keep the historical heuristic intact when the exact reply mode is disabled.
     const bool threatAware =
-        kEnableThreatAwarePruning && !isPvNode && noFiveFour && ts.oppOpenThree > 0;
+        kEnableThreatAwarePruning && !isPvNode && noFiveFour && ts.oppOpenThree > 0 &&
+        kOpenThreeMode == OpenThreeMode::Off;
+    const bool openThreeGate = kOpenThreeMode != OpenThreeMode::Off && noFiveFour &&
+                               ts.oppOpenThree > 0;
 
     const Stone opp = opposite(sideToMove);
     const bool oppIsForbiddenColor = (opp == renjuChecker_.ruleConfig().forbiddenStone);
@@ -798,7 +956,8 @@ int VcfSearchStrategy::negamax(SearchWorker& w, Stone sideToMove, int depth, int
     // node status is guaranteed Normal, so the (legality-verified) TT move can be searched
     // BEFORE generateForSearch(); a cutoff skips candidate generation and ordering entirely.
     bool ttDeferredDone = false;
-    if (kEnableDeferredTtMove && ttMove.isValid() && noFiveFour && !(isPvNode && ply == 2)) {
+    if (kEnableDeferredTtMove && ttMove.isValid() && noFiveFour && !openThreeGate &&
+        !(isPvNode && ply == 2)) {
         const int ttH = moveGenerator_.heuristicMoveScore(board, ttMove, sideToMove);
         const bool ttOpenThree = (ttH >= kOpenThreeThreshold);
 
@@ -896,6 +1055,26 @@ int VcfSearchStrategy::negamax(SearchWorker& w, Stone sideToMove, int depth, int
         return 0;
     }
 
+    bool restrictedReplies = false;
+    if (openThreeGate && status == TacticalStatus::Normal) {
+        const int replies = restrictOpenThreeReplies(board, sideToMove, moves, count,
+                                                     w.hardDeadline);
+        if (replies == kOpenThreeTimedOut || checkTimeout(w)) {
+            w.timeUp = true;
+            return 0;
+        }
+        if (replies == 0 && kOpenThreeMode != OpenThreeMode::Restrict) {
+            // Any legal play concedes an open four followed by an unblockable five.
+            const int loseScore = -(kMateScore - (ply + 4));
+            tt_.store(hashKey, loseScore, depth, TTBound::Exact, kInvalidMove, ply);
+            return loseScore;
+        }
+        if (replies > 0) {
+            count = replies;
+            restrictedReplies = true;
+        }
+    }
+
     // Ultra-lightweight PV-only Pre-VCF probe at ply == 2 (our 2nd move after opp reply).
     // Proves 1-move VCT setups leading into a forced VCF with negligible CPU cost.
     if (w.enableVcf && status == TacticalStatus::Normal && isPvNode && ply == 2 && depth <= 2 &&
@@ -927,10 +1106,15 @@ int VcfSearchStrategy::negamax(SearchWorker& w, Stone sideToMove, int depth, int
         }
     }
 
-    const int ext = (status == TacticalStatus::ForcedDefense && extensions < kMaxExtensions &&
-                     ply < kMaxPly - 4)
-                        ? 1
-                        : 0;
+    const bool openThreeExtension = restrictedReplies && extensions < kMaxExtensions &&
+        ply < kMaxPly - 4 &&
+        (kOpenThreeMode == OpenThreeMode::Extend ||
+         (kOpenThreeMode == OpenThreeMode::AtMostTwo && count <= 2) ||
+         (kOpenThreeMode == OpenThreeMode::PvOnly && isPvNode) ||
+         (kOpenThreeMode == OpenThreeMode::NonConsecutive && !previousOpenThreeExtension));
+    const int ext = (openThreeExtension ||
+                     (status == TacticalStatus::ForcedDefense && extensions < kMaxExtensions &&
+                      ply < kMaxPly - 4)) ? 1 : 0;
 
     // Tiered Tactical-First Move Ordering:
     // 1. TT move (10,000,000)
@@ -968,8 +1152,8 @@ int VcfSearchStrategy::negamax(SearchWorker& w, Stone sideToMove, int depth, int
         orderScores[idx] = ord;
     }
 
-    if (ttMove.isValid() && !ttMoveSeen && !ttDeferredDone && status == TacticalStatus::Normal &&
-        count < kBoardCells) {
+    if (!restrictedReplies && ttMove.isValid() && !ttMoveSeen && !ttDeferredDone &&
+        status == TacticalStatus::Normal && count < kBoardCells) {
         const std::size_t idx = static_cast<std::size_t>(count);
         const int hScore = moveGenerator_.heuristicMoveScore(board, ttMove, sideToMove);
         moves[idx] = ScoredMove{ttMove, hScore};
@@ -1010,7 +1194,8 @@ int VcfSearchStrategy::negamax(SearchWorker& w, Stone sideToMove, int depth, int
             continue;  // already searched before candidate generation
         }
 
-        if (legalTried >= moveCap && !isFourTactical && !isOpenThreeTactical) {
+        if (!restrictedReplies && legalTried >= moveCap && !isFourTactical &&
+            !isOpenThreeTactical) {
             break;
         }
 
@@ -1021,8 +1206,8 @@ int VcfSearchStrategy::negamax(SearchWorker& w, Stone sideToMove, int depth, int
             continue;
         }
 
-        if (lazyForbidden && status == TacticalStatus::Normal && m != ttMove &&
-            renjuChecker_.isForbidden(board, m, sideToMove)) {
+        if (!restrictedReplies && lazyForbidden && status == TacticalStatus::Normal &&
+            m != ttMove && renjuChecker_.isForbidden(board, m, sideToMove)) {
             continue;
         }
 
@@ -1049,12 +1234,13 @@ int VcfSearchStrategy::negamax(SearchWorker& w, Stone sideToMove, int depth, int
         } else {
             const int nextDepth = depth - 1 + ext;
             if (legalTried == 0) {
-                score = -negamax(w, opp, nextDepth, -beta, -alpha, ply + 1, extensions + ext);
+                score = -negamax(w, opp, nextDepth, -beta, -alpha, ply + 1, extensions + ext,
+                                 true, openThreeExtension);
             } else {
                 const bool isCountermove = (kEnableCountermoveAndMalus && cm.isValid() && m == cm);
                 const bool canReduce =
-                    (legalTried >= 3 && nextDepth >= 2 && ext == 0 && !isOpenThreeTactical &&
-                     m != k0 && m != k1 && !isCountermove);
+                    (!restrictedReplies && legalTried >= 3 && nextDepth >= 2 && ext == 0 &&
+                     !isOpenThreeTactical && m != k0 && m != k1 && !isCountermove);
                 const int baseReduction =
                     !canReduce ? 0 : ((legalTried >= 8 && nextDepth >= 4 && !isPvNode) ? 2 : 1);
                 // Threat-aware extra LMR: non-defending quiet moves while the opponent holds an
@@ -1066,13 +1252,14 @@ int VcfSearchStrategy::negamax(SearchWorker& w, Stone sideToMove, int depth, int
                     (reduction > 0) ? std::max(1, nextDepth - reduction) : nextDepth;
 
                 score = -negamax(w, opp, reducedDepth, -alpha - 1, -alpha, ply + 1,
-                                 extensions + ext);
+                                 extensions + ext, true, openThreeExtension);
                 if (!w.timeUp && canReduce && score > alpha) {
                     score = -negamax(w, opp, nextDepth, -alpha - 1, -alpha, ply + 1,
-                                     extensions + ext);
+                                     extensions + ext, true, openThreeExtension);
                 }
                 if (!w.timeUp && score > alpha && score < beta) {
-                    score = -negamax(w, opp, nextDepth, -beta, -alpha, ply + 1, extensions + ext);
+                    score = -negamax(w, opp, nextDepth, -beta, -alpha, ply + 1,
+                                     extensions + ext, true, openThreeExtension);
                 }
             }
         }

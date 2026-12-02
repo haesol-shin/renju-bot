@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -16,7 +17,35 @@
 #include "omok/renju_rule_checker.hpp"
 #include "omok/strategy_factory.hpp"
 #include "omok/vcf_search.hpp"
+#include "omok/vcf_strategy.hpp"
 #include "omok/win_checker.hpp"
+
+namespace omok {
+
+struct OpenThreeSearchTestAccess {
+    static int replies(const VcfSearchStrategy& search, Board& board, Stone side,
+                       std::array<ScoredMove, kBoardCells>& moves) {
+        int count = 0;
+        search.moveGenerator_.generateForSearch(board, side, moves, count, true);
+        return search.restrictOpenThreeReplies(board, side, moves, count, TimePoint::max());
+    }
+
+    static bool searchesEmptyReplyAsMate(const VcfSearchStrategy& search) {
+        using Mode = VcfSearchStrategy::OpenThreeMode;
+        return search.kOpenThreeMode != Mode::Off && search.kOpenThreeMode != Mode::Restrict;
+    }
+
+    static int score(VcfSearchStrategy& search, const Board& board, Stone side) {
+        auto& worker = search.mainWorker_;
+        worker.board = board;
+        worker.evaluator->reset(board);
+        worker.hardDeadline = TimePoint::max();
+        worker.enableVcf = false;
+        return search.negamax(worker, side, 1, -2000000, 2000000, 1, 0);
+    }
+};
+
+}  // namespace omok
 
 namespace {
 
@@ -608,6 +637,66 @@ void testStrategySwitches() {
     }
 }
 
+void testOpenThreeReplies() {
+    const omok::WinChecker win;
+    const omok::RenjuRuleChecker renju;
+    omok::VcfSearchStrategy search(win, renju,
+        std::make_unique<omok::IncrementalPatternEvaluator>(), 1);
+    using Access = omok::OpenThreeSearchTestAccess;
+    std::array<omok::ScoredMove, omok::kBoardCells> replies{};
+    const auto contains = [&](int count, Move m) {
+        if (count < 0) {
+            return false;
+        }
+        return std::any_of(replies.begin(), replies.begin() + count,
+                           [m](omok::ScoredMove reply) { return reply.move == m; });
+    };
+
+    Board board;
+    // A solid three needs its adjacent end blocked. A further endpoint alone leaves the
+    // opposite continuation open. Both solid and broken counter-fours are forcing replies.
+    place(board, {{0, 6}, {1, 6}, {2, 6}}, {{7, 6}, {7, 7}, {7, 8}});
+    const auto hash = board.zobristHash();
+    EXPECT(Access::replies(search, board, Stone::Black, replies) == 4);
+    EXPECT(contains(4, {7, 5}));
+    EXPECT(contains(4, {7, 9}));
+    EXPECT(contains(4, {3, 6}));
+    EXPECT(contains(4, {4, 6}));
+    EXPECT(board.zobristHash() == hash && board.moveCount() == 6);
+
+    // For a broken three, both eventual five endpoints and the gap stop the open-four trial.
+    board.clear();
+    place(board, {}, {{7, 6}, {7, 8}, {7, 9}});
+    EXPECT(Access::replies(search, board, Stone::Black, replies) == 3);
+    EXPECT(contains(3, {7, 5}));
+    EXPECT(contains(3, {7, 7}));
+    EXPECT(contains(3, {7, 10}));
+
+    // Black's edge three has just one geometric continuation, and that continuation is 4-4.
+    board.clear();
+    place(board, {{7, 1}, {7, 2}, {7, 3}, {4, 4}, {5, 4}, {6, 4}}, {{3, 4}});
+    EXPECT(renju.checkForbidden(board, {7, 4}, Stone::Black) == omok::ForbiddenType::DoubleFour);
+    EXPECT(Access::replies(search, board, Stone::White, replies) == -1);
+
+    // Black cannot use the left block because it makes an overline in the perpendicular line.
+    board.clear();
+    place(board, {{4, 5}, {5, 5}, {6, 5}, {8, 5}, {9, 5}},
+          {{3, 5}, {10, 5}, {7, 6}, {7, 7}, {7, 8}});
+    EXPECT(renju.checkForbidden(board, {7, 5}, Stone::Black) == omok::ForbiddenType::Overline);
+    EXPECT(Access::replies(search, board, Stone::Black, replies) == 1);
+    EXPECT(contains(1, {7, 9}));
+
+    // Forbidding the right block as well leaves no counter-four, five, or block. A quiet move
+    // must lose four plies from here, rather than reverting to the unrestricted move loop.
+    place(board, {{4, 9}, {5, 9}, {6, 9}, {8, 9}, {9, 9}}, {{3, 9}, {10, 9}});
+    EXPECT(renju.checkForbidden(board, {7, 9}, Stone::Black) == omok::ForbiddenType::Overline);
+    EXPECT(Access::replies(search, board, Stone::Black, replies) == 0);
+    if (Access::searchesEmptyReplyAsMate(search)) {
+        EXPECT(Access::score(search, board, Stone::Black) ==
+               -(omok::TranspositionTable::kMateScore - 5));
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -617,6 +706,7 @@ int main() {
     testOpeningBook();
     testCliLevels();
     testStrategySwitches();
+    testOpenThreeReplies();
 
     std::cout << "test_exp009: passed=" << gPassed << " failed=" << gFailed << '\n';
     return gFailed == 0 ? 0 : 1;

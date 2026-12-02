@@ -889,7 +889,10 @@ class TestPbrain(unittest.TestCase):
     def test_presets_inject_nodes_and_defaults(self) -> None:
         self.assertEqual(
             _with_preset_args((), "stdin", 5000, "stc"),
-            ("--time-ms", "20000", "--soft-time-ms", "20000", "--nodes", "5000"),
+            (
+                "--time-ms", "20000", "--soft-time-ms", "20000",
+                "--threads", "1", "--no-ponder", "--nodes", "5000",
+            ),
         )
         self.assertEqual(_with_preset_args(("--nodes", "9"), "stdin", 5000, None), ("--nodes", "9"))
         self.assertEqual(_with_preset_args((), "pbrain", 5000, "stc"), ())
