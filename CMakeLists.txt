@@ -36,6 +36,7 @@ add_library(omok_core STATIC
     src/alphabeta_strategy.cpp
     src/id_tt_strategy.cpp
     src/vcf_search.cpp
+    src/dfpn_search.cpp
     src/vcf_strategy.cpp
     src/strategy_factory.cpp
     src/opening_book.cpp

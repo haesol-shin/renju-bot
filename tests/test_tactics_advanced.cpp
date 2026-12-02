@@ -1,6 +1,7 @@
 #include <chrono>
 #include <iostream>
 #include <memory>
+#include <sstream>
 #include <utility>
 #include <vector>
 
@@ -410,6 +411,146 @@ void testMultiStepVct() {
         Board c = b;
         placeAll(c, Stone::White, {{12, 2}, {12, 3}, {12, 4}});
         EXPECT(!runVct(c, Stone::Black, cands, 3).found);
+    }
+}
+
+Board buildFromMoves(const char* text) {
+    Board b;
+    std::istringstream in(text);
+    int r = 0;
+    int c = 0;
+    char comma = 0;
+    while (in >> r >> comma >> c) {
+        EXPECT(b.makeMove({r, c}, b.moveCount() % 2 == 0 ? Stone::Black : Stone::White));
+    }
+    return b;
+}
+
+omok::VcfResult runDfpn(const Board& board, Stone attacker, int vctDepth, bool quiet,
+                        std::uint64_t nodes = 400000ULL) {
+    omok::WinChecker win{};
+    omok::RenjuRuleChecker renju{};
+    omok::VcfSearcher searcher(win, renju);
+    omok::VcfLimits l{};
+    l.maxPlies = 10;
+    l.maxNodes = nodes;
+    l.maxVctDepth = vctDepth;
+    l.useDfpn = true;
+    l.enableQuietVcfThreats = quiet;
+    Board copy = board;
+    const omok::VcfResult res = searcher.findWinningVctInPlace(copy, attacker, {}, l);
+    EXPECT(copy.moveCount() == board.moveCount());  // board restored
+    return res;
+}
+
+// Every legal defender reply after the proven first move must still lose to a fresh df-pn proof
+// (the defender may have to be answered first when its reply makes a four).
+void expectAllRepliesStillProven(const Board& b, Stone attacker, Move first, int vctDepth) {
+    omok::WinChecker win{};
+    omok::RenjuRuleChecker renju{};
+    omok::VcfSearcher verifier(win, renju);
+    const Stone defender = omok::opposite(attacker);
+    Board after = b;
+    EXPECT(after.makeMove(first, attacker));
+    int replies = 0;
+    int proven = 0;
+    for (int r = 0; r < omok::kBoardSize; ++r) {
+        for (int c = 0; c < omok::kBoardSize; ++c) {
+            if (!after.isEmpty(r, c) || renju.isForbidden(after, {r, c}, defender)) {
+                continue;
+            }
+            Board sim = after;
+            EXPECT(sim.makeMove({r, c}, defender));
+            if (win.checkWin(sim, {r, c}, defender)) {
+                ++replies;  // the defender would win: counted as an unproven reply
+                continue;
+            }
+            ++replies;
+            omok::Move w{};
+            if (verifier.hasImmediateWin(sim, attacker, w)) {
+                ++proven;
+                continue;
+            }
+            if (verifier.hasImmediateWin(sim, defender, w)) {
+                if (renju.isForbidden(sim, w, attacker)) {
+                    ++proven;  // unblockable four for a forbidden attacker is not claimed
+                    continue;
+                }
+                EXPECT(sim.makeMove(w, attacker));
+            }
+            verifier.newTurn();
+            omok::VcfLimits l{};
+            l.maxPlies = 10;
+            l.maxNodes = 400000ULL;
+            l.maxVctDepth = vctDepth;
+            l.useDfpn = true;
+            if (verifier.findWinningVctInPlace(sim, attacker, {first}, l).found) {
+                ++proven;
+            }
+        }
+    }
+    EXPECT(replies > 100);
+    EXPECT(proven == replies);
+}
+
+// df-pn VCT: recorded positions, quiet VCF-threat moves, and soundness counter-examples.
+void testDfpnVct() {
+    omok::RenjuRuleChecker renju{};
+
+    // Game 2, move 13 (Black to play): multi-step VCT; one threat level is not enough.
+    {
+        const Board b = buildGame2Move13();
+        EXPECT(!runDfpn(b, Stone::Black, 0, false).found);
+        const omok::VcfResult res = runDfpn(b, Stone::Black, 3, false);
+        EXPECT(res.found);
+        if (res.found) {
+            EXPECT(b.isEmpty(res.firstMove));
+            EXPECT(!renju.isForbidden(b, res.firstMove, Stone::Black));
+            expectAllRepliesStillProven(b, Stone::Black, res.firstMove, 3);
+        }
+        // Counter-example: White owns an open three elsewhere -> a slow Black chain loses.
+        Board c = b;
+        placeAll(c, Stone::White, {{12, 2}, {12, 3}, {12, 4}});
+        EXPECT(!runDfpn(c, Stone::Black, 3, true).found);
+    }
+
+    // Game 1 after move 41 (White to play): a 17-ply VCT that cost ~1.1s in the legacy search.
+    {
+        const Board b = buildFromMoves(
+            "7,7 8,8 7,9 7,5 6,9 8,9 7,8 7,10 8,7 5,10 6,7 5,7 9,8 9,6 5,9 7,6 4,10 6,8 4,9 3,9 "
+            "4,8 4,7 6,10 3,7 6,11 4,11 3,10 2,7 1,7 8,12 2,11 5,8 2,12 8,11 8,10 8,6 6,6 10,6 "
+            "11,6 10,8 6,4");
+        EXPECT(b.moveCount() == 41);
+        const omok::VcfResult res = runDfpn(b, Stone::White, 3, true);
+        EXPECT(res.found);
+        if (res.found) {
+            EXPECT(b.isEmpty(res.firstMove));
+            expectAllRepliesStillProven(b, Stone::White, res.firstMove, 3);
+        }
+    }
+
+    // A win only reachable by a quiet move that creates a pass-VCF threat.
+    {
+        const Board b = buildFromMoves("7,7 8,6 8,5 8,9 10,6 6,9 7,9 7,8 9,7");
+        EXPECT(!runDfpn(b, Stone::White, 3, false).found);
+        const omok::VcfResult res = runDfpn(b, Stone::White, 3, true);
+        EXPECT(res.found);
+        if (res.found) {
+            EXPECT(b.isEmpty(res.firstMove));
+            expectAllRepliesStillProven(b, Stone::White, res.firstMove, 3);
+        }
+    }
+
+    // White double-three whose forced blocks are Black forbidden points (renju rule path).
+    {
+        Board b = buildWhiteDoubleThree(2, false, true);
+        EXPECT(runDfpn(b, Stone::White, 1, true).found);
+        // Counter-example: Black owns an open three; its open-four reply beats White's slow 3-3.
+        Board c = buildWhiteDoubleThree(2, true, true);
+        EXPECT(!runDfpn(c, Stone::White, 3, true).found);
+        // Counter-example: a single open three is simply blocked.
+        Board d = buildWhiteDoubleThree(2, false, false);
+        EXPECT(!runDfpn(d, Stone::White, 3, true).found);
     }
 }
 
@@ -962,6 +1103,7 @@ int main() {
     testVctCounterFourGeneralization();
     testVctWhiteThreeAllDefensesForbidden();
     testMultiStepVct();
+    testDfpnVct();
     testVcfCandidateBufferNeverTruncates();
 
     std::cout << "test_tactics_advanced: " << gPassed << " passed, " << gFailed << " failed\n";

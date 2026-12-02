@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 #include "omok/board.hpp"
@@ -16,9 +17,15 @@ struct VcfLimits {
     int maxPlies = 20;
     TimePoint deadline{};
     std::uint64_t maxNodes = 250000ULL;
-    // Threat levels (open-three style non-four threats) the VCT proof search may spend.
+    // Threat levels (open-three / quiet VCF-threat non-four threats) the VCT proof search may spend.
+    // Default 1 (classic 1-step VCT); multi-step VCT was a net loss in SPRT, so it is opt-in.
     // 0 = VCF only; 1 = classic 1-step VCT; >=2 = multi-step threat-space search.
-    int maxVctDepth = 3;
+    int maxVctDepth = 1;
+    // Use threshold-based df-pn VCT proof search (true) vs legacy depth-limited AND/OR DFS (false).
+    // Opt-in: the default keeps the legacy VCT behaviour.
+    bool useDfpn = false;
+    // Allow quiet moves that create a pass-VCF threat in df-pn VCT search.
+    bool enableQuietVcfThreats = true;
 };
 
 struct VcfResult {
@@ -49,6 +56,8 @@ struct MoveThreatInfo {
     int openThreeCount = 0;
 };
 
+class DfpnVctSearcher;
+
 // Pure C++ Attack & Defense VCF (Victory by Continuous Fours) searcher.
 // Enforces full RIF Renju rules (exact-5 priority, Black forbidden moves,
 // White forbidden-point traps) and strict node/deadline cutoffs.
@@ -61,6 +70,9 @@ public:
     static constexpr int kVctMaxLevel = 40;
 
     VcfSearcher(const WinChecker& winChecker, const RenjuRuleChecker& renjuChecker);
+    ~VcfSearcher();
+    VcfSearcher(const VcfSearcher&) = delete;
+    VcfSearcher& operator=(const VcfSearcher&) = delete;
 
     // Advances the per-turn failed-node cache generation in O(1).
     void newTurn() noexcept;
@@ -186,6 +198,7 @@ private:
     std::uint32_t generation_ = 1U;
     std::vector<VcfCandidate> candBuf_;  // kMaxVcfPlies * kMaxFourCands, row = ply
     std::vector<VctMove> vctBuf_;        // kVctMaxLevel * kBoardCells, row = level
+    std::unique_ptr<DfpnVctSearcher> dfpnSearcher_;
     const std::vector<Move>* vctHints_ = nullptr;
     int vctSubPlies_ = 10;
     std::uint64_t vctSubNodes_ = 1000ULL;

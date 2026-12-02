@@ -1,4 +1,5 @@
 #include "omok/vcf_search.hpp"
+#include "omok/dfpn_search.hpp"
 
 #include <algorithm>
 #include <array>
@@ -14,6 +15,20 @@ namespace {
 
 constexpr std::uint64_t kVcfTimeCheckMask = 255ULL;  // Check steady_clock every 256 VCF nodes.
 constexpr std::uint64_t kVctTimeCheckMask = 7ULL;    // VCT nodes are far heavier: every 8 nodes.
+
+// True when some axis through empty cell `m` holds >= 3 `side` stones within offsets -4..+4.
+bool hasThreeInWindow(const Board& board, Move m, Stone side) noexcept {
+    const bool isBlack = (side == Stone::Black);
+    for (int dir = 0; dir < 4; ++dir) {
+        const std::uint64_t u = board.window11(m.r, m.c, dir) >> 2U;
+        const std::uint64_t own =
+            isBlack ? (u & ~(u >> 1U) & 0x15555ULL) : ((u >> 1U) & ~u & 0x15555ULL);
+        if (std::popcount(own) >= 3) {
+            return true;
+        }
+    }
+    return false;
+}
 
 void appendUniqueLegal(const Board& board, const RenjuRuleChecker& renju, Stone side, Move m,
                        std::vector<Move>& out) {
@@ -35,13 +50,19 @@ VcfSearcher::VcfSearcher(const WinChecker& winChecker, const RenjuRuleChecker& r
       renjuChecker_(renjuChecker),
       failCache_(kFailCacheSize),
       candBuf_(kMaxVcfPlies * kMaxFourCands),
-      vctBuf_(static_cast<std::size_t>(kVctMaxLevel) * static_cast<std::size_t>(kBoardCells)) {}
+      vctBuf_(static_cast<std::size_t>(kVctMaxLevel) * static_cast<std::size_t>(kBoardCells)),
+      dfpnSearcher_(std::make_unique<DfpnVctSearcher>(*this, winChecker, renjuChecker)) {}
+
+VcfSearcher::~VcfSearcher() = default;
 
 void VcfSearcher::newTurn() noexcept {
     ++generation_;
     if (generation_ == 0U) {
         std::fill(failCache_.begin(), failCache_.end(), FailEntry{});
         generation_ = 1U;
+    }
+    if (dfpnSearcher_ != nullptr) {
+        dfpnSearcher_->newTurn();
     }
 }
 
@@ -90,8 +111,17 @@ MoveThreatInfo VcfSearcher::analyzeMoveThreats(const Board& board, Move m, Stone
     }
 
     const Stone opp = opposite(attacker);
+    const bool attackerIsBlack = (attacker == Stone::Black);
 
-    for (const auto& [dr, dc] : kDirections) {
+    for (int dirIdx = 0; dirIdx < 4; ++dirIdx) {
+        // Exact skip: every pattern below (five, four, three) needs >= 2 own stones in +-4.
+        const std::uint64_t wu = board.window11(m.r, m.c, dirIdx) >> 2U;
+        const std::uint64_t ownBits =
+            attackerIsBlack ? (wu & ~(wu >> 1U) & 0x15555ULL) : ((wu >> 1U) & ~wu & 0x15555ULL);
+        if (std::popcount(ownBits) < 2) {
+            continue;
+        }
+        const auto& [dr, dc] = kDirections[static_cast<std::size_t>(dirIdx)];
         std::array<Stone, 13> line{};
         int countIn4 = 0;
         int countIn3 = 0;
@@ -308,6 +338,12 @@ int VcfSearcher::generateFourCandidates(const Board& board, Stone attacker,
             const int c = std::countr_zero(mask);
             mask &= (mask - 1U);
             const Move m{r, c};
+
+            // A four needs >= 3 own stones inside the +-4 window of some axis: cheap exact
+            // pre-filter (bitline popcount) before the full per-axis threat analysis.
+            if (!hasThreeInWindow(board, m, attacker)) {
+                continue;
+            }
 
             const MoveThreatInfo info = analyzeMoveThreats(board, m, attacker, forbidOverline);
             if (!info.isImmediateWin && info.threatCount == 0) {
@@ -1056,6 +1092,10 @@ bool VcfSearcher::vctDefendNode(Board& board, Stone att, Move last, const CellLi
 VcfResult VcfSearcher::findWinningVctInPlace(Board& board, Stone attacker,
                                              const std::vector<Move>& candidates,
                                              const VcfLimits& limits) {
+    if (limits.useDfpn && dfpnSearcher_ != nullptr) {
+        return dfpnSearcher_->search(board, attacker, candidates, limits);
+    }
+
     VcfResult res{};
     if (attacker == Stone::Empty || board.isFull() || board.moveCount() < 5) {
         return res;
