@@ -155,11 +155,36 @@ MoveAnalysis GameAnalyzer::analyze(const Board& position, Stone side, Move playe
             // A different entry is not a missed win if another complete proof survives.
             result.playedMissedForcedWin = reply.found || !prove(board, side).found;
         }
+        // The played move hands the opponent a proven win. It is a blunder only if some
+        // alternative survives; if every candidate the engine considered also loses, the
+        // position was already lost and the played move is forced.
+        if (reply.found && !winning.found && result.forced != "loss") {
+            Move safeAlternative = kInvalidMove;
+            for (const auto& candidate : before.stats.topMoves) {
+                const Move m = candidate.move;
+                if (m == played || !m.isValid() || !position.isEmpty(m) ||
+                    renju_.isForbidden(position, m, side)) {
+                    continue;
+                }
+                Board alternative = position;
+                alternative.makeMove(m, side);
+                if (win_.checkWin(alternative, m, side) ||
+                    !prove(alternative, opposite(side)).found) {
+                    safeAlternative = m;
+                    break;
+                }
+            }
+            if (safeAlternative.isValid()) {
+                result.best = safeAlternative;  // the engine's first choice was refuted
+            } else {
+                result.forced = "loss";
+                result.forcedLen = std::max(2, static_cast<int>(reply.pv.size()) + 1);
+            }
+        }
     }
-    // Playing the engine's best move loses nothing by definition; the separate shallow
-    // post-move search would otherwise inject parity noise into the review's EP loss.
-    if (!forbidden && played == result.best && std::abs(result.scorePlayed) < kMateThreshold &&
-        std::abs(result.scoreBefore) < kMateThreshold) {
+    // Playing the engine's best move loses nothing by definition; the separate post-move
+    // search would otherwise inject side-to-move parity noise into the review's EP loss.
+    if (!forbidden && played == result.best) {
         result.scorePlayed = result.scoreBefore;
     }
     if (forbidden && winning.found && played != winning.firstMove) {

@@ -816,7 +816,8 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.FORBIDDEN, {"error": "복기는 로컬 요청만 허용됩니다."})
                 return
             try:
-                job = self.omok_server.reviews.start(body.get("moves"), body.get("analyze_ms", 150))
+                job = self.omok_server.reviews.start(
+                    body.get("moves"), body.get("analyze_ms", self.omok_server.reviews.DEFAULT_ANALYZE_MS))
             except ValueError as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
