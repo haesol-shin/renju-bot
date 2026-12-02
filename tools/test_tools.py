@@ -47,6 +47,7 @@ try:
         list_forbidden_points,
     )
     from tools.pbrain import parse_opening_arg, parse_pbrain_move, rc_to_xy
+    from tools.sprt_merge import merge_shards
 except ImportError:
     from arena import (  # type: ignore[no-redef]
         DEFAULT_OPENINGS_FILE,
@@ -83,6 +84,7 @@ except ImportError:
         list_forbidden_points,
     )
     from pbrain import parse_opening_arg, parse_pbrain_move, rc_to_xy  # type: ignore[no-redef]
+    from sprt_merge import merge_shards  # type: ignore[no-redef]
 
 
 def _setup_board(
@@ -812,6 +814,44 @@ class TestArena(unittest.TestCase):
         self.assertIn("**H1 accepted**", md_out)
 
 
+class TestSprtMerge(unittest.TestCase):
+    @staticmethod
+    def _write_shard(path: Path, pairs: list[tuple[str, str | None, str | None]]) -> Path:
+        with path.open("w", encoding="utf-8") as stream:
+            for pair_index, (name, first, second) in enumerate(pairs):
+                for index, side, winner in ((0, "A", first), (1, "B", second)):
+                    game = {
+                        "game_index": 2 * pair_index + index + 1,
+                        "black_side": side,
+                        "opening_name": name,
+                        "winner": winner,
+                    }
+                    stream.write(json.dumps(game) + "\n")
+        return path
+
+    def test_merge_pairs_with_shard_local_game_indices(self) -> None:
+        config = SprtConfig(elo0=0, elo1=10)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            shard0 = self._write_shard(root / "shard-0.jsonl", [
+                ("op0", "B", "B"), ("op1", "B", None), ("op2", "A", "B"),
+            ])
+            shard1 = self._write_shard(root / "shard-1.jsonl", [
+                ("op3", "A", None), ("op4", "A", "A"), ("op5", "A", "A"),
+            ])
+            penta, sprt = merge_shards([shard0, shard1], config, games_per_shard=6)
+        expected = compute_pentanomial_from_counts(1, 1, 1, 1, 2)
+        assert expected is not None
+        self.assertEqual(penta, expected)
+        self.assertEqual(sprt, evaluate_sprt(expected, config))
+
+    def test_reject_incomplete_shard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            shard = self._write_shard(Path(tmpdir) / "shard.jsonl", [("op0", "A", "B")])
+            with self.assertRaisesRegex(ValueError, "expected 4 games, found 2"):
+                merge_shards([shard], SprtConfig(elo1=10), games_per_shard=4)
+
+
 _FAKE_PBRAIN_CODE = r"""
 import sys
 row = int(sys.argv[1])
@@ -959,6 +999,24 @@ class TestOpeningsFileAndGenerator(unittest.TestCase):
             self.assertEqual(report.games[2].opening_name, "Named-5")
             self.assertEqual(report.games[2].moves[5].color, "WHITE")
             self.assertEqual(report.games[3].opening_name, "Named-5")
+
+    def test_opening_offsets_partition_color_swapped_pairs(self) -> None:
+        openings = OPENING_SUITE_10
+        pair_count = 3
+        seen = set()
+        for shard_index in range(3):
+            schedule = build_match_schedule(
+                pair_count * 2, True, "file", openings,
+                opening_offset=shard_index * pair_count,
+            )
+            for first, second in zip(schedule[::2], schedule[1::2]):
+                self.assertEqual(second, (False, first[1]))
+                self.assertTrue(first[0])
+                self.assertNotIn(first[1], seen)
+                seen.add(first[1])
+        self.assertEqual(seen, set(openings[:9]))
+        with self.assertRaisesRegex(ValueError, "exceed"):
+            build_match_schedule(6, True, "file", openings, opening_offset=9)
 
     def test_cli_openings_file_and_rif26_override(self) -> None:
         arena_py = Path(__file__).resolve().parent / "arena.py"

@@ -1179,9 +1179,23 @@ def build_match_schedule(
     swap: bool,
     opening_mode: str,
     openings: Optional[Sequence[Opening]] = None,
+    *,
+    opening_offset: Optional[int] = None,
 ) -> list[tuple[bool, Optional[Opening]]]:
     """Return a list of (a_is_black, opening_or_none) tuples for the match."""
     schedule: list[tuple[bool, Optional[Opening]]] = []
+    if opening_offset is not None and (
+        opening_offset < 0
+        or opening_mode not in ("suite", "rif26", "file")
+        or not swap
+        or num_games is None
+        or num_games <= 0
+        or num_games % 2
+    ):
+        raise ValueError(
+            "opening offset requires a non-negative offset, an opening suite, "
+            "and a positive even number of color-swapped games"
+        )
     if opening_mode in ("suite", "rif26", "file"):
         if opening_mode == "file":
             if not openings:
@@ -1190,9 +1204,12 @@ def build_match_schedule(
         else:
             suite = OPENING_SUITE_26 if opening_mode == "rif26" else OPENING_SUITE_10
         total = (2 * len(suite)) if num_games is None else num_games
+        start = 0 if opening_offset is None else opening_offset
+        if opening_offset is not None and start + total // 2 > len(suite):
+            raise ValueError("opening offset and game count exceed the opening suite size")
         for idx in range(total):
             if swap:
-                opening = suite[(idx // 2) % len(suite)]
+                opening = suite[(start + idx // 2) % len(suite)]
                 a_is_black = (idx % 2) == 0
             else:
                 opening = suite[idx % len(suite)]
@@ -1436,6 +1453,7 @@ def run_match(
     sprt: Optional[SprtConfig] = None,
     max_games: int = 0,
     openings_file: Optional[str] = None,
+    opening_offset: Optional[int] = None,
 ) -> MatchReport:
     """Execute a full match and return the aggregated MatchReport."""
     worker_count = max(1, int(workers))
@@ -1452,7 +1470,8 @@ def run_match(
         loaded_openings = load_openings_file(openings_file or DEFAULT_OPENINGS_FILE)
 
     schedule = build_match_schedule(
-        effective_games, swap, opening_mode, openings=loaded_openings
+        effective_games, swap, opening_mode, openings=loaded_openings,
+        opening_offset=opening_offset,
     )
     total_scheduled = len(schedule)
     games: list[GameRecord] = []
@@ -1757,6 +1776,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Path to text file with one opening per line (default for stc/ltc: tools/openings/balanced.txt)",
     )
     parser.add_argument(
+        "--opening-offset",
+        type=int,
+        default=None,
+        help="Start at this zero-based opening pair; requires an even game count and no wrapping",
+    )
+    parser.add_argument(
         "--time-limit-ms",
         type=int,
         default=2000,
@@ -1776,8 +1801,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--sprt",
-        action="store_true",
-        help="Enable Fishtest pentanomial SPRT early stopping",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Enable Fishtest pentanomial SPRT early stopping (--no-sprt overrides presets)",
     )
     parser.add_argument(
         "--elo0",
@@ -1930,6 +1956,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         sprt=sprt_config,
         max_games=ns.max_games,
         openings_file=openings_file,
+        opening_offset=ns.opening_offset,
     )
 
     print(format_text_summary(report))

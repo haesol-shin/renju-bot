@@ -93,6 +93,21 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/sprt.ps1 -Base base.exe -T
 pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/sprt.ps1 -Base base.exe -Test test.exe -Preset ltc
 ```
 
+Windows [CI](.github/workflows/ci.yml) runs the Release C++ tests and Python tooling tests on pushes and pull requests to `main`.
+
+Run [distributed STC SPRT](.github/workflows/sprt.yml) from the Actions tab,
+or compare two branches, tags, or commit SHAs with:
+
+```sh
+gh workflow run sprt.yml -f base_ref=main -f test_ref=my-branch
+```
+
+By default, 16 runners each play 120 games at 200,000 nodes per move.
+Shards use disjoint balanced openings and finish every scheduled game.
+The workflow summary reports test-vs-base Elo, its 95% confidence interval,
+and the SPRT verdict. Download `sprt-merged` for the summary JSON or the
+individual `sprt-shard-*` artifacts for the game logs.
+
 ## License
 
 MIT License. See [LICENSE](LICENSE) for details.
