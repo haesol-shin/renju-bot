@@ -44,6 +44,7 @@ from tools.server.engine import (
     parse_strict_int,
 )
 from tools.server.experiments import EventError, ExperimentRegistry, valid_experiment_id
+from tools.review import ReviewJobs
 
 
 INDEX_HTML_PATH = _SERVER_DIR / "static" / "index.html"
@@ -296,6 +297,7 @@ class OmokHTTPServer(ThreadingHTTPServer):
         # stream; also makes the index page open /api/heartbeat.
         self.heartbeat_hook: Optional[Any] = None
         self.experiments = ExperimentRegistry()
+        self.reviews = ReviewJobs([str(self.repo_root / "build" / "release" / "omok_bot.exe")])
         if not self.remote_only:
             self.sync_extra_local_bots()
         super().__init__(server_address, OmokRequestHandler)
@@ -315,6 +317,7 @@ class OmokHTTPServer(ThreadingHTTPServer):
                 continue
 
     def shutdown_rooms(self) -> None:
+        self.reviews.shutdown()
         self.tunnel_manager.shutdown()
         self.bridge_manager.shutdown()
         self.room_manager.shutdown_all()
@@ -519,6 +522,14 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
         is_local = self._is_direct_loopback_request()
 
         if not is_local and not self._check_public_rate_limit():
+            return
+
+        if path.startswith("/api/review/"):
+            if self.omok_server.remote_only or not is_local:
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": "복기는 로컬 요청만 허용됩니다."})
+                return
+            job = self.omok_server.reviews.get(path[len("/api/review/"):])
+            self._send_json(HTTPStatus.OK if job else HTTPStatus.NOT_FOUND, job or {"error": "Review not found."})
             return
 
         launch = re.fullmatch(r"/launch/([A-Za-z0-9]{4,6})\.bat", path)
@@ -798,6 +809,21 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
         body, err = self._read_json_body()
         if err is not None or body is None:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": err or "Bad request"})
+            return
+
+        if path == "/api/review":
+            if self.omok_server.remote_only or not is_local:
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": "복기는 로컬 요청만 허용됩니다."})
+                return
+            try:
+                job = self.omok_server.reviews.start(body.get("moves"), body.get("analyze_ms", 150))
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            except RuntimeError as exc:
+                self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
+                return
+            self._send_json(HTTPStatus.ACCEPTED, job)
             return
 
         if path.startswith("/api/experiments/") and path.endswith("/events"):

@@ -6,6 +6,7 @@
 
 #include "omok/cli_options.hpp"
 #include "omok/game_engine.hpp"
+#include "omok/game_analyzer.hpp"
 #include "omok/game_io.hpp"
 #include "omok/game_observer.hpp"
 #include "omok/renju_rule_checker.hpp"
@@ -25,6 +26,9 @@ int main(int argc, char* argv[]) {
     }
 
     try {
+        if (config.analyze) {
+            return omok::runGameAnalysis(std::cin, std::cout, std::cerr, config);
+        }
         omok::WinChecker winChecker(config.ruleConfig);
         omok::RenjuRuleChecker renjuChecker(config.ruleConfig);
         omok::StdGameIO io(std::cin, std::cout);

@@ -1,0 +1,6 @@
+{
+  "scale": 2000.0,
+  "samples": 0,
+  "files": 0,
+  "method": "default display scale; run python -m tools.review --calibrate tools/out with completed scored records"
+}

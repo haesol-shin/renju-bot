@@ -1178,5 +1178,38 @@ class TestCloudflareTunnelUnit(unittest.TestCase):
         self.assertTrue(limiter.allow("203.0.113.1", now=t0 + 1.1)[0])
 
 
+class TestReview(unittest.TestCase):
+    def test_ep_classification_boundaries_and_accuracy(self):
+        from tools.review import score_to_ep, classify_loss, accuracy
+        self.assertEqual(score_to_ep(0), .5)
+        self.assertEqual(score_to_ep(999981), 1)
+        self.assertEqual(score_to_ep(-999981), 0)
+        for boundary, name, after in [(0, 'best', 'excellent'), (.02, 'excellent', 'good'), (.05, 'good', 'inaccuracy'), (.1, 'inaccuracy', 'mistake'), (.2, 'mistake', 'blunder')]:
+            self.assertEqual(classify_loss(boundary), name)
+            self.assertEqual(classify_loss(boundary + 1e-8), after)
+        self.assertEqual(accuracy([0, 0]), 100)
+        self.assertAlmostEqual(accuracy([.1, .1]), 60.7)
+        self.assertLess(accuracy([1]), 1)
+
+    def test_review_overlays_and_perspective(self):
+        from tools.review import review_move
+        row = dict(ply=0, side='W', played=[7,7], best=[7,8], top=[], score_before=0, score_played=0, forced='none', book=False)
+        self.assertEqual(review_move(row)['black_ep'], .5)
+        self.assertEqual(review_move(dict(row, played_allows_forced_loss=True))['classification'], 'forced_blunder')
+        self.assertEqual(review_move(dict(row, played_missed_forced_win=True))['classification'], 'miss')
+        self.assertEqual(review_move(dict(row, book=True))['classification'], 'book')
+        self.assertEqual(review_move(dict(row, played=[7,8], score_before=3000, top=[{'score':3000},{'score':-3000}]))['classification'], 'great')
+        self.assertNotEqual(review_move(dict(row, forced='loss', score_before=-999999, played_allows_forced_loss=True))['classification'], 'forced_blunder')
+
+    def test_display_calibration_uses_completed_records(self):
+        from tools.review import calibrate, score_to_ep
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td)
+            (path/'games.jsonl').write_text(json.dumps({'winner_color':'BLACK', 'moves':[{'color':'BLACK','metrics':{'score':1000}}, {'color':'WHITE','metrics':{'score':-1000}}]})+'\n', encoding='utf-8')
+            result = calibrate(path, path/'calibration.json')
+            self.assertEqual(result['samples'], 2)
+            self.assertGreater(score_to_ep(1000, result['scale']), .5)
+
+
 if __name__ == "__main__":
     unittest.main()

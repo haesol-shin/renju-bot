@@ -114,6 +114,9 @@ struct BotConfig {
     bool showBoard = false;
     bool enableVcf = true;   // false => skip attack/defense VCF + VCT stages (pure Alpha-Beta).
     bool enableBook = true;  // false => OpeningBook disabled (--no-book).
+    bool analyze = false;
+    int analyzeMs = 1650;
+    int multiPv = 3;
     RuleConfig ruleConfig{};
 };
 

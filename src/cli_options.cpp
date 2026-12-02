@@ -92,6 +92,18 @@ bool parseBotArgs(int argc, const char* const argv[], BotConfig& config, std::st
         const std::string_view arg(argv[i]);
         if (arg == "--debug") {
             config.debug = true;
+        } else if (arg == "--analyze") {
+            config.analyze = true;
+        } else if (arg == "--analyze-ms") {
+            if (i + 1 >= argc || !parseCliInt(argv[++i], 1, 30000, config.analyzeMs)) {
+                errMsg = "invalid value for --analyze-ms (expected 1..30000)";
+                return false;
+            }
+        } else if (arg == "--multipv") {
+            if (i + 1 >= argc || !parseCliInt(argv[++i], 1, kBoardCells, config.multiPv)) {
+                errMsg = "invalid value for --multipv (expected 1..225)";
+                return false;
+            }
         } else if (arg == "--show-board") {
             config.showBoard = true;
         } else if (arg == "--no-book") {

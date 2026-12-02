@@ -1316,6 +1316,7 @@
           <label class="chk"><input id="chkNumbers" type="checkbox" checked /> 수순</label>
           <label class="chk"><input id="chkForbidden" type="checkbox" checked /> 흑 금수(×)</label>
           <label class="chk dev-only hidden"><input id="chkXray" type="checkbox" /> X-Ray Top-5/PV</label>
+          <label class="chk"><input id="chkLiveEval" type="checkbox" /> 대국 중 평가 보기</label>
         </div>
         <span id="hoverCoord" class="mono muted" style="font-size: 11px;">좌표: -</span>
       </div>
@@ -1332,6 +1333,7 @@
       <div class="row-flex" style="margin-top: 10px; justify-content: space-between;">
         <div class="row-flex">
           <button type="button" id="btnUndo" class="btn btn-sm hidden">무르기</button>
+          <button type="button" id="btnReview" class="btn btn-primary btn-sm" disabled>복기</button>
           <button type="button" id="btnBranchHuman" class="btn btn-sm" disabled>이 장면부터 사람으로 이어 두기</button>
         </div>
         <div class="row-flex">
@@ -1344,7 +1346,19 @@
 
   <!-- RIGHT COLUMN: EVAL GRAPH, RESULTS, DEV X-RAY -->
   <section class="col-right">
-    <div class="card">
+    <div class="card" id="reviewCard">
+      <div class="card-title">Game Review · 복기 <span id="reviewProgress" role="status"></span></div>
+      <div id="reviewSummary" style="font-size:12px;">대국 종료 후 복기를 시작하세요.</div>
+      <div class="row-flex" style="margin-top:8px;">
+        <button id="btnReviewKey" class="btn btn-sm" disabled>다음 핵심 장면</button>
+        <button id="btnReviewRetry" class="btn btn-sm" disabled>다시 두기</button>
+      </div>
+      <p id="reviewExplanation" style="font-size:12px;"></p>
+      <div id="reviewPv" class="mono muted" style="font-size:11px;"></div>
+      <div id="reviewMoves" style="max-height:240px;overflow:auto;display:flex;flex-wrap:wrap;gap:4px;"></div>
+      <p class="muted" style="font-size:10px;">기대 승점은 엔진 추정치입니다. 정확도 = 100 × exp(−5 × 평균 EP 손실). 강제승 이외에는 승률 보장이 아닙니다.</p>
+    </div>
+    <div class="card" id="evalGraphCard">
       <div class="card-title">
         <span>형세 그래프 (클릭 이동 · 마우스 오버 수치)</span>
         <div class="row-flex">
@@ -2463,6 +2477,80 @@
   // ------------------------------------------------------------------
   // Active Game / Replay Helpers
   // ------------------------------------------------------------------
+  const reviewCache = new Map();
+  let reviewPending = false;
+  const reviewColors = {best:'#22c55e', excellent:'#86efac', good:'#60a5fa', inaccuracy:'#facc15', mistake:'#fb923c', blunder:'#ef4444', forced_blunder:'#dc2626', miss:'#f97316', great:'#22d3ee', book:'#a78bfa'};
+  const reviewIcons = {best:'★', excellent:'✓', good:'•', inaccuracy:'?!', mistake:'?', blunder:'??', forced_blunder:'!!', miss:'×', great:'!', book:'▣'};
+  function reviewKey(game) {
+    return JSON.stringify((game?.moves || []).map(m => [m.row,m.col]));
+  }
+  function activeReview() { return reviewCache.get(reviewKey(getActiveGameObj())); }
+  function hideLiveEvaluation() {
+    return state.room?.mode === 'human_vs_bot' && state.room.current_game?.status === 'ongoing' && !$('chkLiveEval').checked;
+  }
+  function renderReview() {
+    const game = getActiveGameObj(), job = activeReview();
+    const hidden = hideLiveEvaluation();
+    $('evalBar').classList.toggle('hidden', hidden);
+    $('evalGraphCard').classList.toggle('hidden', hidden);
+    $('xrayCard').style.display = hidden ? 'none' : '';
+    $('chkXray').disabled = hidden;
+    $('btnReview').disabled = reviewPending || !game?.moves?.length || game.status === 'ongoing' || hidden;
+    $('reviewProgress').textContent = job ? `${Math.round(job.progress * 100)}% · ${job.status === 'done' ? '완료' : job.status === 'error' ? '오류' : '분석 중'}` : '';
+    $('reviewSummary').textContent = job?.error || '대국 종료 후 복기를 시작하세요.';
+    $('reviewSummary').style.whiteSpace = 'pre-line';
+    if (job?.summary?.B) $('reviewSummary').textContent = ['B','W'].map(s => `${s === 'B' ? '흑' : '백'} 정확도 ${job.summary[s].accuracy} · ${Object.entries(job.summary[s].counts).map(([k,v]) => `${reviewIcons[k]} ${job.moves.find(r => r.classification === k)?.label || k} ${v}`).join(' / ')}`).join('\n');
+    const rows = hidden ? [] : (job?.moves || []);
+    const selected = rows[Math.max(0, getDisplayedPly(game) - 1)];
+    $('reviewExplanation').textContent = selected ? `${selected.ply+1}수 · ${selected.label}: ${selected.explanation}` : '';
+    $('reviewPv').textContent = selected ? `최선 (${selected.best}) · ${selected.pv.length > 1 ? '예상 수순' : '최선수만 제공됨'}: ${selected.pv.map(p => `(${p})`).join(' → ')}` : '';
+    $('reviewMoves').replaceChildren();
+    rows.forEach(r => {
+      const button = document.createElement('button');
+      button.className = 'btn btn-sm';
+      button.style.color = reviewColors[r.classification];
+      button.textContent = `${r.ply+1}. ${reviewIcons[r.classification]} (${r.played})`;
+      button.title = `${r.label} · ${r.explanation}`;
+      button.onclick = () => jumpToPly(r.ply+1);
+      $('reviewMoves').appendChild(button);
+    });
+    $('btnReviewKey').disabled = !rows.length;
+    $('btnReviewRetry').disabled = !selected;
+  }
+  $('chkLiveEval').checked = localStorage.getItem('omok_live_eval') === '1';
+  $('chkLiveEval').addEventListener('change', () => {
+    localStorage.setItem('omok_live_eval', $('chkLiveEval').checked ? '1' : '0');
+    renderGameView();
+  });
+  $('btnReview').addEventListener('click', async () => {
+    const game = getActiveGameObj(), key = reviewKey(game);
+    if (!game || reviewPending) return;
+    reviewPending = true;
+    renderReview();
+    try {
+      let job = await api('POST', '/api/review', {moves: game.moves.map(m => [m.row,m.col])});
+      reviewCache.set(key, job);
+      while (job.status === 'running') {
+        renderGameView();
+        await new Promise(resolve => setTimeout(resolve, 400));
+        job = await api('GET', `/api/review/${job.id}`);
+        reviewCache.set(key, job);
+      }
+      if (job.status === 'error') showToast(job.error, true);
+    } catch (err) { showToast('복기 실패: ' + err.message, true); }
+    finally { reviewPending = false; renderGameView(); }
+  });
+  $('btnReviewKey').addEventListener('click', () => {
+    const rows = (activeReview()?.moves || []).filter(r => ['inaccuracy','mistake','blunder','forced_blunder','miss','great'].includes(r.classification));
+    const ply = getDisplayedPly(getActiveGameObj());
+    const next = rows.find(r => r.ply+1 > ply) || rows[0];
+    if (next) jumpToPly(next.ply+1);
+  });
+  $('btnReviewRetry').addEventListener('click', () => {
+    const ply = getDisplayedPly(getActiveGameObj());
+    jumpToPly(Math.max(0, ply-1));
+    $('btnBranchHuman').click();
+  });
   function getActiveGameObj() {
     if (!state.room) return null;
     if (state.selectedGameIndex !== null) {
@@ -2603,7 +2691,7 @@
     const { grid, shownMoves } = reconstructBoard(game, ply);
     const showNumbers = $('chkNumbers').checked;
     const showForbidden = $('chkForbidden').checked;
-    const showXray = state.devMode && $('chkXray').checked;
+    const showXray = state.devMode && $('chkXray').checked && !hideLiveEvaluation();
 
     if (showForbidden && game) {
       const { points } = getCurrentForbiddenInfo(game, ply);
@@ -2707,6 +2795,16 @@
       bctx.beginPath();
       bctx.arc(lx, ly, stoneR * 0.94, 0, Math.PI * 2);
       bctx.stroke();
+    }
+    const reviewed = !hideLiveEvaluation() && activeReview()?.moves?.[Math.max(0, ply-1)];
+    if (reviewed) {
+      const [r,c] = reviewed.best;
+      const x = pad+c*step, y = pad+r*step;
+      bctx.save();
+      bctx.strokeStyle = '#059669'; bctx.fillStyle = '#059669'; bctx.lineWidth = 4;
+      bctx.beginPath(); bctx.moveTo(x+step*.8,y-step*.8); bctx.lineTo(x,y); bctx.stroke();
+      bctx.beginPath(); bctx.moveTo(x,y); bctx.lineTo(x+12,y-3); bctx.lineTo(x+3,y-12); bctx.closePath(); bctx.fill();
+      bctx.restore();
     }
 
     if (showXray && lastMove && lastMove.metrics) {
@@ -2914,6 +3012,8 @@
 
   function getScoreAtPly(game, ply) {
     if (!game || !game.moves || !game.moves.length || ply <= 0) return null;
+    const reviewed = activeReview()?.moves?.[ply-1];
+    if (reviewed) return {blackScore: reviewed.side === 'B' ? reviewed.score_played : -reviewed.score_played, turn: ply};
     for (let i = Math.min(ply, game.moves.length) - 1; i >= 0; i--) {
       const m = game.moves[i];
       if (m.metrics && typeof m.metrics.score === 'number') {
@@ -2930,6 +3030,7 @@
     const w = evalCanvas.width;
     const h = evalCanvas.height;
     ectx.clearRect(0, 0, w, h);
+    if (hideLiveEvaluation()) { lastEvalPoints = []; updateEvalBar(null, null); return; }
 
     const padL = 12, padR = 12, padT = 14, padB = 14;
     const plotW = w - padL - padR;
@@ -2961,6 +3062,13 @@
 
     for (let i = 0; i < total; i++) {
       const m = moves[i];
+      const reviewed = activeReview()?.moves?.[i];
+      if (reviewed) {
+        const blackScore = reviewed.side === 'B' ? reviewed.score_played : -reviewed.score_played;
+        pts.push({ply:i+1, turn:m.turn, x:padL+(total===1 ? plotW/2 : i/(total-1)*plotW),
+          y:padT+(1-reviewed.black_ep)*plotH, blackScore, color:reviewColors[reviewed.classification]});
+        continue;
+      }
       const raw = m.metrics && typeof m.metrics.score === 'number' ? m.metrics.score : null;
       if (raw === null) continue;
       const blackScore = m.color === 'BLACK' ? raw : -raw;
@@ -3013,7 +3121,7 @@
         ectx.lineWidth = 1.2;
         ectx.stroke();
       } else {
-        ectx.fillStyle = p.ply === activePly ? '#facc15' : '#93c5fd';
+        ectx.fillStyle = p.color || (p.ply === activePly ? '#facc15' : '#93c5fd');
         ectx.arc(p.x, p.y, p.ply === activePly ? 4.2 : 2.5, 0, Math.PI * 2);
         ectx.fill();
       }
@@ -3126,10 +3234,20 @@
     if (!state.roomCode || !game) return;
     const ply = getDisplayedPly(game);
     try {
-      const res = await api('POST', `/api/rooms/${state.roomCode}/branch-human`, {
-        game_index: game.game_index,
-        ply,
-      });
+      let res;
+      if (state.room?.mode === 'imported') {
+        const created = await api('POST', '/api/rooms', {
+          mode:'human_vs_bot', games:1, swap_colors:false, opening_mode:'none',
+          human_color:ply % 2 === 0 ? 'BLACK' : 'WHITE',
+          initial_moves:game.moves.slice(0,ply).map(m => [m.row,m.col]),
+          bot_b:readBotSpec('hBot','AI 봇'),
+        });
+        res = {code:created.code, room:await api('POST', `/api/rooms/${created.code}/start`)};
+      } else {
+        res = await api('POST', `/api/rooms/${state.roomCode}/branch-human`, {
+          game_index: game.game_index, ply,
+        });
+      }
       state.roomCode = res.code;
       state.room = res.room;
       state.selectedGameIndex = null;
@@ -3346,6 +3464,7 @@
   function renderGameView() {
     const r = state.room;
     const game = getActiveGameObj();
+    renderReview();
 
     $('thinkingBadge').classList.toggle('hidden', !(state.humanBusy || (r && r.bot_thinking)));
     $('btnUndo').classList.toggle('hidden', !(r && r.mode === 'human_vs_bot'));
@@ -3616,8 +3735,8 @@
         turn: m.turn || (mi + 1),
         color: m.color || ((mi % 2 === 0) ? 'BLACK' : 'WHITE'),
         side: m.side || ((mi % 2 === 0) ? 'A' : 'B'),
-        row: m.row,
-        col: m.col,
+        row: Array.isArray(m) ? m[0] : m.row,
+        col: Array.isArray(m) ? m[1] : m.col,
         is_opening: Boolean(m.is_opening),
         time_ms: typeof m.time_ms === 'number' ? m.time_ms : 0,
         metrics: m.metrics || null,

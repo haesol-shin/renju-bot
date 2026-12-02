@@ -43,6 +43,7 @@ add_library(omok_core STATIC
     src/game_io.cpp
     src/game_observer.cpp
     src/game_engine.cpp
+    src/game_analyzer.cpp
 )
 target_include_directories(omok_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 apply_project_warnings(omok_core)
@@ -96,3 +97,8 @@ target_link_libraries(test_puzzles PRIVATE omok_core)
 target_compile_definitions(test_puzzles PRIVATE PUZZLE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/puzzles")
 apply_project_warnings(test_puzzles)
 add_test(NAME puzzles COMMAND test_puzzles)
+
+add_executable(test_analyzer tests/test_analyzer.cpp)
+target_link_libraries(test_analyzer PRIVATE omok_core)
+apply_project_warnings(test_analyzer)
+add_test(NAME analyzer COMMAND test_analyzer)

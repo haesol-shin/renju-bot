@@ -1337,5 +1337,51 @@ class MatchServerIntegrationTests(unittest.TestCase):
             th.join(timeout=2.0)
 
 
+class ReviewIntegrationTests(unittest.TestCase):
+    def test_stub_analysis_progress_results_and_tunnel_denial(self):
+        from tools.review import ReviewJobs
+        source = '''
+import json, sys
+moves=json.loads(sys.stdin.readline())['moves']
+for i,m in enumerate(moves):
+ print(json.dumps(dict(ply=i,side='B' if i%2==0 else 'W',played=m,best=m,top=[dict(move=m,score=0)],score_before=0,score_played=0,forced='none',forced_len=0,played_allows_forced_loss=False,played_missed_forced_win=False,book=i==0)),flush=True)
+print('{"done":true}',flush=True)
+'''
+        with tempfile.TemporaryDirectory() as td:
+            stub = Path(td)/'analyze.py'
+            stub.write_text(source, encoding='utf-8')
+            server = create_server(port=0, quiet=True, bots_upload_dir=Path(td)/'bots', extra_bot_dirs=[])
+            server.reviews = ReviewJobs([sys.executable, str(stub)])
+            th = threading.Thread(target=server.serve_forever, daemon=True)
+            th.start()
+            base = 'http://127.0.0.1:' + str(server.server_address[1])
+            def request(path, payload=None, headers=None):
+                req = urllib.request.Request(base+path, data=json.dumps(payload).encode() if payload is not None else None, headers={'Content-Type':'application/json', **(headers or {})})
+                with urllib.request.urlopen(req, timeout=3) as response:
+                    return json.load(response)
+            try:
+                job = request('/api/review', {'moves':[[7,7],[7,8]]})
+                deadline = time.monotonic()+5
+                while job['status'] == 'running' and time.monotonic() < deadline:
+                    time.sleep(.02)
+                    job = request('/api/review/'+job['id'])
+                self.assertEqual(job['status'], 'done', job)
+                self.assertEqual(job['progress'], 1)
+                self.assertEqual(job['summary']['B']['accuracy'], 100)
+                self.assertEqual(job['moves'][0]['classification'], 'book')
+                for path, body in [('/api/review', {'moves':[[7,7]]}), ('/api/review/'+job['id'], None)]:
+                    with self.assertRaises(urllib.error.HTTPError) as cm:
+                        request(path, body, {'CF-Connecting-IP':'203.0.113.1'})
+                    self.assertEqual(cm.exception.code, 403)
+                with self.assertRaises(urllib.error.HTTPError) as cm:
+                    request('/api/review', {'moves':[[7,7],[7,7]]})
+                self.assertEqual(cm.exception.code, 400)
+            finally:
+                server.shutdown_rooms()
+                server.shutdown()
+                server.server_close()
+                th.join(timeout=2)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -18,6 +18,7 @@ bool applyLevelPreset(BotConfig& config, int level) noexcept;
 // --nodes, --level, --opening, --no-book, --debug, --show-board) into `config` in argument order
 // (later options override earlier ones, e.g. `--level 3 --nodes 500` keeps 500 nodes). On failure
 // returns false and sets `errMsg`.
+// Analysis mode: --analyze, --analyze-ms 1..30000, --multipv 1..225.
 bool parseBotArgs(int argc, const char* const argv[], BotConfig& config, std::string& errMsg);
 
 }  // namespace omok
