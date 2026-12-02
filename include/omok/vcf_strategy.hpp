@@ -79,6 +79,9 @@ public:
 
     SearchResult chooseMove(const Board& board, Stone sideToMove,
                             const SearchContext& ctx) override;
+    void startPonder(const Board& board, Stone opponent, Move predictedReply,
+                     const SearchContext& ctx) override;
+    PonderStats stopPonder(Move actualReply = kInvalidMove) noexcept override;
 
     const TranspositionTable& transpositionTable() const noexcept { return tt_; }
 
@@ -202,6 +205,10 @@ private:
     int maxDepth_ = kMaxIterDepth;
 
     SearchWorker mainWorker_;
+
+    // Exclusively owns mainWorker_ while the main thread is blocked in input.
+    std::thread ponderThread_;
+    Move ponderPrediction_ = kInvalidMove;
 
     // Lazy SMP shared coordination (no mutable search state shared other than lock-free TT).
     std::atomic<bool> stopSearch_{false};

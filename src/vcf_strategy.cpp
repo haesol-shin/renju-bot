@@ -172,7 +172,68 @@ VcfSearchStrategy::VcfSearchStrategy(const WinChecker& winChecker,
       mainWorker_(0, winChecker, renjuChecker, std::move(evaluator)) {}
 
 VcfSearchStrategy::~VcfSearchStrategy() {
+    stopPonder();
     shutdownThreadPool();
+}
+
+void VcfSearchStrategy::startPonder(const Board& board, Stone opponent, Move predictedReply,
+                                    const SearchContext& ctx) {
+    stopPonder();
+    activeThreads_ = 1;
+    stopSearch_.store(false, std::memory_order_relaxed);
+    sharedNodes_.store(0ULL, std::memory_order_relaxed);
+    ponderPrediction_ = kInvalidMove;
+    mainWorker_.completedDepth = 0;
+    // One background worker even with --threads 1; no normal search overlaps it.
+    ponderThread_ = std::thread([this, board, opponent, predictedReply, maxNodes = ctx.maxNodes] {
+        if (stopSearch_.load(std::memory_order_relaxed)) {
+            return;
+        }
+        Board predictedBoard = board;
+        Move reply = predictedReply;
+        if (!isLegalMove(predictedBoard, reply, opponent)) {
+            const auto replies = moveGenerator_.generate(predictedBoard, opponent);
+            if (replies.empty() || stopSearch_.load(std::memory_order_relaxed)) {
+                return;
+            }
+            reply = replies.front();
+        }
+        if (stopSearch_.load(std::memory_order_relaxed) ||
+            !predictedBoard.makeMove(reply, opponent) ||
+            winChecker_.checkWin(predictedBoard, reply, opponent) || predictedBoard.isFull()) {
+            return;
+        }
+        ponderPrediction_ = reply;
+        smpJob_.rootBoard = predictedBoard;
+        smpJob_.sideToMove = opposite(opponent);
+        smpJob_.rootOrder = moveGenerator_.generate(predictedBoard, smpJob_.sideToMove);
+        if (smpJob_.rootOrder.size() > static_cast<std::size_t>(kMaxRootMoves)) {
+            smpJob_.rootOrder.resize(kMaxRootMoves);
+        }
+        smpJob_.maxDepth = maxDepth_;
+        smpJob_.hardDeadline = TimePoint::max();
+        smpJob_.maxNodes = maxNodes;
+        // Uninterruptible proof searches are deliberately excluded from pondering.
+        smpJob_.enableVcf = false;
+        if (!stopSearch_.load(std::memory_order_relaxed)) {
+            runHelperSearch(mainWorker_);
+        }
+    });
+}
+
+PonderStats VcfSearchStrategy::stopPonder(Move actualReply) noexcept {
+    PonderStats stats{};
+    if (!ponderThread_.joinable()) {
+        return stats;
+    }
+    const auto start = Clock::now();
+    stopSearch_.store(true, std::memory_order_relaxed);
+    ponderThread_.join();
+    stats.predicted = ponderPrediction_;
+    stats.hit = ponderPrediction_.isValid() && actualReply == ponderPrediction_;
+    stats.depth = ponderPrediction_.isValid() ? mainWorker_.completedDepth : 0;
+    stats.stopUs = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count();
+    return stats;
 }
 
 void VcfSearchStrategy::ensureThreadPool(int desiredThreads) {
@@ -336,6 +397,10 @@ bool VcfSearchStrategy::checkTimeout(SearchWorker& w) noexcept {
     if (w.timeUp) {
         return true;
     }
+    if (stopSearch_.load(std::memory_order_relaxed)) {
+        w.timeUp = true;
+        return true;
+    }
     if (activeThreads_ == 1 && w.maxNodes > 0ULL && w.nodes >= w.maxNodes) {
         w.timeUp = true;
         return true;
@@ -467,9 +532,15 @@ int VcfSearchStrategy::qsearch(SearchWorker& w, Stone sideToMove, int alpha, int
     auto& moves = w.moveBuf[p];
     int count = 0;
     const bool lazyForbidden = (sideToMove == renjuChecker_.ruleConfig().forbiddenStone);
+    if (checkTimeout(w)) {
+        return 0;
+    }
     const TacticalStatus status =
         moveGenerator_.generateForSearch(board, sideToMove, moves, count, lazyForbidden);
 
+    if (checkTimeout(w)) {
+        return 0;
+    }
     if (status == TacticalStatus::ImmediateWin) {
         return kMateScore - (ply + 1);
     }
@@ -531,6 +602,9 @@ int VcfSearchStrategy::qsearch(SearchWorker& w, Stone sideToMove, int alpha, int
 
     int tried = 0;
     for (int i = 0; i < tacCount && tried < 4; ++i) {
+        if (checkTimeout(w)) {
+            return 0;
+        }
         int bestIdx = i;
         for (int j = i + 1; j < tacCount; ++j) {
             if (tacMoves[static_cast<std::size_t>(j)].score >
@@ -794,8 +868,14 @@ int VcfSearchStrategy::negamax(SearchWorker& w, Stone sideToMove, int depth, int
 
     auto& moves = w.moveBuf[p];
     int count = 0;
+    if (checkTimeout(w)) {
+        return 0;
+    }
     const TacticalStatus status =
         moveGenerator_.generateForSearch(board, sideToMove, moves, count, lazyForbidden);
+    if (checkTimeout(w)) {
+        return 0;
+    }
 
     if (status == TacticalStatus::ImmediateWin) {
         const Move winMove = moves[0].move;
@@ -902,6 +982,9 @@ int VcfSearchStrategy::negamax(SearchWorker& w, Stone sideToMove, int depth, int
                             : ((depth >= 4) ? 18 : ((depth >= 2) ? 15 : 12));
 
     for (int i = 0; i < count; ++i) {
+        if (checkTimeout(w)) {
+            return 0;
+        }
         // Incremental selection sort: pick highest-ordered move next.
         int bestIdx = i;
         int bestOrd = orderScores[static_cast<std::size_t>(i)];
@@ -1096,6 +1179,9 @@ VcfSearchStrategy::RootSearchOutcome VcfSearchStrategy::searchRoot(
     int legalIdx = 0;
 
     for (std::size_t i = 0; i < rootOrder.size(); ++i) {
+        if (checkTimeout(w)) {
+            return outcome;
+        }
         const Move m = rootOrder[i];
         if (!isLegalMove(board, m, sideToMove)) {
             continue;
@@ -1604,6 +1690,7 @@ VcfSearchStrategy::OpponentProofResult VcfSearchStrategy::proveOpponentWinAfterM
 
 SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
                                            const SearchContext& ctx) {
+    stopPonder();
     SearchResult result{};
     result.stats.turn = ctx.turnNumber;
     result.stats.depth = 1;

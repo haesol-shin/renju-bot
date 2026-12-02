@@ -16,6 +16,7 @@
 #include "omok/renju_rule_checker.hpp"
 #include "omok/strategy_factory.hpp"
 #include "omok/transposition_table.hpp"
+#include "omok/vcf_strategy.hpp"
 #include "omok/win_checker.hpp"
 
 namespace {
@@ -525,6 +526,62 @@ void testLazySmpVcfSearch() {
     }
 }
 
+void testPonderLifecycle() {
+    omok::RuleConfig rules{};
+    omok::WinChecker win(rules);
+    omok::RenjuRuleChecker renju(rules);
+    omok::Board board;
+    EXPECT(board.makeMove({7, 7}, omok::Stone::Black));
+    EXPECT(board.makeMove({7, 8}, omok::Stone::White));
+    EXPECT(board.makeMove({8, 7}, omok::Stone::Black));
+    const omok::Move reply{6, 7};
+    omok::VcfSearchStrategy strategy(win, renju,
+        std::make_unique<omok::IncrementalPatternEvaluator>(rules), 4, 4);
+    auto ctx = makeCtx(150, 80, 5);
+    ctx.threads = 1;
+    ctx.enableBook = false;
+    ctx.enableVcf = false;
+    strategy.startPonder(board, omok::Stone::White, reply, ctx);
+    omok::Board predicted = board;
+    EXPECT(predicted.makeMove(reply, omok::Stone::White));
+    int cachedScore = 0;
+    omok::Move cachedMove = omok::kInvalidMove;
+    std::uint64_t probes = 0, hits = 0;
+    bool cached = false;
+    const auto waitUntil = omok::Clock::now() + std::chrono::milliseconds(500);
+    do {
+        cached = strategy.transpositionTable().probe(predicted.hashForSide(omok::Stone::Black),
+            1, -1000001, 1000001, 0, cachedScore, cachedMove, probes, hits);
+        if (!cached) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    } while (!cached && omok::Clock::now() < waitUntil);
+    const auto hit = strategy.stopPonder(reply);
+    EXPECT(hit.predicted == reply);
+    EXPECT(hit.hit);
+    EXPECT(cached);
+    EXPECT(predicted.isEmpty(cachedMove));
+    EXPECT(hit.depth >= 1);
+    EXPECT(board.moveCount() == 3);
+    EXPECT(board.isEmpty(reply));
+    EXPECT(board.makeMove(reply, omok::Stone::White));
+    ctx = makeCtx(150, 80, 5);
+    ctx.threads = 1;
+    ctx.enableBook = false;
+    ctx.enableVcf = false;
+    const auto result = strategy.chooseMove(board, omok::Stone::Black, ctx);
+    EXPECT(board.isEmpty(result.move));
+    EXPECT(!renju.isForbidden(board, result.move, omok::Stone::Black));
+
+    strategy.startPonder(board, omok::Stone::Black, {8, 8}, ctx);
+    const auto miss = strategy.stopPonder({9, 9});
+    EXPECT(!miss.hit);
+    // Immediate cancellation, restart, and destruction while a job is active.
+    strategy.startPonder(board, omok::Stone::Black, {8, 8}, ctx);
+    strategy.stopPonder();
+    strategy.startPonder(board, omok::Stone::Black, {8, 8}, ctx);
+}
+
 void testFactoryRegistrations() {
     omok::BotConfig cfg{};
     cfg.ttMb = 4;
@@ -556,6 +613,7 @@ int main() {
     testStrictTimeLimitCompliance();
     testLockFreeTranspositionTableConcurrency();
     testLazySmpVcfSearch();
+    testPonderLifecycle();
     testFactoryRegistrations();
 
     std::cout << "test_search: " << gPassed << " passed, " << gFailed << " failed\n";

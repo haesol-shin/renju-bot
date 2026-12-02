@@ -108,6 +108,7 @@ bool parseBotArgs(int argc, const char* const argv[], BotConfig& config, std::st
             config.showBoard = true;
         } else if (arg == "--no-book") {
             config.enableBook = false;
+        } else if (arg == "--no-ponder") { config.enablePonder = false;
         } else if (arg == "--level") {
             int level = 0;
             if (i + 1 >= argc || !parseCliInt(argv[++i], 1, 5, level) ||

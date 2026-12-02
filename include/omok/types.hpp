@@ -114,6 +114,7 @@ struct BotConfig {
     bool showBoard = false;
     bool enableVcf = true;   // false => skip attack/defense VCF + VCT stages (pure Alpha-Beta).
     bool enableBook = true;  // false => OpeningBook disabled (--no-book).
+    bool enablePonder = true;
     bool analyze = false;
     int analyzeMs = 1650;
     int multiPv = 3;
@@ -142,6 +143,13 @@ struct SearchStats {
 struct SearchResult {
     Move move{};
     SearchStats stats{};
+};
+
+struct PonderStats {
+    Move predicted = kInvalidMove;
+    bool hit = false;
+    int depth = 0;
+    std::int64_t stopUs = 0;
 };
 
 using Clock = std::chrono::steady_clock;

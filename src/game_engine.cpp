@@ -3,6 +3,7 @@
 #include <cctype>
 #include <charconv>
 #include <chrono>
+#include <iostream>
 #include <string>
 #include <utility>
 
@@ -258,6 +259,12 @@ int GameEngine::run(const BotConfig& config) {
                 return 0;
             }
 
+            if (config.enablePonder) {
+                const auto& pv = searchResult.stats.pv;
+                const Move predicted =
+                    (pv.size() > 1U && pv.front() == chosen) ? pv[1] : kInvalidMove;
+                strategy_->startPonder(board_, humanStone, predicted, ctx);
+            }
             currentTurn = humanStone;
         } else {
             Move playerMove{};
@@ -266,6 +273,13 @@ int GameEngine::run(const BotConfig& config) {
                 const IoStatus st = io_.readPlayerMove(playerMove, errMsg);
                 // Anchor deadline timer immediately upon receiving player input.
                 turnStart = Clock::now();
+                const PonderStats ponder = strategy_->stopPonder(
+                    st == IoStatus::Ok ? playerMove : kInvalidMove);
+                if (config.debug && ponder.predicted.isValid()) {
+                    std::cerr << "[ponder] predicted=" << ponder.predicted.r << ','
+                              << ponder.predicted.c << " hit=" << ponder.hit
+                              << " depth=" << ponder.depth << " stop_us=" << ponder.stopUs << '\n';
+                }
 
                 if (st == IoStatus::Eof) {
                     return 0;

@@ -509,6 +509,11 @@ void testCliLevels() {
         EXPECT(parse({"--no-book"}, c, err));
         EXPECT(!c.enableBook && c.enableVcf);
     }
+    {
+        omok::BotConfig c{};
+        EXPECT(parse({"--no-ponder"}, c, err));
+        EXPECT(!c.enablePonder);
+    }
     for (const char* bad : {"0", "6", "-1", "x", ""}) {
         omok::BotConfig c{};
         EXPECT(!parse({"--level", bad}, c, err));
