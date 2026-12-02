@@ -51,6 +51,16 @@ void testParsing() {
     expect(omok::parseBotArgs(8, args, config, error) && config.analyze &&
            config.analyzeMs == 75 && config.multiPv == 4 && config.threads == 1,
            "analysis CLI options");
+    omok::BotConfig windowed;
+    const char* windowArgs[] = {"bot", "--analyze", "--analyze-from", "5", "--analyze-side", "W"};
+    expect(omok::parseBotArgs(6, windowArgs, windowed, error) && windowed.analyzeFrom == 5 &&
+           windowed.analyzeSide == omok::AnalyzeSide::White, "analysis window CLI options");
+    for (const char* badSide : {"b", "X", ""}) {
+        const char* badArgs[] = {"bot", "--analyze-side", badSide};
+        expect(!omok::parseBotArgs(3, badArgs, windowed, error), "reject bad analyze-side");
+    }
+    const char* badFrom[] = {"bot", "--analyze-from", "226"};
+    expect(!omok::parseBotArgs(3, badFrom, windowed, error), "reject analyze-from over 225");
     const char* invalid[] = {"bot", "--multipv", "0"};
     expect(!omok::parseBotArgs(3, invalid, config, error), "reject zero multipv");
 }
@@ -138,12 +148,46 @@ void testCriticalGame2() {
            "best move heads multipv after safety check");
     expect(!blunder.pv.empty() && blunder.pv.front() == blunder.best,
            "review continuation starts at the recommended move");
+    expect(blunder.replyKind == "vcf" || blunder.replyKind == "vct", "reply kind names the proof type");
+    expect(blunder.replyLen >= 1, "reply length is reported");
+    std::ostringstream blunderJson;
+    omok::writeMoveAnalysis(blunderJson, blunder);
+    expect(blunderJson.str().find("\"reply_kind\":\"" + std::string(blunder.replyKind) + "\",\"reply_len\":") !=
+           std::string::npos, "JSON carries reply_kind and reply_len");
     board.makeMove(game2[11], side);
     const auto win = analyzer->analyze(board, omok::Stone::Black, game2[12]);
     expect(win.forced == "win" && win.forcedLen > 0 && win.scoreBefore >= 999000,
            "game 2 black move 13 has proven forced win");
     expect(win.top.size() <= 3 && !win.top.empty() && win.top.front().move == win.best,
            "proven best heads bounded multipv");
+}
+
+void testAnalysisWindow() {
+    omok::BotConfig config;
+    config.analyzeMs = 1;
+    config.threads = 1;
+    const std::string request = "{\"moves\":[[7,7],[6,6],[7,8],[6,7],[7,9],[6,8]]}\n";
+    auto plies = [&](const omok::BotConfig& cfg) {
+        std::istringstream input(request);
+        std::ostringstream output, errors;
+        expect(omok::runGameAnalysis(input, output, errors, cfg) == 0, "windowed analysis runs");
+        std::vector<std::string> rows;
+        std::istringstream lines(output.str());
+        for (std::string line; std::getline(lines, line);) {
+            if (line.find("{\"ply\":") == 0) rows.push_back(line.substr(1, line.find(",\"best\"") - 1));
+        }
+        return rows;
+    };
+    config.analyzeFrom = 3;
+    const auto from = plies(config);
+    expect(from.size() == 3 && from[0].find("\"ply\":3,\"side\":\"W\"") == 0, "analyze-from skips early plies");
+    config.analyzeSide = omok::AnalyzeSide::Black;
+    const auto black = plies(config);
+    expect(black.size() == 1 && black[0].find("\"ply\":4,\"side\":\"B\"") == 0, "analyze-side filters by color");
+    config.analyzeFrom = 0;
+    config.analyzeSide = omok::AnalyzeSide::White;
+    const auto white = plies(config);
+    expect(white.size() == 3 && white[0].find("\"ply\":1,") == 0, "ply stays an absolute index");
 }
 
 void testForbiddenAndTerminal() {
@@ -247,6 +291,7 @@ int main() {
     testDefaultProtocol();
     testStreamAndTiming();
     testCriticalGame2();
+    testAnalysisWindow();
     testForbiddenAndTerminal();
     testRefutedShortlistAndImmediateLoss();
     testReviewRegressions();

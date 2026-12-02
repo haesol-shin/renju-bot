@@ -128,6 +128,23 @@ bool parseBotArgs(int argc, const char* const argv[], BotConfig& config, std::st
                 errMsg = "invalid value for --analyze-ms (expected 1..30000)";
                 return false;
             }
+        } else if (arg == "--analyze-from") {
+            if (i + 1 >= argc || !parseCliInt(argv[++i], 0, kBoardCells, config.analyzeFrom)) {
+                errMsg = "invalid value for --analyze-from (expected 0..225)";
+                return false;
+            }
+        } else if (arg == "--analyze-side") {
+            const std::string_view value = i + 1 < argc ? std::string_view(argv[++i]) : std::string_view();
+            if (value == "B") {
+                config.analyzeSide = AnalyzeSide::Black;
+            } else if (value == "W") {
+                config.analyzeSide = AnalyzeSide::White;
+            } else if (value == "both") {
+                config.analyzeSide = AnalyzeSide::Both;
+            } else {
+                errMsg = "invalid value for --analyze-side (expected B, W or both)";
+                return false;
+            }
         } else if (arg == "--multipv") {
             if (i + 1 >= argc || !parseCliInt(argv[++i], 1, kBoardCells, config.multiPv)) {
                 errMsg = "invalid value for --multipv (expected 1..225)";

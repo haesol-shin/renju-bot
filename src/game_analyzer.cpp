@@ -83,7 +83,8 @@ SearchResult GameAnalyzer::search(const Board& board, Stone side, int millisecon
     return strategy_->chooseMove(board, side, context);
 }
 
-VcfResult GameAnalyzer::prove(Board& board, Stone attacker) {
+VcfResult GameAnalyzer::prove(Board& board, Stone attacker, bool* viaVct) {
+    if (viaVct) *viaVct = false;
     tactics_.newTurn();
     VcfLimits limits{};
     const auto start = Clock::now();
@@ -94,6 +95,7 @@ VcfResult GameAnalyzer::prove(Board& board, Stone attacker) {
     limits.deadline = start + std::chrono::milliseconds(std::max(1, config_.analyzeMs / 5));
     auto proof = tactics_.findWinningVcf(board, attacker, limits);
     if (proof.found) return proof;
+    if (viaVct) *viaVct = true;
     limits.deadline = start + std::chrono::milliseconds(config_.analyzeMs);
     return tactics_.findWinningVctInPlace(board, attacker, {}, limits);
 }
@@ -166,8 +168,13 @@ MoveAnalysis GameAnalyzer::analyze(const Board& position, Stone side, Move playe
         const Stone opp = opposite(side);
         const auto after = search(board, opp, std::max(1, config_.analyzeMs / 4));
         result.scorePlayed = -after.stats.score;
-        const auto reply = prove(board, opp);
+        bool replyViaVct = false;
+        const auto reply = prove(board, opp, &replyViaVct);
         result.playedAllowsForcedLoss = reply.found;
+        if (reply.found) {
+            result.replyKind = replyViaVct ? "vct" : "vcf";
+            result.replyLen = std::max(1, static_cast<int>(reply.pv.size()));
+        }
         if (winning.found && played != winning.firstMove) {
             if (reply.found) {
                 result.playedMissedForcedWin = true;
@@ -299,6 +306,7 @@ void writeMoveAnalysis(std::ostream& out, const MoveAnalysis& a) {
     out << "],\"score_before\":" << a.scoreBefore << ",\"score_played\":" << a.scorePlayed
         << ",\"forced\":\"" << a.forced << "\",\"forced_len\":" << a.forcedLen
         << ",\"played_allows_forced_loss\":" << (a.playedAllowsForcedLoss ? "true" : "false")
+        << ",\"reply_kind\":\"" << a.replyKind << "\",\"reply_len\":" << a.replyLen
         << ",\"played_missed_forced_win\":" << (a.playedMissedForcedWin ? "true" : "false")
         << ",\"forbidden\":" << (a.forbidden ? "true" : "false")
         << ",\"book\":" << (a.book ? "true" : "false") << "}\n";
@@ -315,9 +323,16 @@ int runGameAnalysis(std::istream& in, std::ostream& out, std::ostream& err,
     GameAnalyzer analyzer(config);
     Board board;
     Stone side = Stone::Black;
+    std::size_t ply = 0;
     for (const Move move : moves) {
-        writeMoveAnalysis(out, analyzer.analyze(board, side, move));
-        out.flush();
+        const bool sideSelected =
+            config.analyzeSide == AnalyzeSide::Both ||
+            (config.analyzeSide == AnalyzeSide::Black) == (side == Stone::Black);
+        if (ply >= static_cast<std::size_t>(config.analyzeFrom) && sideSelected) {
+            writeMoveAnalysis(out, analyzer.analyze(board, side, move));
+            out.flush();
+        }
+        ++ply;
         board.makeMove(move, side);
         side = opposite(side);
     }

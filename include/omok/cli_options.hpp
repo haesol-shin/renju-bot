@@ -38,7 +38,8 @@ bool applyLevelPreset(BotConfig& config, int level) noexcept;
 // --nodes, --strength, --seed, --level, --opening, --no-book, --no-ponder, --debug, --show-board)
 // into `config` in argument order (later options override earlier ones). On failure returns false
 // and sets `errMsg`.
-// Analysis mode: --analyze, --analyze-ms 1..30000, --multipv 1..225.
+// Analysis mode: --analyze, --analyze-ms 1..30000, --multipv 1..225, --analyze-from 0..225
+// (first analyzed ply), --analyze-side B|W|both.
 bool parseBotArgs(int argc, const char* const argv[], BotConfig& config, std::string& errMsg);
 
 }  // namespace omok

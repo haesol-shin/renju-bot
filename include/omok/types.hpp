@@ -102,6 +102,8 @@ inline int defaultThreadCount() noexcept {
     return (hw >= 2U) ? static_cast<int>(hw / 2U) : 1;
 }
 
+enum class AnalyzeSide { Both, Black, White };
+
 struct BotConfig {
     std::string strategy = "best";
     int hardTimeMs = 1650;
@@ -123,6 +125,8 @@ struct BotConfig {
     bool analyze = false;
     int analyzeMs = 1650;
     int multiPv = 3;
+    int analyzeFrom = 0;  // --analyze-from: earlier plies are replayed but not analyzed.
+    AnalyzeSide analyzeSide = AnalyzeSide::Both;  // --analyze-side B|W|both.
     RuleConfig ruleConfig{};
 };
 

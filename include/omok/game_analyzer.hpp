@@ -26,6 +26,8 @@ struct MoveAnalysis {
     std::string_view forced = "none";
     int forcedLen = 0;
     bool playedAllowsForcedLoss = false;
+    std::string_view replyKind = "none";  // "vcf" or "vct" when the opponent proof was found.
+    int replyLen = 0;                      // Length of that proof in plies.
     bool playedMissedForcedWin = false;
     bool forbidden = false;
     bool book = false;
@@ -38,7 +40,7 @@ public:
 
 private:
     SearchResult search(const Board& board, Stone side, int milliseconds);
-    VcfResult prove(Board& board, Stone attacker);
+    VcfResult prove(Board& board, Stone attacker, bool* viaVct = nullptr);
 
     BotConfig config_;
     WinChecker win_;
