@@ -1,0 +1,5 @@
+name: g2_m13_win
+type: win
+expect: pass
+moves: 7,7 6,6 5,7 6,7 6,8 8,6 4,6 7,9 5,8 5,6 7,8 8,8
+good: 4,8
