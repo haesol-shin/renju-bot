@@ -22,6 +22,7 @@ Renju (15x15, RIF rules) engine and desktop app. Pure search, no machine learnin
 ### Tooling (`tools/`)
 - **Arena & SPRT**: parallel match runner (`tools/arena.py`) with pentanomial Elo, LOS, and SPRT (`scripts/sprt.ps1`).
 - **Gomocup bridge**: pbrain protocol adapter (`tools/pbrain.py`) for testing against external Gomocup engines.
+- **Loss mining**: `tools/mine_losses.py` finds the move that lost each game and writes verified regression puzzles.
 - **Rating ladder**: automated calibration suite (`tools/ladder.py`) for mapping `--strength` to Elo ratings.
 
 ## Quick Start
@@ -60,7 +61,7 @@ See [docs/spec/rules.md](docs/spec/rules.md) for full rule and protocol details.
 | `--no-ponder` | Disable background pondering during the opponent's turn |
 | `--strength <0..100>` | Continuous playing strength (`100` = full strength; `<100` scales nodes, top-K softmax, and realism) |
 | `--level <1..5>` | Five preset difficulty levels mapped onto `--strength` |
-| `--analyze` | Run position analysis mode (`--analyze-ms <1..30000>`, `--multipv <1..225>`) |
+| `--analyze` | Run position analysis mode (`--analyze-ms <1..30000>`, `--multipv <1..225>`, `--analyze-from <ply>` and `--analyze-side <B\|W\|both>` to analyze only part of the game) |
 | `--nodes <0..1000000000>` | Node budget per move; approximate under SMP, with separate tactical-stage limits (`0` = time control only) |
 | `--time-ms <50..30000>` | Hard per-move time limit in milliseconds (default: `1650`, soft: `900`) |
 
@@ -71,7 +72,7 @@ Additional options include `--soft-time-ms`, `--tt-mb`, `--strategy`, `--no-book
 Engine progression from greedy baseline through iterative deepening, bitline LUTs, VCF/VCT, and pruning is tracked quantitatively in [docs/experiments/README.md](docs/experiments/README.md).
 
 - **Self-play progression**: verified across balanced and RIF-26 opening suites with zero timeouts and zero forbidden-move fouls.
-- **External benchmark (Rapfi)**: TBD.
+- **External benchmark (Rapfi)**: run on demand, see [Measuring against Rapfi](#measuring-against-rapfi).
 
 ## Architecture
 
@@ -115,6 +116,46 @@ Shards use disjoint balanced openings and finish every scheduled game.
 The workflow summary reports test-vs-base Elo, its 95% confidence interval,
 and the SPRT verdict. Download `sprt-merged` for the summary JSON or the
 individual `sprt-shard-*` artifacts for the game logs.
+
+## Measuring against Rapfi
+
+[Rapfi](https://github.com/dotb1ue/rapfi) is a much stronger external engine, so it exposes weaknesses that
+self-play shares on both sides. It is only an opponent: nothing of it enters `include/` or `src/`.
+Run the [Rapfi match](.github/workflows/rapfi.yml) from the Actions tab:
+
+```sh
+gh workflow run rapfi.yml -f ref=main -f rapfi_ms=100,300,1000 -f shards=6 -f games_per_shard=40
+```
+
+Each Rapfi level (milliseconds per move) plays `shards` x `games_per_shard` games against our engine on its real
+1,650 ms clock (`our_args` defaults to `--threads 2`). Games run one at a time per runner so both engines get
+their CPUs. The summary reports W-L-D, score, Elo with a 95% confidence interval, and any timeout, crash,
+invalid move, or forbidden move per level. This is a measurement, not an SPRT verdict. Rapfi (GPL-3.0, release
+250615) is downloaded at run time and checked against a pinned SHA-256; it is never committed or uploaded.
+
+## Mining losses
+
+Win rate alone says nothing about why a game was lost. `tools/mine_losses.py` replays each lost game through
+`omok_bot --analyze` and finds the decisive move:
+
+```sh
+python tools/mine_losses.py arena-games.jsonl --side Ours --bot build/release/omok_bot.exe --out loss-mining
+```
+
+- The first of our plies that allows a proven VCF/VCT (`allowed_vcf`, `allowed_vct`) or misses a proven win
+  (`missed_win`) is the candidate. If that position was already lost, the previous ply is used
+  (`lost_before_horizon`). Games without a proof are only counted (`eval_drift`).
+- A candidate becomes a puzzle only after two deeper (`--verify-ms`, one thread) re-analyses agree that the
+  move loses and a safe alternative exists. Puzzles are deduplicated by board symmetry and against
+  `tests/puzzles/`.
+- Output: `puzzles/` (tests/puzzles format; `expect` is measured with `test_puzzles`), `summary.md` (counts per
+  class and game phase), and `candidates.jsonl`.
+- Timeouts, invalid moves, crashes, and forbidden moves are bug signals: those games are excluded, listed at
+  the top of the summary, and make the command exit non-zero.
+
+The Rapfi workflow runs this per level and uploads `loss-mining-<ms>` artifacts. Puzzles are added to
+`tests/puzzles/` only after a manual review. Mined games are for regression puzzles and diagnosis, never for
+fitting engine parameters.
 
 ## License
 

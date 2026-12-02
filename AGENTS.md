@@ -60,8 +60,10 @@ renju-bot/
     ├── arena.py
     ├── bridge.py
     ├── ladder.py
+    ├── mine_losses.py
     ├── pbrain.py
     ├── renju_referee.py
+    ├── rapfi_report.py
     ├── review.py
     ├── engines/
     ├── launcher/
@@ -110,6 +112,11 @@ For a local shard, run `tools/arena.py` with `--preset stc --no-sprt`,
 `--games N`, and `--opening-offset INDEX*N/2` (pass the computed integer).
 Pass the shard JSONL files to `python tools/sprt_merge.py --out merged.json`
 to report test (Bot A) versus base (Bot B).
+
+Rapfi match and loss mining: **Actions → Rapfi match and loss mining** plays our engine against a downloaded
+Rapfi and runs `tools/mine_losses.py` on the lost games. Rapfi is an opponent only (never committed, cached, or
+uploaded; checksum pinned in the workflow). Mined games feed regression puzzles and diagnosis, never engine
+parameters. Review mined puzzles before adding them to `tests/puzzles/`.
 
 ---
 

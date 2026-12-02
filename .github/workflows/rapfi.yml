@@ -1,0 +1,294 @@
+name: Rapfi match and loss mining
+
+# A measurement, not a gate: plays our engine against Rapfi (a far stronger
+# external engine) and mines the lost games for regression puzzles.
+# Rapfi (dotb1ue/rapfi, GPL-3.0) is downloaded at run time, never committed,
+# cached, or uploaded. Mined games are for puzzles and diagnosis only.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag, or commit SHA of our engine
+        required: true
+        type: string
+        default: main
+      rapfi_ms:
+        description: Comma-separated Rapfi time per move in ms (each 1-1500)
+        type: string
+        default: '100,300,1000'
+      games_per_shard:
+        description: Games per shard (positive and even)
+        type: number
+        default: 40
+      shards:
+        description: Shards per Rapfi level (1-20)
+        type: number
+        default: 6
+      our_args:
+        description: Extra command-line arguments for our engine (real 1650 ms clock)
+        type: string
+        default: '--threads 2'
+
+permissions:
+  contents: read
+
+env:
+  RAPFI_TAG: '250615'
+  RAPFI_SHA256: 1a3e24024062a153ac079060ee9589a37c6bdd1ecc54fed3908793c519594e05
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      levels: ${{ steps.matrix.outputs.levels }}
+      shards: ${{ steps.matrix.outputs.shards }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate inputs and generate the matrix
+        id: matrix
+        shell: bash
+        env:
+          RAPFI_MS: ${{ inputs.rapfi_ms }}
+          SHARDS: ${{ inputs.shards }}
+          GAMES_PER_SHARD: ${{ inputs.games_per_shard }}
+          OUR_ARGS: ${{ inputs.our_args }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import re
+          from tools.arena import DEFAULT_OPENINGS_FILE, load_openings_file
+
+          spec = os.environ['RAPFI_MS'].replace(' ', '')
+          if not re.fullmatch(r'[0-9]+(,[0-9]+)*', spec):
+              raise SystemExit('rapfi_ms must be a comma-separated list of integers')
+          levels = [int(x) for x in spec.split(',')]
+          if len(set(levels)) != len(levels) or not all(1 <= x <= 1500 for x in levels):
+              raise SystemExit('rapfi_ms values must be distinct integers in [1, 1500]')
+          if not re.fullmatch(r'[A-Za-z0-9 _.=:-]*', os.environ['OUR_ARGS']):
+              raise SystemExit('our_args may only contain letters, digits, spaces and _.=:-')
+          try:
+              shards = int(os.environ['SHARDS'])
+              games = int(os.environ['GAMES_PER_SHARD'])
+          except ValueError as exc:
+              raise SystemExit(f'Invalid numeric input: {exc}') from None
+          if not 1 <= shards <= 20:
+              raise SystemExit('shards must be an integer in [1, 20]')
+          if games <= 0 or games % 2:
+              raise SystemExit('games_per_shard must be a positive even integer')
+          if len(levels) * shards > 256:
+              raise SystemExit('rapfi_ms levels x shards must not exceed 256 jobs')
+          pairs = shards * games // 2
+          openings = len(load_openings_file(DEFAULT_OPENINGS_FILE))
+          if pairs > min(2000, openings):
+              raise SystemExit(f'{pairs} opening pairs requested; at most {min(2000, openings)} are available')
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+              print(f'levels={json.dumps(levels)}', file=output)
+              print(f'shards={json.dumps(list(range(shards)))}', file=output)
+          PY
+
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - name: Build the Release engine
+        run: |
+          & ./scripts/build.ps1 -Config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Path bots
+          Copy-Item build/release/omok_bot.exe bots/omok_bot.exe
+          Copy-Item build/release/test_puzzles.exe bots/test_puzzles.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: engine-ours
+          path: bots/*.exe
+          if-no-files-found: error
+          overwrite: true
+
+  play:
+    needs: [prepare, build]
+    runs-on: windows-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        level: ${{ fromJSON(needs.prepare.outputs.levels) }}
+        shard: ${{ fromJSON(needs.prepare.outputs.shards) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: engine-ours
+          path: bots
+      - name: Download pinned Rapfi and verify its checksum
+        shell: pwsh
+        run: |
+          $url = "https://github.com/dotb1ue/rapfi/releases/download/$env:RAPFI_TAG/Rapfi-engine.7z"
+          Invoke-WebRequest -Uri $url -OutFile Rapfi-engine.7z
+          $hash = (Get-FileHash Rapfi-engine.7z -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -ne $env:RAPFI_SHA256) { throw "Rapfi archive checksum mismatch: $hash" }
+          7z x Rapfi-engine.7z -otools/engines/rapfi -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Pick the Rapfi build this CPU can run
+        shell: bash
+        run: |
+          python - <<'PY'
+          import glob
+          import os
+          import queue
+          import re
+          import subprocess
+          import threading
+
+          def answers(exe):
+              proc = subprocess.Popen([exe], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=subprocess.DEVNULL, text=True, cwd=os.path.dirname(exe))
+              lines = queue.Queue()
+              threading.Thread(target=lambda: [lines.put(x) for x in proc.stdout], daemon=True).start()
+              try:
+                  proc.stdin.write('START 15\nINFO rule 4\nINFO timeout_turn 500\nBEGIN\n')
+                  proc.stdin.flush()
+                  while True:
+                      if re.fullmatch(r'\d+,\d+', lines.get(timeout=20).strip()):
+                          return True
+              except (OSError, queue.Empty):
+                  return False
+              finally:
+                  proc.kill()
+
+          for variant in ('avx2', 'sse'):
+              found = glob.glob(f'tools/engines/rapfi/**/pbrain-rapfi-windows-{variant}.exe', recursive=True)
+              if found and answers(os.path.abspath(found[0])):
+                  with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as env:
+                      print(f'RAPFI_EXE={os.path.abspath(found[0])}', file=env)
+                  print(f'Using Rapfi {variant}')
+                  break
+          else:
+              raise SystemExit('no runnable Rapfi build found')
+          PY
+      - name: Play the games
+        shell: bash
+        env:
+          LEVEL: ${{ matrix.level }}
+          SHARD: ${{ matrix.shard }}
+          GAMES_PER_SHARD: ${{ inputs.games_per_shard }}
+          OUR_ARGS: ${{ inputs.our_args }}
+        run: |
+          offset=$((SHARD * GAMES_PER_SHARD / 2))
+          # One game at a time: our 2 search threads (plus pondering) and Rapfi's single
+          # thread share the 4 vCPUs without starving each other.
+          python tools/arena.py --preset ltc --no-sprt --workers 1 \
+            --bot-a bots/omok_bot.exe --name-a Ours --args-a="$OUR_ARGS" \
+            --bot-b "$RAPFI_EXE" --name-b Rapfi --protocol-b pbrain \
+            --pbrain-timeout-ms "$LEVEL" \
+            --games "$GAMES_PER_SHARD" --opening-offset "$offset" \
+            --out "rapfi-$LEVEL-$SHARD.jsonl"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rapfi-${{ matrix.level }}-${{ matrix.shard }}
+          path: rapfi-${{ matrix.level }}-${{ matrix.shard }}.jsonl
+          if-no-files-found: warn
+          overwrite: true
+
+  merge:
+    needs: [prepare, play]
+    if: always() && needs.prepare.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: rapfi-*
+          path: games
+          merge-multiple: true
+      - name: Report results per Rapfi level
+        shell: bash
+        env:
+          LEVELS: ${{ needs.prepare.outputs.levels }}
+        run: |
+          shopt -s nullglob
+          {
+            echo '## Our engine vs Rapfi'
+            echo
+            echo 'Measurement only (no SPRT verdict). Ours = Bot A on the real 1650 ms clock.'
+            echo
+            first=--header
+            for level in $(python -c 'import json,os; print(*json.loads(os.environ["LEVELS"]))'); do
+              python tools/rapfi_report.py $first --rapfi-ms "$level" games/rapfi-"$level"-*.jsonl
+              first=
+            done
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+  mine:
+    needs: [prepare, build, play]
+    if: always() && needs.build.result == 'success' && needs.play.result != 'skipped'
+    runs-on: windows-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        level: ${{ fromJSON(needs.prepare.outputs.levels) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: engine-ours
+          path: bots
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: rapfi-${{ matrix.level }}-*
+          path: games
+          merge-multiple: true
+      - name: Mine lost games
+        if: hashFiles('games/*.jsonl') != ''
+        shell: bash
+        env:
+          LEVEL: ${{ matrix.level }}
+        run: |
+          # Three single-thread analyses in parallel on 4 vCPUs.
+          python tools/mine_losses.py games --side Ours --bot bots/omok_bot.exe \
+            --analyze-ms 500 --verify-ms 5000 --jobs 3 --max-games 60 \
+            --out "loss-mining-$LEVEL"
+      - name: Publish the mining summary
+        if: always()
+        shell: bash
+        env:
+          LEVEL: ${{ matrix.level }}
+        run: |
+          if [ -f "loss-mining-$LEVEL/summary.md" ]; then
+            { echo "### Loss mining vs Rapfi at $LEVEL ms"; echo; cat "loss-mining-$LEVEL/summary.md"; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: loss-mining-${{ matrix.level }}
+          path: loss-mining-${{ matrix.level }}
+          if-no-files-found: warn
+          overwrite: true
