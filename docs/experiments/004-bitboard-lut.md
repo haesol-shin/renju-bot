@@ -3,6 +3,7 @@
 - **Date**: 2026-11-30
 - **Test Subject**: `v4_exp004` (bitlines + LUT + inline `Board` + `<bit>` candidate iteration) vs baseline `v4_base` (final `v4` binary from `EXP-003`)
 - **Build**: `Release` (MSVC C++20 `/W4` 0 warnings, single-threaded, 100% portable standard C++20)
+- **Historical record**: the original local executables are not distributed.
 
 ---
 
@@ -40,6 +41,8 @@
 ---
 
 ## 3. Arena Setup
+
+This is the original command, not a recipe for a fresh checkout.
 
 ```powershell
 python tools/arena.py `

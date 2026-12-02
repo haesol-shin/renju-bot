@@ -3,6 +3,7 @@
 - **Date**: 2026-11-30
 - **Test Subject**: `v6_exp009` (`--no-book` pure engine comparison) vs baseline `v5_exp008` (`build/baseline/omok_bot_v5_exp008.exe`)
 - **Build**: `Release` (CMake IPO/LTO, MSVC C++20 `/W4` 0 warnings, single-threaded, 100% portable standard C++20, 0% ML/NN)
+- **Historical record**: the original local executables are not distributed.
 
 ---
 

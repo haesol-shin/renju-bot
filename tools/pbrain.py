@@ -10,8 +10,7 @@ Rule: `INFO rule 4` = Renju (the engine enforces black's forbidden moves itself;
 arena referee still validates every move).
 
 Put external engines under tools/engines/ (git-ignored) and run e.g.
-    python tools/arena.py --bot-a build/omok.exe --bot-b tools/engines/rapfi/pbrain-rapfi.exe \
-        --protocol-b pbrain --games 2 --opening-mode none
+    python tools/arena.py --bot-a build/release/omok_bot.exe --bot-b tools/engines/rapfi/pbrain-rapfi.exe --protocol-b pbrain --games 2 --opening-mode none
 """
 
 from __future__ import annotations

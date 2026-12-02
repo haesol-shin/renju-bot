@@ -39,7 +39,7 @@ int main(int argc, char* argv[]) {
         omok::GameEngine engine(config.ruleConfig, winChecker, renjuChecker, io,
                                 std::move(strategy));
 
-        // Zero-arg grading mode registers NO observers to guarantee zero stdout/stderr pollution.
+        // Keep the default move protocol free of diagnostic output.
         if (config.debug) {
             engine.addObserver(std::make_unique<omok::StderrMetricsObserver>(std::cerr));
         }

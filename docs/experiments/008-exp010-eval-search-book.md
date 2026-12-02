@@ -3,6 +3,7 @@
 - **Date**: 2026-11-30
 - **Test Subject**: sequential A/B tests against baseline `v6_exp009` (`build/baseline/omok_bot_v6_exp009.exe`)
 - **Build**: `Release` (CMake IPO/LTO, MSVC C++20 `/W4` 0 warnings, single-threaded, standard C++20, 0% ML/NN)
+- **Historical record**: the original local executables are not distributed.
 
 ---
 

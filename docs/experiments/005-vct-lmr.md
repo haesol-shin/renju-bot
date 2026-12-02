@@ -3,6 +3,7 @@
 - **Date**: 2026-11-30
 - **Test Subject**: `v4_exp005` (1-Step attack VCT + tiered LMR) vs baseline `v4_exp004`
 - **Build**: `Release` (MSVC C++20 `/W4` 0 warnings, single-threaded, portable C++20)
+- **Historical record**: the original local executables are not distributed.
 
 ---
 

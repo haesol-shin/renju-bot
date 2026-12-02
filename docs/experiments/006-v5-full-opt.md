@@ -3,6 +3,7 @@
 - **Date**: 2026-11-30
 - **Test Subject**: `v5_exp008` vs baseline `v4_base` (final `v4` binary from `EXP-003`)
 - **Build**: `Release` (CMake standard IPO/LTO, MSVC C++20 `/W4` 0 warnings, single-threaded, 100% portable standard C++20, 0% ML/NN)
+- **Historical record**: the original local executables are not distributed.
 
 ---
 

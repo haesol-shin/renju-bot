@@ -18,7 +18,7 @@ This repository maintains the public 15x15 Renju (RIF standard) C++20 engine, de
 5. **Standard I/O Protocol**:
    - Keep `stdout` output strictly fixed at `COMP, r, c`.
    - Parse both `PLAYER, r, c` and `PLAYER: r, c` from `stdin`.
-   - Write debug/analysis metadata only to `stderr` (when enabled via CLI flags) so the protocol stream is never polluted.
+   - In move-protocol mode, send optional debug and board output only to `stderr`. The separate `--analyze` mode writes JSON Lines to `stdout` instead of move-protocol messages.
 6. **Core Isolation**: `include/` and `src/` must compile standalone with standard C++20 and zero external libraries. Keep the launcher, web UI, arena, bridge, and external engine adapters strictly under `tools/`.
 7. **Code Quality**: C++20 compliant with zero compiler warnings (`/W4` / `-Wall -Wextra`).
 
@@ -73,6 +73,10 @@ renju-bot/
 
 ## 3. Build, Test, and SPRT
 
+On Windows, use PowerShell 7, Visual Studio Build Tools with the C++ workload,
+CMake, and Ninja. CTest runs tactical puzzles with a fixed node budget and one
+thread. The production-clock puzzle check is separate and intended for Release.
+
 ```powershell
 # Debug build + C++ unit tests
 pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Test
@@ -83,6 +87,9 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Test -Run
 # Release build + tests (for benchmarks / arena matches)
 pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Config Release -Test
 
+# Optional production-clock puzzle check (Release only)
+.\build\release\test_puzzles.exe --production-clock
+
 # Clean build
 pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Clean -Test
 
@@ -90,12 +97,12 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Clean -Test
 python -m unittest discover -s tools -p "test_*.py"
 
 # SPRT (STC: fixed nodes, LTC: real-time 1,650 ms limit)
-pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/sprt.ps1 -Base <base.exe> -Test <test.exe> -Preset stc
-pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/sprt.ps1 -Base <base.exe> -Test <test.exe> -Preset ltc
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/sprt.ps1 -Base .\base.exe -Test .\test.exe -Preset stc
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/sprt.ps1 -Base .\base.exe -Test .\test.exe -Preset ltc
 ```
 
 For distributed STC, open **Actions → Distributed SPRT → Run workflow**
-or run `gh workflow run sprt.yml -f base_ref=main -f test_ref=<ref>`.
+or run `gh workflow run sprt.yml -f base_ref=main -f test_ref=my-branch`.
 Choose 1–20 shards and a positive even `games_per_shard` (defaults:
 16 × 120). The total opening pairs must fit `tools/openings/balanced.txt`.
 For a local shard, run `tools/arena.py` with `--preset stc --no-sprt`,

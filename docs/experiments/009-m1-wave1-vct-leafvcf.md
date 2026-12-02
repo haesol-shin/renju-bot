@@ -1,8 +1,8 @@
-# EXP-011: M1 Wave1 Tactical Safety (VCF/VCT Fixes + Multi-Step VCT, Leaf VCF Rejected)
+# EXP-011: Multi-Step VCT and Tactical Safety (Leaf VCF Rejected)
 
 - **Date**: 2026-12-02
-- **Commit**: `1eca456` (`feat(m1-wave1)`)
-- **Test Subject**: `test = m1w1` (built from commit `1eca456`) vs baseline `base = v6_exp010`
+- **Historical record**: the original revision `1eca456` and baseline binary are unavailable in the public repository.
+- **Test Subject**: multi-step VCT and tactical safety changes vs the EXP-010 baseline (`v6_exp010`)
 - **Build**: `Release` (IPO/LTO, static CRT `/MT`, single-threaded, standard C++20, 0% ML/NN)
 
 ---
@@ -35,7 +35,7 @@ In game review analysis, our bot lost 2 out of 2 games. In the losing positions,
 
 - Enabling leaf VCF roughly halved NPS and caused the game-blunder puzzle to fail.
 - Batch evaluation across 42 positions showed no reduction in blunders.
-- Conclusion: keep the code in this commit but disable it with **`kEnableLeafVcf = false`**. Re-evaluate after E5.
+- Conclusion: retain the leaf VCF implementation but keep it disabled (`kEnableLeafVcf = false`) for this comparison.
 
 ---
 
@@ -78,15 +78,14 @@ In game review analysis, our bot lost 2 out of 2 games. In the losing positions,
 
 ## 7. Analysis and Conclusion
 
-- **No Playing Strength Gain Detected**: there is no evidence that `m1w1` outperforms `v6_exp010` in match win rate; the negative point estimate (-5.2 Elo) includes 0 in its 95% CI, failing to reject H0.
-- **Statistical Power Limit**: ~85% (342/403) of pentanomial pairs were WL/DD (1:1 splits), leaving little between-pair information due to limited opening diversity. A broader opening book is being prepared in Q5.
+- **No Playing Strength Gain Detected**: the Elo estimate (-5.2) includes 0 in its 95% CI, failing to reject H0.
+- **Statistical Power Limit**: ~85% (342/403) of pentanomial pairs were WL/DD (1:1 splits), leaving little between-pair information. A more diverse opening suite could reduce this concentration.
 - **Tactical Improvement Verified, Match Gain Unverified**: multi-step VCT cut `g2_m13_win` solve time from 1000 ms -> 88 ms with 0 refutations in soundness fuzzing, but did not translate to higher match win rate yet.
 - **Time Overhead**: average move time increased from 155.3 ms -> 188.9 ms (~+33.6 ms).
 
 ---
 
-## 8. Next Actions
+## 8. Follow-Up Proposed at the Time
 
-1. **E3**: integrate root safety checks (verify opponent forced wins for top candidates), then run LTC SPRT.
-2. **Q5**: finish the diverse opening suite and re-measure statistical power (reduce 1:1 pair bias).
-3. **Leaf VCF**: re-evaluate after E5; keep `kEnableLeafVcf = false` until then.
+1. Verify whether the opponent has a forced win for each leading root candidate, then run production-clock SPRT.
+2. Use a more diverse opening suite and check whether fewer game pairs split 1:1.
