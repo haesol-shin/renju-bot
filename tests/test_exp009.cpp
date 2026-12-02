@@ -1,6 +1,7 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <initializer_list>
 #include <iostream>
 #include <memory>
 #include <random>
@@ -300,18 +301,11 @@ void testOpeningBook() {
         EXPECT(book.choose(board, Stone::Black, renju) == (Move{7, 7}));
     }
 
-    // Every D4 image of every book position (plies 1..4) answers with the image of the reply.
-    const std::vector<std::vector<Move>> baseLines = {
-        {{7, 7}},
-        {{7, 7}, {6, 6}},
-        {{7, 7}, {7, 8}},
-        {{7, 7}, {6, 6}, {7, 5}},
-        {{7, 7}, {7, 8}, {9, 8}},
-        {{7, 7}, {7, 8}, {6, 8}},
-        {{7, 7}, {7, 8}, {6, 9}},
-        {{7, 7}, {6, 6}, {7, 5}, {7, 6}},
-        {{7, 7}, {7, 8}, {9, 8}, {8, 9}},
-    };
+    // Every D4 image of every book position (plies 1..6) answers with the image of the reply.
+    std::vector<std::vector<Move>> baseLines = {{{7, 7}}};
+    for (const auto& bl : omok::OpeningBook::lines()) {
+        baseLines.emplace_back(bl.history.begin(), bl.history.begin() + bl.len);
+    }
     for (const auto& line : baseLines) {
         Board base;
         for (std::size_t i = 0; i < line.size(); ++i) {
@@ -363,11 +357,86 @@ void testOpeningBook() {
         EXPECT(book.choose(b2, Stone::White, renju) == (Move{11, 4}));
     }
 
-    // Beyond the book range (5 moves played): no answer.
+    // Beyond the book range (7 moves played): no answer.
     {
         Board board;
-        place(board, {{7, 7}, {7, 9}, {5, 5}}, {{6, 6}, {8, 8}});
+        const std::vector<Move> seq = {{7, 7}, {6, 7}, {6, 8}, {7, 8}, {8, 9}, {5, 5}, {9, 9}};
+        for (std::size_t i = 0; i < seq.size(); ++i) {
+            board.makeMove(seq[i], (i % 2 == 0) ? Stone::Black : Stone::White);
+        }
         EXPECT(!book.choose(board, Stone::White, renju).isValid());
+    }
+
+    // Table integrity: legal replay (no Black forbidden move, reply legal for its mover),
+    // no two lines that are D4 images of each other (duplicate or conflicting reply).
+    {
+        const auto lines = omok::OpeningBook::lines();
+        EXPECT(lines.size() >= 40);
+        bool replayLegal = true;
+        for (const auto& bl : lines) {
+            Board b;
+            for (int i = 0; i <= bl.len; ++i) {
+                const Move m = (i < bl.len) ? bl.history[static_cast<std::size_t>(i)] : bl.reply;
+                const Stone who = (i % 2 == 0) ? Stone::Black : Stone::White;
+                replayLegal = replayLegal && m.isValid() && b.isEmpty(m) &&
+                              !(who == Stone::Black && renju.isForbidden(b, m, who));
+                if (!replayLegal) {
+                    break;
+                }
+                b.makeMove(m, who);
+            }
+        }
+        EXPECT(replayLegal);
+
+        bool noOverlap = true;
+        for (std::size_t x = 0; x < lines.size(); ++x) {
+            for (std::size_t y = x + 1; y < lines.size(); ++y) {
+                if (lines[x].len != lines[y].len) {
+                    continue;
+                }
+                for (int t = 0; t < omok::OpeningBook::kSymmetryCount; ++t) {
+                    bool same = true;
+                    for (int i = 0; i < lines[x].len && same; ++i) {
+                        same = omok::OpeningBook::transform(
+                                   lines[x].history[static_cast<std::size_t>(i)], t) ==
+                               lines[y].history[static_cast<std::size_t>(i)];
+                    }
+                    noOverlap = noOverlap && !same;
+                }
+            }
+        }
+        EXPECT(noOverlap);
+    }
+
+    // Standard-pattern geometry (H8 = (7,7), row r = 15 - number): as Black, a direct White
+    // reply H9 gets Kagetsu (I9) and a diagonal one gets Hogetsu (I7); then the D4 line
+    // H8 H9 I9 I8 -> J7 and the I7 line H8 I9 I7 G9 -> J7 are followed.
+    {
+        const auto sq = [](char col, int row) { return Move{15 - row, col - 'A'}; };
+        const auto play = [&](std::initializer_list<Move> seq) {
+            Board b;
+            std::size_t i = 0;
+            for (const Move m : seq) {
+                b.makeMove(m, (i++ % 2 == 0) ? Stone::Black : Stone::White);
+            }
+            return b;
+        };
+        EXPECT(sq('H', 8) == (Move{7, 7}));
+        EXPECT(book.choose(play({sq('H', 8), sq('H', 9)}), Stone::Black, renju) == sq('I', 9));
+        EXPECT(book.choose(play({sq('H', 8), sq('I', 9)}), Stone::Black, renju) == sq('I', 7));
+        EXPECT(book.choose(play({sq('H', 8), sq('H', 9), sq('I', 9), sq('I', 8)}), Stone::Black,
+                           renju) == sq('J', 7));
+        EXPECT(book.choose(play({sq('H', 8), sq('I', 9), sq('I', 7), sq('G', 9)}), Stone::Black,
+                           renju) == sq('J', 7));
+        // White: D4 -> W4 I8, I7 -> W4 G9 (strongest defences).
+        EXPECT(book.choose(play({sq('H', 8), sq('H', 9), sq('I', 9)}), Stone::White, renju) ==
+               sq('I', 8));
+        EXPECT(book.choose(play({sq('H', 8), sq('I', 9), sq('I', 7)}), Stone::White, renju) ==
+               sq('G', 9));
+        // A mirrored image (columns flipped) of the D4 line answers with the mirrored reply.
+        const auto mir = [](Move m) { return Move{m.r, 14 - m.c}; };
+        EXPECT(book.choose(play({mir(sq('H', 8)), mir(sq('H', 9)), mir(sq('I', 9))}),
+                           Stone::White, renju) == mir(sq('I', 8)));
     }
 
     // Unknown ply-2 line: no answer (search takes over).
