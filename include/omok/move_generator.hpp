@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "omok/board.hpp"
+#include "omok/pattern4.hpp"
 #include "omok/renju_rule_checker.hpp"
 #include "omok/types.hpp"
 #include "omok/win_checker.hpp"
@@ -43,6 +44,25 @@ public:
     int heuristicMoveScore(const Board& board, Move m, Stone sideToMove) const noexcept;
 
 private:
+    // Per-side-to-move LUT handles (fetched once per generation call).
+    struct Pattern4Context {
+        const pattern4::LineLut* own = nullptr;
+        const pattern4::LineLut* opp = nullptr;
+        const pattern4::CellGradeLut* ownGrade = nullptr;
+        const pattern4::CellGradeLut* oppGrade = nullptr;
+        bool ownForbidden = false;
+        bool oppForbidden = false;
+        Stone side = Stone::Empty;
+    };
+
+    Pattern4Context makeContext(Stone sideToMove) const noexcept;
+
+    // Pattern4 move score (historical scale). `illegal` is set when the move is provably forbidden
+    // for the forbidden colour (overline, 4-4, verified 3-3). `legalityKnown` = the caller already
+    // ran RenjuRuleChecker on the move, so 3-3 candidates need no extra verification.
+    int scoreCell(const Board& board, int r, int c, const Pattern4Context& ctx, bool legalityKnown,
+                  bool& illegal) const noexcept;
+
     static int evaluateDirectionalPotential(const Board& board, Move m, Stone stone,
                                             bool forbidOverline) noexcept;
 
