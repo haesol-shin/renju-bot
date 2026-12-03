@@ -28,7 +28,7 @@ Renju (15x15, RIF rules) engine and desktop app. Pure search, no machine learnin
 ## Quick Start
 
 ### Users (Windows)
-No Windows binary has been published on [GitHub Releases](https://github.com/haesol-shin/renju-bot/releases) yet. To try the app now, build the engine as shown below and run `python -m tools.server.app --open`.
+Download `Omok.exe` from the [latest release](https://github.com/haesol-shin/renju-bot/releases/latest) and double-click it; the game opens in your browser. If SmartScreen warns on first run, choose More info, then Run anyway. Some school or company networks block the temporary Cloudflare links used by online rooms.
 
 ### Developers
 On Windows, install PowerShell 7 (`pwsh`), Visual Studio 2022 or Build Tools with the Desktop development with C++ workload (MSVC and Windows SDK), CMake, and Ninja. Install Python 3.12+ to run the tooling or web UI.
