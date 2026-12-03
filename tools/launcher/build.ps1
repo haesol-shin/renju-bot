@@ -1,7 +1,7 @@
 <#
 Builds Omok.exe (Nuitka onefile) from tools/launcher/main.py.
   pwsh -NoProfile -ExecutionPolicy Bypass -File tools/launcher/build.ps1 [-Engine path\omok_bot.exe] [-Version 1.0.0.0] [-Icon path\icon.ico] [-NoBundle] [-Console]
-Nuitka + zstandard are installed into a private venv (build/launcher/venv) if the current python lacks them.
+Nuitka, zstandard and pywebview (WebView2 app window) are installed into a private venv (build/launcher/venv) if the current python lacks them.
 Static UI files are minified into build/launcher/static-min/ at build time without modifying tools/server/static/.
 Output: build/launcher/dist/Omok.exe
 #>
@@ -22,19 +22,19 @@ New-Item -ItemType Directory -Force -Path $Dist | Out-Null
 $sys = (Get-Command python -ErrorAction SilentlyContinue)
 if (-not $sys) { throw "python not found. Install Python 3.8+ (python.org) and retry." }
 $py = $sys.Source
-& $py -c "import nuitka, zstandard" 2>$null
+& $py -c "import nuitka, zstandard, webview" 2>$null
 if ($LASTEXITCODE -ne 0) {
     $venv = Join-Path $Out "venv"
     if (-not (Test-Path "$venv\Scripts\python.exe")) {
-        Write-Host "Nuitka/zstandard not installed; creating venv at $venv"
+        Write-Host "Nuitka/zstandard/pywebview not installed; creating venv at $venv"
         & $py -m venv $venv
-        if ($LASTEXITCODE -ne 0) { throw "venv creation failed. Manual: pip install nuitka ordered-set zstandard" }
+        if ($LASTEXITCODE -ne 0) { throw "venv creation failed. Manual: pip install nuitka ordered-set zstandard pywebview" }
     }
     $py = "$venv\Scripts\python.exe"
-    & $py -c "import nuitka, zstandard" 2>$null
+    & $py -c "import nuitka, zstandard, webview" 2>$null
     if ($LASTEXITCODE -ne 0) {
-        & $py -m pip install --quiet nuitka ordered-set zstandard
-        if ($LASTEXITCODE -ne 0) { throw "pip install nuitka/zstandard failed." }
+        & $py -m pip install --quiet nuitka ordered-set zstandard pywebview
+        if ($LASTEXITCODE -ne 0) { throw "pip install nuitka/zstandard/pywebview failed." }
     }
 }
 
@@ -190,7 +190,7 @@ $excludeModules = @(
     "tkinter", "_tkinter", "turtle", "turtledemo", "idlelib",
     "unittest", "test", "doctest", "pydoc", "pydoc_data", "pdb", "bdb",
     "cmd", "code", "codeop", "trace", "tracemalloc", "cProfile", "profile",
-    "pstats", "timeit", "tabnanny", "py_compile", "compileall", "dis",
+    "pstats", "timeit", "tabnanny", "py_compile", "compileall",
     "multiprocessing", "_multiprocessing", "concurrent.futures.process",
     "decimal", "_decimal", "fractions", "statistics", "cmath",
     "bz2", "_bz2", "lzma", "_lzma", "tarfile", "zipfile",
@@ -199,13 +199,13 @@ $excludeModules = @(
     "asyncio", "curses", "venv", "ensurepip", "pip", "distutils", "lib2to3",
     "setuptools", "pkg_resources",
     "ftplib", "imaplib", "poplib", "smtplib", "telnetlib", "nntplib",
-    "mailbox", "wsgiref", "cgi", "cgitb", "difflib", "pickletools",
+    "mailbox", "cgi", "cgitb", "difflib", "pickletools",
     "logging.handlers", "logging.config",
     "wmi", "_wmi"
 )
 
 $nuitkaArgs = @(
-    "-m", "nuitka", "--onefile", "--assume-yes-for-downloads", "--remove-output",
+    "-m", "nuitka", "--onefile", "--assume-yes-for-downloads", "--remove-output", "--enable-plugin=pywebview",
     "--output-dir=$Dist", "--output-filename=Omok.exe",
     "--python-flag=no_docstrings", "--python-flag=no_asserts", "--python-flag=no_site",
     "--include-windows-runtime-dlls=yes",
@@ -214,6 +214,7 @@ $nuitkaArgs = @(
     "--include-data-files=$Repo\tools\bridge.py=tools/bridge.py",
     "--include-data-files=$Repo\tools\review_calibration.json=tools/review_calibration.json",
     "--include-data-files=$Repo\tools\ladder_ratings.json=tools/ladder_ratings.json",
+    "--include-data-files=$Repo\tools\launcher\omok.ico=omok.ico",
     "--include-data-files=$Repo\LICENSE=LICENSE",
     "--company-name=Omok", "--product-name=Omok",
     "--file-description=Omok 15x15 Renju Bot & Web Analysis Launcher",

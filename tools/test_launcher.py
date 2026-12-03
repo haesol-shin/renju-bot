@@ -1,12 +1,15 @@
-"""Regression tests for desktop bundle upgrades and tunnel binary trust."""
+"""Regression tests for desktop bundle upgrades, window shell selection and tunnel binary trust."""
 from __future__ import annotations
 
+import base64
 import contextlib
 import io
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -56,6 +59,150 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual(launcher.main(["--license"]), 0)
         appdata.assert_not_called()
         self.assertEqual(out.getvalue(), (Path(__file__).resolve().parents[1] / "LICENSE").read_text(encoding="utf-8"))
+
+
+class FakeServer:
+    server_address = ("127.0.0.1", 4321)
+
+    def __init__(self):
+        self.stopped = threading.Event()
+        self.heartbeat_hook = None
+        self.shutdown_rooms = mock.Mock()
+        self.server_close = mock.Mock()
+
+    def serve_forever(self, poll_interval=0.5):
+        self.stopped.wait(10)
+
+    def shutdown(self):
+        self.stopped.set()
+
+
+class LauncherShellTests(unittest.TestCase):
+    def test_choose_ui(self):
+        cases = [
+            (dict(no_browser=True, force_browser=False, window_available=True), "none"),
+            (dict(no_browser=False, force_browser=True, window_available=True), "browser"),
+            (dict(no_browser=False, force_browser=False, window_available=False), "browser"),
+            (dict(no_browser=False, force_browser=False, window_available=True), "window"),
+        ]
+        for kwargs, expected in cases:
+            with self.subTest(**kwargs):
+                self.assertEqual(launcher.choose_ui(**kwargs), expected)
+
+    def test_pick_port_keeps_the_origin_stable_unless_busy(self):
+        self.assertEqual(launcher.pick_port(5555), 5555)
+        with socket.socket() as holder:
+            holder.bind(("127.0.0.1", 0))
+            busy = holder.getsockname()[1]
+            with mock.patch.object(launcher, "DEFAULT_PORT", busy):
+                self.assertEqual(launcher.pick_port(0), 0)
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            free = probe.getsockname()[1]
+        with mock.patch.object(launcher, "DEFAULT_PORT", free):
+            self.assertEqual(launcher.pick_port(0), free)
+
+    def run_main(self, args, shell):
+        """Runs main() against a fake server; returns (exit code, server, webbrowser.open mock, temp root)."""
+        server = FakeServer()
+        with tempfile.TemporaryDirectory() as td, \
+                mock.patch.object(launcher, "data_dir", return_value=Path(td)), \
+                mock.patch.object(launcher, "SingleInstance", return_value=mock.Mock(already=False)), \
+                mock.patch.object(launcher, "load_shell", return_value=shell) as load, \
+                mock.patch.object(launcher, "FIRST_TAB_TIMEOUT", 0.05), \
+                mock.patch.object(launcher.webbrowser, "open") as opened, \
+                mock.patch("tools.server.app.create_server", return_value=server), \
+                mock.patch.object(tunnel, "CloudflareTunnelManager"), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            code = launcher.main(["--console-log", *args])
+            return code, server, opened, load, Path(td)
+
+    def test_window_mode_ends_with_the_window_and_skips_the_browser(self):
+        shell = mock.Mock()
+        code, server, opened, _, _ = self.run_main([], shell)
+        self.assertEqual(code, 0)
+        shell.run.assert_called_once()
+        url, storage, icon = shell.run.call_args.args
+        self.assertEqual(url, "http://127.0.0.1:4321/")
+        self.assertEqual(storage.name, "webview")
+        self.assertEqual(icon.name, "omok.ico")
+        opened.assert_not_called()
+        self.assertTrue(server.stopped.is_set(), "server stops when the window closes")
+        self.assertIsNone(server.heartbeat_hook, "no tab heartbeat in window mode")
+
+    def test_window_failure_falls_back_to_the_browser(self):
+        shell = mock.Mock()
+        shell.run.side_effect = RuntimeError("WebView2 failed")
+        code, server, opened, _, _ = self.run_main([], shell)
+        self.assertEqual(code, 0)
+        opened.assert_called_once_with("http://127.0.0.1:4321/")
+        self.assertTrue(server.stopped.is_set())
+
+    def test_missing_webview_runtime_uses_the_browser(self):
+        code, _, opened, _, _ = self.run_main([], None)
+        self.assertEqual(code, 0)
+        opened.assert_called_once_with("http://127.0.0.1:4321/")
+
+    def test_browser_flag_never_loads_the_window_module(self):
+        shell = mock.Mock()
+        _, _, opened, load, _ = self.run_main(["--browser"], shell)
+        load.assert_not_called()
+        shell.run.assert_not_called()
+        opened.assert_called_once_with("http://127.0.0.1:4321/")
+
+    def test_no_browser_opens_nothing(self):
+        shell = mock.Mock()
+        _, _, opened, load, _ = self.run_main(["--no-browser"], shell)
+        load.assert_not_called()
+        shell.run.assert_not_called()
+        opened.assert_not_called()
+
+    def test_browser_and_no_browser_conflict(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            launcher.main(["--browser", "--no-browser"])
+
+
+class WindowApiTests(unittest.TestCase):
+    def setUp(self):
+        from tools.launcher import window
+        self.window = window
+        self.td = tempfile.TemporaryDirectory()
+        self.addCleanup(self.td.cleanup)
+        self.dialog = mock.Mock()
+        self.api = window.WindowApi(Path(self.td.name))
+        self.api._attach(mock.Mock(create_file_dialog=self.dialog))
+        patcher = mock.patch.dict(sys.modules, {"webview": mock.Mock(SAVE_DIALOG=30)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_fit_window(self):
+        self.assertEqual(self.window.fit_window(1920, 1040), (1366, 768, False))
+        self.assertEqual(self.window.fit_window(1366, 728), (1366, 728, True))
+        self.assertEqual(self.window.fit_window(1093, 550), (1093, 550, True))
+
+    def test_safe_filename_keeps_only_known_types_and_bare_names(self):
+        safe = self.window.safe_filename
+        self.assertEqual(safe("omok-games-AB12.json"), "omok-games-AB12.json")
+        self.assertEqual(safe("..\\..\\evil\\run.bat"), "run.bat")
+        self.assertEqual(safe("a?b*.png"), "a_b_.png")
+        for bad in ("tool.exe", "noext", "", ".json", None, 5):
+            self.assertIsNone(safe(bad), bad)
+
+    def test_save_file_writes_the_chosen_path(self):
+        target = Path(self.td.name) / "picked.json"
+        self.dialog.return_value = str(target)
+        result = self.api.save_file("game.json", base64.b64encode("{\"기보\": 1}".encode()).decode())
+        self.assertEqual(result, {"ok": True, "path": str(target)})
+        self.assertEqual(target.read_text(encoding="utf-8"), "{\"기보\": 1}")
+        self.assertEqual(self.dialog.call_args.kwargs["save_filename"], "game.json")
+
+    def test_save_file_cancel_and_rejections_write_nothing(self):
+        self.dialog.return_value = None
+        self.assertEqual(self.api.save_file("game.json", "e30="), {"ok": False, "cancelled": True})
+        self.assertFalse(self.api.save_file("virus.exe", "e30=")["ok"])
+        self.assertFalse(self.api.save_file("game.json", "***not base64***")["ok"])
+        self.assertEqual(self.dialog.call_count, 1)
+        self.assertEqual(list(Path(self.td.name).iterdir()), [])
 
 
 class TunnelTrustTests(unittest.TestCase):

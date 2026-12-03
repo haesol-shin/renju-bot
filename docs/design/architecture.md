@@ -240,12 +240,13 @@ The core class hierarchy (Section 1 UML) stays intact; the extensions below rema
 
 ```text
 Engine exe (static CRT, /MT /GL /LTCG)  <-  Launcher exe (Nuitka)
-                                             |- Local server (tools/server) + auto-open browser
+                                             |- Local server (tools/server) + app window (pywebview/WebView2, browser fallback)
                                              |- Built-in bridge (join via room code)
                                              `- Quick Tunnel (cloudflared, downloaded on first use) -> online rooms
 ```
 
-- The launcher lives in `tools/launcher/` and stores user settings in `%APPDATA%`. A dedicated relay server is deferred.
+- The launcher lives in `tools/launcher/` and stores user settings in `%APPDATA%`. It serves on a stable port so the page origin (and its localStorage) is the same on every run; the WebView2 profile is kept in `%APPDATA%/Omok/webview`.
+- Post-game review runs `omok_bot --analyze --nodes N --threads 1`: a node budget instead of the wall clock makes the same game give the same review. A dedicated relay server is deferred.
 - Online rooms enforce access tokens, rate limiting, and room expiration.
 - Rejected: UPX (antivirus false-positive risk), ngrok (external account dependency), default port forwarding, P2P.
 - The core engine (`include/`, `src/`) contains zero networking code.
