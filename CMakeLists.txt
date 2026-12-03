@@ -28,6 +28,7 @@ add_library(omok_core STATIC
     src/win_checker.cpp
     src/renju_rule_checker.cpp
     src/pattern4.cpp
+    src/move_features.cpp
     src/pattern_evaluator.cpp
     src/incremental_evaluator.cpp
     src/transposition_table.cpp

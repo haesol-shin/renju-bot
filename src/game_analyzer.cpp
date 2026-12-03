@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <array>
 #include <chrono>
 #include <istream>
 #include <ostream>
@@ -10,6 +11,7 @@
 #include <system_error>
 
 #include "omok/strategy_factory.hpp"
+#include "omok/vcf_strategy.hpp"
 
 namespace omok {
 namespace {
@@ -25,11 +27,12 @@ public:
         ++pos_;
         return true;
     }
-    bool key() {
+    bool key(std::string_view name) {
         skip();
-        constexpr std::string_view key = "\"moves\"";
-        if (text_.substr(pos_, key.size()) != key) return false;
-        pos_ += key.size();
+        if (pos_ == text_.size() || text_[pos_] != '"') return false;
+        if (text_.substr(pos_ + 1, name.size()) != name) return false;
+        if (pos_ + 1 + name.size() >= text_.size() || text_[pos_ + 1 + name.size()] != '"') return false;
+        pos_ += name.size() + 2;
         return true;
     }
     bool number(int& value) {
@@ -61,6 +64,152 @@ void writeMove(std::ostream& out, Move move) {
 int mateScore(const VcfResult& proof) {
     return kMate - std::max(1, static_cast<int>(proof.pv.size()));
 }
+
+void writeThreats(std::ostream& out, const ThreatCounts& t) {
+    out << "{\"five\":" << t.five << ",\"flex4\":" << t.flex4 << ",\"block4\":" << t.block4
+        << ",\"flex3\":" << t.flex3 << ",\"block3\":" << t.block3 << ",\"flex2\":" << t.flex2
+        << ",\"overline\":" << t.overline << '}';
+}
+
+void writeThreatDirs(std::ostream& out, const std::array<ThreatCounts, 4>& dirs) {
+    out << '[';
+    for (std::size_t d = 0; d < dirs.size(); ++d) {
+        if (d != 0) out << ',';
+        writeThreats(out, dirs[d]);
+    }
+    out << ']';
+}
+
+void writeFeatures(std::ostream& out, const MoveFeatures& f) {
+    if (!f.valid) {
+        out << "null";
+        return;
+    }
+    out << "{\"own\":";
+    writeThreats(out, f.ownTotal);
+    out << ",\"own_dir\":";
+    writeThreatDirs(out, f.own);
+    out << ",\"removed\":";
+    writeThreats(out, f.removedTotal);
+    out << ",\"removed_dir\":";
+    writeThreatDirs(out, f.removed);
+    out << ",\"four_three\":" << (f.fourThree ? "true" : "false")
+        << ",\"three_three\":" << (f.threeThree ? "true" : "false")
+        << ",\"four_four\":" << (f.fourFour ? "true" : "false")
+        << ",\"forbidden\":\"" << toString(f.forbidden) << '"'
+        << ",\"opp_forbidden_here\":" << (f.opponentForbiddenHere ? "true" : "false")
+        << ",\"dist_last1\":" << f.distLast1 << ",\"dist_last2\":" << f.distLast2 << '}';
+}
+
+void writeDiagnosis(std::ostream& out, const MoveAnalysis& a) {
+    out << ",\"multipv\":{\"requested\":" << a.multiPvRequested
+        << ",\"returned\":" << a.top.size() << ",\"scored\":" << a.scoredFull
+        << ",\"scored_any\":" << a.scoredAny << "},\"raw_best\":";
+    writeMove(out, a.rawBest);
+    out << ",\"raw_best_score\":" << a.rawBestScore << ",\"search_depth\":" << a.searchDepth
+        << ",\"search\":{\"shortcut\":\"" << a.shortcut << "\",\"generated\":" << a.generatedCount
+        << ",\"root_cap\":" << VcfSearchStrategy::kMaxRootMoves
+        << ",\"root_moves\":" << a.rootMoveCount << "},\"moves\":[";
+    bool first = true;
+    for (const auto& r : a.reports) {
+        if (!first) out << ',';
+        first = false;
+        out << "{\"move\":";
+        writeMove(out, r.move);
+        out << ",\"roles\":[";
+        bool firstRole = true;
+        const auto role = [&](bool on, const char* name) {
+            if (!on) return;
+            if (!firstRole) out << ',';
+            firstRole = false;
+            out << '"' << name << '"';
+        };
+        role(r.played, "played");
+        role(r.rawBest, "raw_best");
+        role(r.probed, "probe");
+        out << "],\"status\":\"" << r.status << "\",\"gen_index\":" << r.genIndex
+            << ",\"rank\":" << r.rank << ",\"score\":" << r.score << ",\"depth\":" << r.depth
+            << ",\"exact_depth\":" << r.exactDepth << ",\"re_searches\":" << r.reSearches
+            << ",\"features\":";
+        writeFeatures(out, r.features);
+        out << '}';
+    }
+    out << ']';
+}
+
+// Summarizes how the root search treated each diagnosed move. Reads the trace only.
+void fillReports(MoveAnalysis& result, const RootTrace& trace, const Board& position,
+                 const RenjuRuleChecker& rules, Stone side, Move played,
+                 const std::vector<Move>& probes, int multiPv) {
+    result.multiPvRequested = multiPv;
+    result.shortcut = trace.shortcut;
+    result.generatedCount = static_cast<int>(trace.generated.size());
+    result.rootMoveCount = static_cast<int>(trace.rootOrder.size());
+    result.scoredAny = static_cast<int>(trace.entries.size());
+    const int completed = trace.completedDepth;
+    std::vector<const RootTrace::Entry*> full;
+    for (const auto& e : trace.entries) {
+        if (e.depth >= completed) full.push_back(&e);
+    }
+    std::stable_sort(full.begin(), full.end(), [](const auto* a, const auto* b) {
+        return a->score > b->score;
+    });
+    result.scoredFull = static_cast<int>(full.size());
+
+    const auto add = [&](Move m, bool isPlayed, bool isRaw, bool isProbe) {
+        if (!m.isValid()) return;
+        for (auto& existing : result.reports) {
+            if (existing.move == m) {
+                existing.played = existing.played || isPlayed;
+                existing.rawBest = existing.rawBest || isRaw;
+                existing.probed = existing.probed || isProbe;
+                return;
+            }
+        }
+        MoveReport r{};
+        r.move = m;
+        r.played = isPlayed;
+        r.rawBest = isRaw;
+        r.probed = isProbe;
+        r.features = describeMove(position, rules, side, m);
+        const auto gen = std::find(trace.generated.begin(), trace.generated.end(), m);
+        if (gen != trace.generated.end()) r.genIndex = static_cast<int>(gen - trace.generated.begin());
+        const bool inRoot = std::find(trace.rootOrder.begin(), trace.rootOrder.end(), m) !=
+                            trace.rootOrder.end();
+        const RootTrace::Entry* entry = nullptr;
+        for (const auto& e : trace.entries) {
+            if (e.move == m) { entry = &e; break; }
+        }
+        if (entry) {
+            r.score = entry->score;
+            r.depth = entry->depth;
+            r.exactDepth = entry->exactDepth;
+            r.reSearches = entry->reSearches;
+        }
+        if (!position.isEmpty(m)) {
+            r.status = "occupied";
+        } else if (!trace.shortcut.empty()) {
+            r.status = "shortcut";
+        } else if (!inRoot) {
+            if (r.genIndex < 0) r.status = "not_generated";
+            else if (r.genIndex >= VcfSearchStrategy::kMaxRootMoves) r.status = "cut_cap";
+            else r.status = "filtered";
+        } else if (!entry) {
+            r.status = "unsearched";
+        } else if (entry->depth >= completed) {
+            r.status = "full";
+            const auto at = std::find(full.begin(), full.end(), entry);
+            r.rank = static_cast<int>(at - full.begin()) + 1;
+            r.score = entry->score;
+        } else {
+            r.status = "shallow";
+        }
+        result.reports.push_back(r);
+    };
+    add(played, true, false, false);
+    add(result.rawBest, false, true, false);
+    for (const Move m : probes) add(m, false, false, true);
+}
 }  // namespace
 
 GameAnalyzer::GameAnalyzer(const BotConfig& config)
@@ -68,7 +217,8 @@ GameAnalyzer::GameAnalyzer(const BotConfig& config)
       tactics_(win_, renju_),
       strategy_(StrategyFactory::create("vcf", EngineDeps{win_, renju_}, config_)) {}
 
-SearchResult GameAnalyzer::search(const Board& board, Stone side, int milliseconds) {
+SearchResult GameAnalyzer::search(const Board& board, Stone side, int milliseconds,
+                                  RootTrace* trace) {
     SearchContext context{};
     context.turnStart = Clock::now();
     context.hardTimeMs = milliseconds;
@@ -80,6 +230,7 @@ SearchResult GameAnalyzer::search(const Board& board, Stone side, int millisecon
     context.maxNodes = config_.maxNodes;
     context.enableBook = false;  // Book scores are not evaluations.
     context.enableVcf = true;
+    context.rootTrace = trace;
     return strategy_->chooseMove(board, side, context);
 }
 
@@ -100,7 +251,8 @@ VcfResult GameAnalyzer::prove(Board& board, Stone attacker, bool* viaVct) {
     return tactics_.findWinningVctInPlace(board, attacker, {}, limits);
 }
 
-MoveAnalysis GameAnalyzer::analyze(const Board& position, Stone side, Move played) {
+MoveAnalysis GameAnalyzer::analyze(const Board& position, Stone side, Move played,
+                                   const std::vector<Move>& probes) {
     if (!played.isValid() || !position.isEmpty(played)) {
         throw std::invalid_argument("analysis move is outside the board or occupied");
     }
@@ -110,7 +262,11 @@ MoveAnalysis GameAnalyzer::analyze(const Board& position, Stone side, Move playe
     result.played = played;
     result.book = book_.choose(position, side, renju_) == played;
     Board board = position;
-    const auto before = search(board, side, config_.analyzeMs);
+    RootTrace trace;
+    const auto before = search(board, side, config_.analyzeMs, &trace);
+    result.rawBest = before.move;
+    result.rawBestScore = before.stats.score;
+    result.searchDepth = before.stats.depth;
     result.best = before.move;
     result.scoreBefore = before.stats.score;
     result.top = before.stats.topMoves;
@@ -257,28 +413,52 @@ MoveAnalysis GameAnalyzer::analyze(const Board& position, Stone side, Move playe
     if (forbidden && winning.found && played != winning.firstMove) {
         result.playedMissedForcedWin = true;
     }
+    fillReports(result, trace, position, renju_, side, played, probes, config_.multiPv);
     return result;
 }
 
-bool parseAnalysisRequest(std::string_view json, std::vector<Move>& moves) {
+bool parseAnalysisRequest(std::string_view json, std::vector<Move>& moves,
+                          std::vector<Move>* probes) {
     moves.clear();
+    if (probes) probes->clear();
     RequestReader reader(json);
-    if (!reader.take('{') || !reader.key() || !reader.take(':') || !reader.take('[')) return false;
-    Board validation;
-    Stone side = Stone::Black;
-    if (!reader.take(']')) {
+    auto list = [&reader](std::vector<Move>& out, bool sequential) {
+        if (!reader.take(':') || !reader.take('[')) return false;
+        Board validation;
+        Stone side = Stone::Black;
+        if (reader.take(']')) return true;
         do {
             Move move{};
             if (!reader.take('[') || !reader.number(move.r) || !reader.take(',') ||
-                !reader.number(move.c) || !reader.take(']') ||
-                !move.isValid() || !validation.makeMove(move, side)) return false;
-            moves.push_back(move);
-            side = opposite(side);
-            if (reader.take(']')) break;
+                !reader.number(move.c) || !reader.take(']') || !move.isValid()) return false;
+            if (sequential) {
+                if (!validation.makeMove(move, side)) return false;
+                side = opposite(side);
+            } else if (std::find(out.begin(), out.end(), move) != out.end()) {
+                return false;
+            }
+            out.push_back(move);
+            if (reader.take(']')) return true;
             if (!reader.take(',')) return false;
         } while (true);
-    }
-    return reader.take('}') && reader.finished();
+    };
+    if (!reader.take('{')) return false;
+    bool haveMoves = false;
+    bool haveProbe = false;
+    std::vector<Move> ignoredProbes;
+    std::vector<Move>& probeOut = probes ? *probes : ignoredProbes;
+    do {
+        if (!haveMoves && reader.key("moves")) {
+            if (!list(moves, true)) return false;
+            haveMoves = true;
+        } else if (!haveProbe && reader.key("probe")) {
+            if (!list(probeOut, false)) return false;
+            haveProbe = true;
+        } else {
+            return false;
+        }
+    } while (reader.take(','));
+    return haveMoves && reader.take('}') && reader.finished();
 }
 
 void writeMoveAnalysis(std::ostream& out, const MoveAnalysis& a) {
@@ -309,15 +489,19 @@ void writeMoveAnalysis(std::ostream& out, const MoveAnalysis& a) {
         << ",\"reply_kind\":\"" << a.replyKind << "\",\"reply_len\":" << a.replyLen
         << ",\"played_missed_forced_win\":" << (a.playedMissedForcedWin ? "true" : "false")
         << ",\"forbidden\":" << (a.forbidden ? "true" : "false")
-        << ",\"book\":" << (a.book ? "true" : "false") << "}\n";
+        << ",\"book\":" << (a.book ? "true" : "false");
+    writeDiagnosis(out, a);
+    out << "}\n";
 }
 
 int runGameAnalysis(std::istream& in, std::ostream& out, std::ostream& err,
                     const BotConfig& config) {
     std::string line;
     std::vector<Move> moves;
-    if (!std::getline(in, line) || !parseAnalysisRequest(line, moves)) {
-        err << "ERROR: expected {\"moves\":[[row,col],...]} with distinct board cells\n";
+    std::vector<Move> probes;
+    if (!std::getline(in, line) || !parseAnalysisRequest(line, moves, &probes)) {
+        err << "ERROR: expected {\"moves\":[[row,col],...],\"probe\":[[row,col],...]?} "
+               "with distinct board cells\n";
         return 1;
     }
     GameAnalyzer analyzer(config);
@@ -329,7 +513,7 @@ int runGameAnalysis(std::istream& in, std::ostream& out, std::ostream& err,
             config.analyzeSide == AnalyzeSide::Both ||
             (config.analyzeSide == AnalyzeSide::Black) == (side == Stone::Black);
         if (ply >= static_cast<std::size_t>(config.analyzeFrom) && sideSelected) {
-            writeMoveAnalysis(out, analyzer.analyze(board, side, move));
+            writeMoveAnalysis(out, analyzer.analyze(board, side, move, probes));
             out.flush();
         }
         ++ply;

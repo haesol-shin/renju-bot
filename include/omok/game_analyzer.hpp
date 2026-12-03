@@ -8,11 +8,31 @@
 #include "omok/board.hpp"
 #include "omok/move_strategy.hpp"
 #include "omok/opening_book.hpp"
+#include "omok/move_features.hpp"
 #include "omok/renju_rule_checker.hpp"
 #include "omok/vcf_search.hpp"
 #include "omok/win_checker.hpp"
 
 namespace omok {
+
+// One diagnosed move: the played move, the raw search choice, or a caller probe.
+struct MoveReport {
+    Move move{};
+    bool played = false;
+    bool rawBest = false;
+    bool probed = false;
+    // not_generated | cut_cap | filtered | unsearched | shallow | full | shortcut (search ended
+    // before iterative deepening) | occupied. "full" = scored at the completed depth (exact or
+    // a fail-low bound, see exactDepth); "shallow" = only scored at older depths.
+    std::string_view status = "not_generated";
+    int genIndex = -1;       // Index in the generator output, -1 when absent.
+    int rank = -1;           // 1-based among fully searched root moves, -1 otherwise.
+    int score = 0;           // Last root score (exact when depth == exactDepth).
+    int depth = 0;           // Deepest iteration that scored the move.
+    int exactDepth = 0;      // Deepest iteration with an in-window score.
+    int reSearches = 0;
+    MoveFeatures features{};
+};
 
 struct MoveAnalysis {
     int ply = 0;  // Zero-based index into the input moves.
@@ -31,15 +51,28 @@ struct MoveAnalysis {
     bool playedMissedForcedWin = false;
     bool forbidden = false;
     bool book = false;
+    // Raw search choice before any proof promotion or safe-alternative substitution.
+    Move rawBest{};
+    int rawBestScore = 0;
+    int searchDepth = 0;             // Completed iterative-deepening depth of the root search.
+    int multiPvRequested = 0;
+    int scoredFull = 0;              // Root moves scored to the completed depth.
+    int scoredAny = 0;               // Root moves scored at any depth.
+    int generatedCount = 0;          // Generator output size before the root cap.
+    int rootMoveCount = 0;           // Moves handed to iterative deepening.
+    std::string shortcut;            // Search ended before iterative deepening ("" = no).
+    std::vector<MoveReport> reports;
 };
 
 class GameAnalyzer {
 public:
     explicit GameAnalyzer(const BotConfig& config);
-    MoveAnalysis analyze(const Board& position, Stone side, Move played);
+    MoveAnalysis analyze(const Board& position, Stone side, Move played,
+                         const std::vector<Move>& probes = {});
 
 private:
-    SearchResult search(const Board& board, Stone side, int milliseconds);
+    SearchResult search(const Board& board, Stone side, int milliseconds,
+                        RootTrace* trace = nullptr);
     VcfResult prove(Board& board, Stone attacker, bool* viaVct = nullptr);
 
     BotConfig config_;
@@ -50,7 +83,10 @@ private:
     std::unique_ptr<IMoveStrategy> strategy_;
 };
 
-bool parseAnalysisRequest(std::string_view json, std::vector<Move>& moves);
+// Accepts {"moves":[[r,c],...]} with an optional "probe":[[r,c],...] in either key order.
+// Probe cells are diagnosed at every analyzed ply; occupied ones are reported as such.
+bool parseAnalysisRequest(std::string_view json, std::vector<Move>& moves,
+                          std::vector<Move>* probes = nullptr);
 void writeMoveAnalysis(std::ostream& out, const MoveAnalysis& analysis);
 int runGameAnalysis(std::istream& in, std::ostream& out, std::ostream& err,
                     const BotConfig& config);

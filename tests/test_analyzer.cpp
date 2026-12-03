@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <chrono>
 #include <iostream>
 #include <memory>
@@ -10,6 +11,7 @@
 #include "omok/game_engine.hpp"
 #include "omok/game_io.hpp"
 #include "omok/strategy_factory.hpp"
+#include "omok/vcf_strategy.hpp"
 
 namespace {
 int failures = 0;
@@ -302,10 +304,128 @@ void testReplyKindForPureVcf() {
     expect(res.playedAllowsForcedLoss && res.replyKind == "vcf" && res.replyLen >= 1,
            "pure VCF refutation is labelled vcf");
 }
+
+void testProbeRequest() {
+    std::vector<omok::Move> moves, probes;
+    expect(omok::parseAnalysisRequest("{\"probe\":[[1,1],[2,2]],\"moves\":[[7,7]]}", moves, &probes) &&
+           moves.size() == 1 && probes.size() == 2 && probes[1] == omok::Move{2,2}, "probe before moves");
+    expect(omok::parseAnalysisRequest("{\"moves\":[[7,7]],\"probe\":[]}", moves, &probes) &&
+           probes.empty(), "empty probe list");
+    expect(omok::parseAnalysisRequest("{\"moves\":[[7,7]]}", moves, &probes) && probes.empty(),
+           "probe is optional");
+    for (const auto* bad : {"{\"probe\":[[1,1]]}", "{\"moves\":[],\"probe\":[[1,1],[1,1]]}",
+                            "{\"moves\":[],\"probe\":[[15,1]]}", "{\"moves\":[],\"moves\":[]}",
+                            "{\"moves\":[],\"prob\":[]}"}) {
+        expect(!omok::parseAnalysisRequest(bad, moves, &probes), "reject malformed probe request");
+    }
+}
+
+void testMoveFeatures() {
+    omok::RenjuRuleChecker rules;
+    omok::Board board;
+    // White has a closed horizontal three and a vertical pair; (7,9) makes a four plus an open three.
+    for (const omok::Move m : {omok::Move{7,6}, omok::Move{7,7}, omok::Move{7,8}, omok::Move{5,9},
+                               omok::Move{6,9}}) board.makeMove(m, omok::Stone::White);
+    board.makeMove({7,5}, omok::Stone::Black);
+    board.makeMove({0,0}, omok::Stone::Black);
+    const auto f = omok::describeMove(board, rules, omok::Stone::White, {7,9});
+    expect(f.valid && f.own[0].block4 == 1 && f.own[1].flex3 == 1 && f.fourThree &&
+           !f.threeThree && !f.fourFour && f.forbidden == omok::ForbiddenType::None,
+           "white four-three features by direction");
+    expect(f.distLast1 == 9 && f.distLast2 == 4, "distance to the last two stones");
+    const auto taken = omok::describeMove(board, rules, omok::Stone::White, {7,7});
+    expect(!taken.valid, "occupied cell has no features");
+    // The same cell for Black removes White's four and open three.
+    const auto block = omok::describeMove(board, rules, omok::Stone::Black, {7,9});
+    expect(block.removedTotal.block4 == 1 && block.removedTotal.flex3 == 1 && !block.fourThree,
+           "blocking move reports removed opponent threats");
+    omok::Board b;
+    for (const omok::Move m : {omok::Move{7,7}, omok::Move{7,8}, omok::Move{6,6}, omok::Move{8,6}}) {
+        b.makeMove(m, omok::Stone::Black);
+    }
+    const auto three = omok::describeMove(b, rules, omok::Stone::Black, {7,6});
+    expect(three.threeThree && three.forbidden == omok::ForbiddenType::DoubleThree,
+           "black 3-3 flagged forbidden");
+}
+
+void testDiagnosisFields() {
+    omok::BotConfig config;
+    config.analyzeMs = 60;
+    config.threads = 1;
+    config.multiPv = 8;
+    omok::GameAnalyzer analyzer(config);
+    omok::Board board;
+    for (std::size_t i = 0; i < 20; ++i) board.makeMove(game1[i], i % 2 == 0 ? omok::Stone::Black : omok::Stone::White);
+    std::vector<omok::Move> probes;
+    for (int r = 0; r < omok::kBoardSize; ++r) {
+        for (int c = 0; c < omok::kBoardSize; ++c) probes.push_back({r, c});
+    }
+    const auto a = analyzer.analyze(board, omok::Stone::Black, game1[20], probes);
+    expect(a.rawBest.isValid() && a.multiPvRequested == 8, "raw best and requested multipv");
+    expect(a.scoredFull >= 1 && a.scoredFull <= a.scoredAny && a.scoredAny <= a.rootMoveCount &&
+           a.rootMoveCount <= omok::VcfSearchStrategy::kMaxRootMoves,
+           "scored counts bounded by root moves");
+    expect(static_cast<int>(a.top.size()) <= std::max(a.scoredAny, 1), "returned top never exceeds scored moves");
+    int cut = 0, notGenerated = 0, full = 0, occupied = 0, ranked1 = 0;
+    bool playedRole = false, rawRole = false;
+    for (const auto& r : a.reports) {
+        cut += r.status == "cut_cap";
+        notGenerated += r.status == "not_generated";
+        full += r.status == "full";
+        occupied += r.status == "occupied";
+        ranked1 += r.rank == 1;
+        playedRole = playedRole || (r.played && r.move == game1[20]);
+        rawRole = rawRole || (r.rawBest && r.move == a.rawBest);
+    }
+    expect(playedRole && rawRole, "played and raw best are reported");
+    expect(full == a.scoredFull && ranked1 == 1, "full moves are ranked, one first");
+    expect(a.reports.size() == static_cast<std::size_t>(omok::kBoardCells), "every probed cell reported once");
+    expect(occupied == 20 && notGenerated > 0, "occupied and ungenerated cells classified");
+    expect(cut == std::max(0, a.generatedCount - omok::VcfSearchStrategy::kMaxRootMoves) ||
+           a.rootMoveCount > omok::VcfSearchStrategy::kMaxRootMoves - 1,
+           "cells beyond the root cap are marked cut_cap");
+    std::ostringstream js;
+    omok::writeMoveAnalysis(js, a);
+    const std::string text = js.str();
+    expect(text.find("\"multipv\":{\"requested\":8,\"returned\":") != std::string::npos &&
+           text.find("\"raw_best\":[") != std::string::npos &&
+           text.find("\"features\":{\"own\":{\"five\":") != std::string::npos &&
+           text.find("\"roles\":[\"played\"") != std::string::npos, "diagnosis fields in JSON");
+}
+
+void testNullSinkKeepsSearch() {
+    omok::BotConfig config;
+    config.threads = 1;
+    omok::Board board;
+    for (std::size_t i = 0; i < 12; ++i) board.makeMove(game1[i], i % 2 == 0 ? omok::Stone::Black : omok::Stone::White);
+    auto run = [&](omok::RootTrace* sink) {
+        omok::WinChecker win;
+        omok::RenjuRuleChecker renju;
+        auto strategy = omok::StrategyFactory::create("vcf", {win, renju}, config);
+        omok::SearchContext ctx{};
+        ctx.threads = 1;
+        ctx.maxNodes = 150000;
+        ctx.useTimeLimit = false;
+        ctx.enableBook = false;
+        ctx.rootTrace = sink;
+        return strategy->chooseMove(board, omok::Stone::Black, ctx);
+    };
+    omok::RootTrace trace;
+    const auto plain = run(nullptr);
+    const auto traced = run(&trace);
+    expect(plain.move == traced.move && plain.stats.nodes == traced.stats.nodes &&
+           plain.stats.score == traced.stats.score, "trace sink does not change the search");
+    expect(!trace.generated.empty() && !trace.entries.empty() && trace.completedDepth >= 1,
+           "trace sink records the root");
+}
 }  // namespace
 
 int main() {
     testParsing();
+    testProbeRequest();
+    testMoveFeatures();
+    testDiagnosisFields();
+    testNullSinkKeepsSearch();
     testDefaultProtocol();
     testStreamAndTiming();
     testCriticalGame2();
