@@ -6,58 +6,104 @@
 <title>오목</title>
 <link rel="icon" type="image/svg+xml" href="/omok.svg" />
 <style>
+  @font-face {
+    font-family: Pretendard;
+    src: url("/fonts/Pretendard-Regular.woff2") format("woff2");
+    font-weight: 400;
+    font-display: swap;
+  }
+  @font-face {
+    font-family: Pretendard;
+    src: url("/fonts/Pretendard-SemiBold.woff2") format("woff2");
+    font-weight: 600;
+    font-display: swap;
+  }
   :root {
     color-scheme: dark;
-    --bg: #0F1420;
-    --surface: #171E2C;
-    --surface-2: #1F2838;
-    --border: #2A3446;
-    --border-strong: #6B7891;
-    --text: #E8ECF3;
-    --text-2: #A9B4C6;
-    --text-3: #8A96AB;
-    --primary: #2563EB;
-    --primary-hover: #1D4ED8;
-    --focus: #8AB4FF;
-    --success: #2FBF71;
-    --warning: #F2B84B;
-    --danger: #F06A6A;
-    --cls-best: #2FBF71;
-    --cls-good: #5AA9FF;
-    --cls-inacc: #F2B84B;
-    --cls-mistake: #F59E5B;
-    --cls-blunder: #F06A6A;
+    --bg: #0F1115;
+    --surface: #171A21;
+    --surface-2: #1F232C;
+    --sunken: #12151B;
+    --border: #303641;
+    --border-strong: #707C8C;
+    --text: #F2F4F6;
+    --text-2: #B0B8C1;
+    --primary: #3182F6;
+    --primary-hover: #1B64DA;
+    --on-primary: #FFFFFF;
+    --focus: #83B5FF;
+    --success: #58CC91;
+    --warning: #F2C46D;
+    --danger: #F66C78;
+    --cls-best: #58CC91;
+    --cls-good: #80BCFF;
+    --cls-inacc: #F2C46D;
+    --cls-mistake: #F6A270;
+    --cls-blunder: #FF8188;
     --board-wood: #E3B36A;
-    --board-line: #1A1A1A;
+    --board-line: #5F4529;
+    --board-ink: #4C341D;
+    --board-mark: #9F1D26;
     --stone-black: #111111;
     --stone-white: #F7F7F5;
-    --scrim: rgba(15, 20, 32, 0.94);
-    --font: "Pretendard", "Malgun Gothic", "맑은 고딕", "Segoe UI", sans-serif;
+    --stone-edge-dark: #4C4C4C;
+    --stone-edge-light: #A79780;
+    --stone-ghost: #91969B;
+    --shadow: 0 8px 24px rgb(0 0 0 / .18);
+    --scrim: rgb(0 0 0 / .55);
+    --font: Pretendard, "Malgun Gothic", sans-serif;
     --mono: ui-monospace, Consolas, "Cascadia Mono", monospace;
-    --cell: 34px;
+    --caption: .75rem;
+    --label: .875rem;
+    --body: 1rem;
+    --section: 1.125rem;
+    --title: 1.5rem;
+    --lh-copy: 1.55;
+    --lh-heading: 1.35;
+    --lh-caption: 1.45;
+    --s1: 4px;
+    --s2: 8px;
+    --s3: 12px;
+    --s4: 16px;
+    --s6: 24px;
+    --s8: 32px;
+    --s12: 48px;
+    --r-chip: 8px;
+    --r-control: 12px;
+    --r-card: 20px;
+    --r-round: 999px;
+    --gutter: var(--s6);
+    --pad: var(--s6);
+    --bar-height: 56px;
+    --hit: 44px;
+    --compact: 36px;
+    --chip: 24px;
+    --content: 1200px;
+    --play-side: 360px;
+    --speed: 160ms ease-out;
+    --dialog-speed: 220ms ease-out;
+    --drop-duration: 120;
+    --board-size: 540px;
   }
   html[data-theme="light"] {
     color-scheme: light;
-    --bg: #F3F5F9;
+    --bg: #F2F4F6;
     --surface: #FFFFFF;
-    --surface-2: #EEF1F6;
-    --border: #D5DBE6;
-    --border-strong: #7A869C;
-    --text: #141A26;
-    --text-2: #46526A;
-    --text-3: #5B677E;
-    --primary: #2563EB;
-    --primary-hover: #1D4ED8;
-    --focus: #1D4ED8;
-    --success: #1B8A4E;
-    --warning: #A66A00;
-    --danger: #C23B3B;
-    --cls-best: #1B8A4E;
-    --cls-good: #1F6FD1;
-    --cls-inacc: #946000;
-    --cls-mistake: #B2500F;
-    --cls-blunder: #C23B3B;
-    --scrim: rgba(255, 255, 255, 0.95);
+    --surface-2: #E9EDF2;
+    --sunken: #F6F8FA;
+    --border: #CBD2DC;
+    --border-strong: #697585;
+    --text: #191F28;
+    --text-2: #495362;
+    --focus: #1B60C8;
+    --success: #187044;
+    --warning: #805300;
+    --danger: #B12036;
+    --cls-best: #187044;
+    --cls-good: #175EA8;
+    --cls-inacc: #805300;
+    --cls-mistake: #973D13;
+    --cls-blunder: #B12036;
   }
   html { font-size: 16px; }
   html[data-fs="lg"] { font-size: 18px; }
@@ -76,73 +122,77 @@
     background: var(--bg);
     color: var(--text);
     font-family: var(--font);
-    font-size: 1rem;
-    line-height: 1.5;
+    font-size: var(--body);
+    line-height: var(--lh-copy);
     font-weight: 400;
     font-variant-numeric: tabular-nums;
     word-break: keep-all;
+    overflow-wrap: anywhere;
+    font-synthesis: none;
   }
   body { display: flex; flex-direction: column; }
   :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
   h1, h2, h3, h4, p { margin: 0; }
+  h1, h2, h3, h4, b, strong { font-weight: 600; }
+  h1 { font-size: var(--title); line-height: var(--lh-heading); }
+  h2, h3 { font-size: var(--section); line-height: var(--lh-heading); }
   code { font-family: var(--mono); font-size: 0.875em; }
-  a { color: var(--focus); }
+  a { color: var(--text-2); }
   .hidden { display: none !important; }
-  .muted { color: var(--text-2); }
-  .faint { color: var(--text-3); }
+  .muted, .faint { color: var(--text-2); }
   .mono { font-family: var(--mono); }
-  .cap { font-size: 0.75rem; line-height: 1rem; }
-  .sm { font-size: 0.875rem; line-height: 1.3125rem; }
-  .strong { font-weight: 700; }
+  .cap { font-size: var(--caption); line-height: var(--lh-caption); }
+  .sm { font-size: var(--label); }
+  .strong { font-weight: 600; }
 
   /* ---------------- App bar ---------------- */
   #appBar {
-    flex: 0 0 48px;
-    height: 48px;
-    display: flex;
-    align-items: center;
-    gap: 16px;
-    padding: 0 16px;
+    flex: 0 0 auto;
     background: var(--surface);
     border-bottom: 1px solid var(--border);
     z-index: 50;
   }
-  .brand {
-    display: flex; align-items: center; gap: 8px;
-    font-weight: 700; font-size: 1.125rem;
-    cursor: pointer; user-select: none;
-    background: none; border: none; color: var(--text); padding: 4px 8px; border-radius: 8px;
+  .bar-inner {
+    max-width: calc(var(--content) + var(--gutter) * 2);
+    min-height: calc(var(--bar-height) - 1px);
+    margin-inline: auto;
+    padding-inline: var(--gutter);
+    display: flex;
+    align-items: center;
+    gap: var(--s8);
   }
-  .brand img { display: block; width: 24px; height: 24px; }
-  .brand small { font-weight: 400; font-size: 0.75rem; color: var(--text-3); }
-  #topNav { display: flex; align-items: center; gap: 4px; margin-left: 8px; }
+  .brand {
+    display: flex; align-items: center; gap: var(--s2);
+    font: 600 var(--section)/var(--lh-heading) var(--font);
+    cursor: pointer; user-select: none;
+    background: none; border: none; color: var(--text); padding: 0; border-radius: var(--r-chip);
+  }
+  .brand img { display: block; width: var(--s6); height: var(--s6); border-radius: var(--r-chip); }
+  .brand small { font-weight: 400; font-size: var(--caption); color: var(--text-2); white-space: nowrap; }
+  #topNav { display: flex; align-items: center; gap: var(--s2); }
   .nav-btn {
     border: 1px solid transparent;
     background: transparent;
     color: var(--text-2);
     font-weight: 600;
-    font-size: 0.9375rem;
-    height: 36px;
-    padding: 0 16px;
-    border-radius: 8px;
+    font-size: var(--label);
+    min-height: var(--compact);
+    padding: var(--s1) var(--s3);
+    border-radius: var(--r-control);
     cursor: pointer;
     font-family: inherit;
   }
   .nav-btn:hover { background: var(--surface-2); color: var(--text); }
-  .nav-btn[aria-current="page"] { background: var(--surface-2); color: var(--text); box-shadow: inset 0 -2px 0 var(--primary); }
-  .nav-sep { width: 1px; height: 20px; background: var(--border-strong); margin: 0 8px; }
-  .dev-chip {
-    font-size: 0.75rem; font-weight: 600; color: var(--text-2);
-    background: var(--surface-2); border: 1px solid var(--border); border-radius: 999px; padding: 0 8px; margin-left: 6px;
-  }
+  .nav-btn[aria-current="page"] { background: var(--surface-2); color: var(--text); border-color: var(--border-strong); }
   .bar-right { margin-left: auto; display: flex; align-items: center; gap: 4px; }
   .icon-btn {
-    width: 36px; height: 36px; border-radius: 8px; border: 1px solid transparent;
+    width: var(--compact); height: var(--compact); padding: 0; border-radius: var(--r-control); border: 1px solid transparent;
     background: transparent; color: var(--text-2); font-size: 1.125rem; cursor: pointer; font-family: inherit;
     display: inline-flex; align-items: center; justify-content: center;
   }
   .icon-btn:hover { background: var(--surface-2); color: var(--text); }
-  .icon-btn[aria-current="page"] { background: var(--surface-2); color: var(--text); }
+  .icon-btn[aria-current="page"] { background: var(--surface-2); color: var(--text); border-color: var(--border-strong); }
+  .icon { flex: none; width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
 
   /* ---------------- Views ---------------- */
   #views { flex: 1 1 auto; min-height: 0; position: relative; display: flex; flex-direction: column; }
@@ -152,37 +202,37 @@
 
   /* ---------------- Buttons & controls ---------------- */
   .btn {
-    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-    height: 40px; padding: 0 16px;
+    display: inline-flex; align-items: center; justify-content: center; gap: var(--s1);
+    min-height: var(--hit); padding: var(--s1) var(--s4);
     border: 1px solid var(--border-strong);
-    background: transparent;
+    background: var(--surface-2);
     color: var(--text);
-    border-radius: 8px;
-    font-family: inherit; font-size: 1rem; font-weight: 600;
-    cursor: pointer; text-decoration: none; white-space: nowrap;
-    transition: background 0.15s, border-color 0.15s;
+    border-radius: var(--r-control);
+    font: 600 var(--label)/var(--lh-heading) var(--font);
+    cursor: pointer; text-decoration: none;
+    transition: background var(--speed), border-color var(--speed);
   }
-  .btn:hover:not(:disabled) { background: var(--surface-2); }
-  .btn:disabled, .btn[aria-disabled="true"] { color: var(--text-3); border-color: var(--border); background: transparent; cursor: not-allowed; }
-  .btn-primary { background: var(--primary); border-color: var(--primary); color: #FFFFFF; }
-  .btn-primary:hover:not(:disabled) { background: var(--primary-hover); border-color: var(--primary-hover); }
-  .btn-primary:disabled { background: var(--surface-2); border-color: var(--border); color: var(--text-3); }
-  .btn-danger { color: var(--danger); border-color: var(--danger); }
-  .btn-danger:hover:not(:disabled) { background: var(--surface-2); }
-  .btn-xl { height: 48px; font-size: 1rem; }
-  .btn-sm { height: 32px; padding: 0 12px; font-size: 0.875rem; }
+  .btn:hover:not(:disabled) { background: var(--sunken); }
+  .btn:disabled, .btn[aria-disabled="true"] { color: var(--text-2); border-color: var(--border); background: var(--sunken); cursor: not-allowed; }
+  .btn-primary { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }
+  .btn-primary:hover:not(:disabled) { background: var(--primary); border-color: var(--focus); }
+  .btn-primary:active:not(:disabled) { background: var(--primary-hover); border-color: var(--primary-hover); }
+  .btn-danger { color: var(--danger); }
+  .btn-sm { min-height: var(--compact); padding-inline: var(--s3); }
+  .btn.icon-btn { padding: 0; }
   .btn-block { width: 100%; }
-  .link-btn { background: none; border: none; color: var(--focus); font-family: inherit; font-size: 0.875rem; cursor: pointer; text-decoration: underline; padding: 4px 8px; min-height: 32px; }
+  .link-btn { background: none; border: none; color: var(--text-2); font: 600 var(--label)/var(--lh-heading) var(--font); cursor: pointer; padding: var(--s1) var(--s2); min-height: var(--compact); border-radius: var(--r-control); }
+  .link-btn:hover { text-decoration: underline; }
 
   input[type="text"], input[type="number"], select, textarea {
     width: 100%;
     background: var(--surface-2);
     color: var(--text);
     border: 1px solid var(--border-strong);
-    border-radius: 8px;
-    padding: 0 12px;
-    height: 40px;
-    font-size: 0.875rem;
+    border-radius: var(--r-control);
+    padding: 0 var(--s3);
+    min-height: var(--hit);
+    font-size: var(--label);
     font-family: inherit;
   }
   textarea { padding: 8px 12px; height: auto; }
@@ -190,43 +240,43 @@
   input[type="range"] { accent-color: var(--primary); }
   input[type="checkbox"] { accent-color: var(--primary); width: 16px; height: 16px; }
 
-  .seg { display: inline-flex; border: 1px solid var(--border-strong); border-radius: 8px; overflow: hidden; height: 40px; background: var(--surface-2); }
+  .seg { display: inline-flex; border: 1px solid var(--border-strong); border-radius: var(--r-chip); background: var(--sunken); min-height: var(--hit); }
   .seg button {
-    border: none; background: transparent; color: var(--text-2); padding: 0 16px;
-    font-family: inherit; font-size: 0.9375rem; font-weight: 600; cursor: pointer; border-right: 1px solid var(--border);
+    border: 1px solid transparent; border-radius: calc(var(--r-chip) - 1px);
+    background: transparent; color: var(--text-2); padding: var(--s1) var(--s3);
+    font: 600 var(--label)/var(--lh-heading) var(--font); cursor: pointer;
   }
-  .seg button:last-child { border-right: none; }
   .seg button:hover { color: var(--text); }
-  .seg button[aria-checked="true"] { background: var(--primary); color: #FFFFFF; }
-  .seg.sm-seg { height: 32px; }
+  .seg button[aria-checked="true"] { background: var(--surface-2); color: var(--text); border-color: var(--border-strong); }
+  .seg.sm-seg { min-height: var(--compact); }
   .seg.sm-seg button { padding: 0 12px; font-size: 0.875rem; }
 
   .switch {
-    position: relative; width: 44px; height: 24px; border-radius: 999px; flex: 0 0 auto;
+    position: relative; width: var(--hit); height: var(--chip); border-radius: var(--r-round); flex: 0 0 auto;
     border: 1px solid var(--border-strong); background: var(--surface-2); cursor: pointer; padding: 0;
   }
   .switch::after {
     content: ""; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%;
-    background: var(--text-2); transition: transform 0.15s, background 0.15s;
+    background: var(--text-2); transition: transform var(--speed), background var(--speed);
   }
   .switch[aria-checked="true"] { background: var(--primary); border-color: var(--primary); }
-  .switch[aria-checked="true"]::after { transform: translateX(20px); background: #FFFFFF; }
+  .switch[aria-checked="true"]::after { transform: translateX(20px); background: var(--on-primary); }
   .switch:disabled { opacity: 0.5; cursor: not-allowed; }
 
-  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
-  .card + .card { margin-top: 16px; }
-  .card-title { font-size: 1.125rem; font-weight: 700; margin-bottom: 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-  .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .card { min-width: 0; background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-card); padding: var(--pad); }
+  .lab-page .card + .card, .lab-right .card + .card { margin-top: var(--s4); }
+  .card-title { font-size: var(--section); font-weight: 600; margin-bottom: var(--s2); display: flex; align-items: center; justify-content: space-between; gap: var(--s2); }
+  .row { display: flex; align-items: center; gap: var(--s3); flex-wrap: wrap; }
   .row.nowrap { flex-wrap: nowrap; }
   .spacer { flex: 1 1 auto; }
   .field { display: block; margin-bottom: 12px; }
-  .field > .lbl { display: block; color: var(--text-2); font-size: 0.875rem; font-weight: 600; margin-bottom: 4px; }
-  label.chk { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-size: 0.875rem; user-select: none; min-height: 32px; }
+  .field > .lbl { display: block; color: var(--text-2); font-size: var(--label); font-weight: 600; margin-bottom: var(--s2); }
+  label.chk { display: inline-flex; align-items: center; gap: var(--s2); cursor: pointer; font-size: var(--label); user-select: none; min-height: var(--compact); }
 
   .badge {
     display: inline-flex; align-items: center; gap: 4px;
-    padding: 0 8px; min-height: 20px; border-radius: 999px;
-    font-size: 0.75rem; line-height: 1rem; font-weight: 600;
+    padding: 0 var(--s2); min-height: var(--chip); border-radius: var(--r-chip);
+    font-size: var(--caption); line-height: var(--lh-caption); font-weight: 600;
     border: 1px solid var(--border); background: var(--surface-2); color: var(--text-2);
   }
   .badge-green { color: var(--success); border-color: var(--success); }
@@ -241,8 +291,8 @@
   .sub-box { background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 12px; margin-bottom: 12px; }
   .sub-box h4 { font-size: 0.875rem; margin-bottom: 8px; }
   .stone-dot { width: 14px; height: 14px; border-radius: 50%; display: inline-block; flex: 0 0 auto; }
-  .stone-black { background: radial-gradient(circle at 35% 35%, #555, #0a0a0a); border: 1px solid #444; }
-  .stone-white { background: radial-gradient(circle at 35% 35%, #fff, #cbd5e1); border: 1px solid #8f9bb0; }
+  .stone-black { background: var(--stone-black); border: 1px solid var(--stone-edge-dark); }
+  .stone-white { background: var(--stone-white); border: 1px solid var(--stone-edge-light); }
   .stone-dot.lg { width: 24px; height: 24px; }
 
   details.disclosure { border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
@@ -252,34 +302,37 @@
   details.disclosure > .disc-body { padding: 4px 16px 16px; }
 
   /* ---------------- Home ---------------- */
-  #viewHome { justify-content: center; }
   .home {
-    width: 100%; max-width: 1366px; padding: 16px;
-    display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); gap: 16px; min-height: 0;
+    width: 100%; max-width: calc(var(--content) + 2 * var(--gutter)); margin-inline: auto;
+    padding: var(--pad) var(--gutter); overflow: auto;
+    display: grid; grid-template-columns: minmax(0, 1fr) minmax(350px, .72fr); grid-template-rows: auto minmax(0, auto);
+    align-content: start; gap: var(--s4); min-height: 0;
   }
-  .home .card + .card { margin-top: 0; }
-  .hero { display: flex; flex-direction: column; justify-content: center; gap: 12px; padding: 24px 32px; min-height: 240px; }
-  .hero h1 { font-size: 1.5rem; line-height: 2rem; font-weight: 700; }
-  .hero .summary { font-size: 1rem; color: var(--text-2); }
-  .hero .actions { display: flex; gap: 12px; margin-top: 8px; flex-wrap: wrap; }
-  .hero .btn-primary { min-width: 200px; }
-  .rules h3 { font-size: 1.25rem; line-height: 1.75rem; margin-bottom: 8px; }
-  .rules ul { margin: 0 0 12px; padding-left: 18px; color: var(--text-2); font-size: 0.875rem; }
-  .rules li { margin-bottom: 4px; }
-  .rule-figs { display: flex; gap: 12px; margin-bottom: 12px; }
-  .rule-fig { text-align: center; font-size: 0.75rem; color: var(--text-2); }
-  .rule-fig svg { display: block; margin: 0 auto 4px; border-radius: 6px; }
+  .hero { display: flex; flex-direction: column; gap: var(--s3); }
+  .hero .summary { color: var(--text-2); }
+  .hero .actions { display: flex; gap: var(--s2); margin-top: auto; justify-content: flex-end; flex-wrap: wrap; }
+  .rules ul { margin: var(--s2) 0 0; padding-left: var(--s4); color: var(--text-2); font-size: var(--label); }
+  .rules li + li { margin-top: var(--s1); }
+  .rules-foot { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--s2); margin-top: var(--s3); }
+  .rule-figs { display: flex; gap: var(--s3); }
+  .rule-fig { text-align: center; font-size: var(--caption); line-height: var(--lh-caption); color: var(--text-2); }
+  .rule-fig svg { display: block; width: var(--s12); height: var(--s12); margin: 0 auto var(--s1); border-radius: var(--r-chip); }
   .recent { grid-column: 1 / -1; display: flex; flex-direction: column; min-height: 0; }
   .recent .card-title { flex: 0 0 auto; }
-  .recent-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
-  .empty { color: var(--text-2); padding: 16px 0; font-size: 0.9375rem; }
+  .recent .card-title .link-btn { min-height: var(--chip); }
+  .recent-body { flex: 1 1 auto; min-height: 0; overflow: auto; }
+  .recent .recent-body { max-height: 220px; }
+  .empty { color: var(--text-2); padding: var(--s4) 0; font-size: var(--label); }
 
-  table.rec { width: 100%; border-collapse: collapse; font-size: 0.875rem; }
-  table.rec th { position: sticky; top: 0; background: var(--surface); color: var(--text-2); font-weight: 600; text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); z-index: 1; white-space: nowrap; }
-  table.rec td { padding: 0 8px; height: 40px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  table.rec { width: 100%; border-collapse: separate; border-spacing: 0; font-size: var(--label); }
+  table.rec th, table.rec td { height: var(--hit); padding: 0 var(--s3); border-bottom: 1px solid var(--border); white-space: nowrap; }
+  table.rec th { position: sticky; top: 0; background: var(--surface); color: var(--text-2); text-align: left; z-index: 1; }
   table.rec td.num, table.rec th.num { text-align: right; }
   table.rec td.act { text-align: right; }
   table.rec td.act .btn + .btn { margin-left: 4px; }
+  .recent table.rec td.act { text-align: left; }
+  .recent table.rec td.act .link-btn { padding-inline: 0; }
+  .recent .badge-win, .recent .badge-loss { color: var(--text); border-color: transparent; }
 
   /* ---------------- Play setup ---------------- */
   #viewPlay { flex-direction: column; }
@@ -288,25 +341,25 @@
   #playGame.active { display: grid; }
   .setup-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 16px; display: flex; justify-content: center; align-items: flex-start; }
   .setup-inner { width: 960px; max-width: 100%; }
-  .setup-inner h1 { font-size: 1.5rem; line-height: 2rem; margin-bottom: 16px; font-weight: 700; }
-  .opp-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 20px; margin-bottom: 16px; }
-  .opp-grid.six { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; }
+  .setup-inner h1 { margin-bottom: var(--s4); }
+  .opp-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: var(--s4); margin-bottom: var(--s4); }
+  .opp-grid.six { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: var(--s3); }
   .opp-card {
     position: relative; text-align: left; font-family: inherit; color: var(--text);
-    background: var(--surface); border: 2px solid var(--border); border-radius: 12px; padding: 16px;
-    height: clamp(150px, 26vh, 200px); cursor: pointer;
-    display: flex; flex-direction: column; gap: 8px;
+    background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--r-card); padding: var(--s4);
+    min-height: clamp(144px, 26vh, 200px); cursor: pointer;
+    display: flex; flex-direction: column; gap: var(--s2);
   }
   .opp-card:hover { background: var(--surface-2); }
-  .opp-card[aria-checked="true"] { border-color: var(--primary); background: var(--surface-2); }
-  .opp-card .check { position: absolute; top: 12px; right: 12px; width: 24px; height: 24px; border-radius: 50%; background: var(--primary); color: #FFFFFF; font-size: 0.875rem; display: none; align-items: center; justify-content: center; font-weight: 700; }
+  .opp-card[aria-checked="true"] { border-color: var(--focus); background: var(--surface-2); }
+  .opp-card .check { position: absolute; top: var(--s3); right: var(--s3); width: var(--chip); height: var(--chip); border-radius: var(--r-round); color: var(--focus); font-size: var(--label); display: none; align-items: center; justify-content: center; font-weight: 600; }
   .opp-card[aria-checked="true"] .check { display: flex; }
-  .opp-card .lv { font-size: 1.5rem; line-height: 2rem; font-weight: 700; }
-  .opp-card .desc { font-size: 0.875rem; color: var(--text-2); line-height: 1.3125rem; }
+  .opp-card .lv { font-size: var(--title); line-height: var(--lh-heading); font-weight: 600; }
+  .opp-card .desc { font-size: var(--label); color: var(--text-2); }
   .opp-card .reco { align-self: flex-start; }
   .opp-card .pips { display: flex; gap: 4px; margin-top: auto; }
-  .opp-card .pip { width: 100%; height: 6px; border-radius: 3px; background: var(--border); }
-  .opp-card .pip.on { background: var(--primary); }
+  .opp-card .pip { width: 100%; height: var(--s1); border-radius: var(--r-round); background: var(--border); }
+  .opp-card .pip.on { background: var(--border-strong); }
   .setup-row { display: flex; align-items: center; gap: 16px; margin-bottom: 16px; flex-wrap: wrap; }
   .setup-row .lbl { font-weight: 600; min-width: 64px; }
   .setup-note { font-size: 0.875rem; color: var(--text-2); }
@@ -315,34 +368,35 @@
 
   .set-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 0; border-bottom: 1px solid var(--border); min-height: 56px; }
   .set-row:last-child { border-bottom: none; }
-  .set-row .t { font-weight: 600; font-size: 0.9375rem; }
-  .set-row .d { font-size: 0.875rem; color: var(--text-2); }
+  .set-row .t { font-weight: 600; }
+  .set-row .d { font-size: var(--label); color: var(--text-2); }
 
   /* ---------------- Two-column board screens ---------------- */
   #playGame.active, #viewReview.active {
-    display: grid; justify-content: center; align-content: start; gap: 24px; padding: 16px; min-height: 0;
+    display: grid; align-content: start; gap: var(--s6); padding: var(--pad) var(--gutter); min-height: 0;
+    width: 100%; max-width: calc(var(--content) + 2 * var(--gutter)); margin-inline: auto; overflow: auto;
   }
-  #playGame.active { grid-template-columns: auto 360px; }
-  #viewReview.active { grid-template-columns: auto minmax(0, 742px); }
+  #playGame.active { grid-template-columns: auto var(--play-side); justify-content: center; }
+  #viewReview.active { grid-template-columns: auto minmax(0, 1fr); }
   .slot { min-width: 0; min-height: 0; }
-  .side-col { min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 12px; }
+  .side-col { min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: var(--s4); height: calc(var(--board-size) + var(--compact) + var(--s3)); }
 
-  #boardUnit { display: flex; flex-direction: column; gap: 8px; }
-  .board-wrap { display: flex; gap: 8px; align-items: stretch; }
-  .board-stage { position: relative; width: calc(var(--cell) * 16); height: calc(var(--cell) * 16); flex: 0 0 auto; }
-  canvas#boardCanvas { display: block; width: 100%; height: 100%; border-radius: 8px; cursor: pointer; }
-  .eval-bar { width: 16px; flex: 0 0 16px; border-radius: 6px; overflow: hidden; background: #EEF1F6; border: 1px solid var(--border-strong); position: relative; display: flex; flex-direction: column; }
-  .eval-bar-black { width: 100%; height: 50%; background: #11161F; transition: height 0.25s ease; }
+  #boardUnit { display: flex; flex-direction: column; gap: var(--s3); }
+  .board-wrap { display: flex; align-items: stretch; position: relative; }
+  .board-stage { position: relative; width: var(--board-size); height: var(--board-size); flex: 0 0 auto; }
+  canvas#boardCanvas { display: block; width: 100%; height: 100%; border-radius: var(--r-card); }
+  canvas#boardCanvas.interactive { cursor: pointer; }
+  .eval-bar { position: absolute; right: calc(100% + var(--s1)); width: var(--s4); height: 100%; border-radius: var(--r-chip); overflow: hidden; background: var(--stone-white); border: 1px solid var(--border-strong); }
+  .eval-bar-black { width: 100%; height: 50%; background: var(--stone-black); transition: height var(--speed); }
   .eval-bar-mid { position: absolute; left: 0; right: 0; top: 50%; height: 1px; background: var(--primary); }
-  .board-controls { display: flex; align-items: center; gap: 4px; height: 40px; }
-  .board-controls .btn { height: 32px; padding: 0 10px; min-width: 36px; }
-  .ply-label { min-width: 84px; text-align: center; font-size: 0.875rem; color: var(--text-2); }
-  .rate-note { font-size: 0.875rem; color: var(--text-2); margin-right: 8px; white-space: nowrap; }
+  .board-controls { display: flex; align-items: center; gap: var(--s2); min-height: var(--compact); flex-wrap: wrap; }
+  .board-controls .icon-btn { min-width: var(--compact); padding: 0; }
+  .ply-label, .rate-note { padding-inline: var(--s1); text-align: center; font-size: var(--label); color: var(--text-2); }
   .pop-wrap { position: relative; }
   .popover {
     position: absolute; right: 0; bottom: calc(100% + 8px); min-width: 260px; z-index: 60;
-    background: var(--surface); border: 1px solid var(--border-strong); border-radius: 12px; padding: 12px;
-    display: flex; flex-direction: column; gap: 4px;
+    background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--r-card); padding: var(--s3);
+    box-shadow: var(--shadow); display: flex; flex-direction: column; gap: var(--s1);
   }
   .popover.down { bottom: auto; top: calc(100% + 8px); }
   .popover .pop-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 36px; font-size: 0.875rem; }
@@ -350,107 +404,107 @@
   .menu-item:hover { background: var(--surface-2); }
 
   .result-overlay {
-    position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
-    width: min(400px, 92%); z-index: 6; padding: 24px 24px 12px; text-align: center;
-    background: var(--scrim); border: 1px solid var(--border-strong); border-radius: 16px;
+    position: absolute; left: var(--result-x, var(--s6)); top: var(--result-y, var(--s6));
+    width: var(--result-width, min(396px, calc(100% - 2 * var(--s6)))); max-height: var(--result-height, calc(100% - 2 * var(--s6)));
+    z-index: 6; padding: var(--pad); overflow: auto;
+    background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-card); box-shadow: var(--shadow);
   }
-  .result-overlay h2 { font-size: 2rem; line-height: 2.5rem; font-weight: 700; margin-bottom: 4px; }
-  .result-overlay .reason { color: var(--text-2); font-size: 1rem; margin-bottom: 16px; }
-  .overlay-row { display: flex; gap: 8px; margin-top: 8px; }
-  .overlay-row .btn { flex: 1; padding: 0 8px; }
-  .overlay-links { display: flex; justify-content: center; gap: 16px; margin-top: 8px; }
-  .invite-banner { position: absolute; left: 8px; right: 8px; top: 8px; z-index: 5; padding: 8px 12px; border-radius: 8px; background: var(--scrim); border: 1px solid var(--primary); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-size: 0.875rem; }
+  .result-overlay.result-in-side { position: static; width: 100%; max-height: none; flex: 0 0 auto; }
+  #resultNextOpp:empty { display: none; }
+  .overlay-head, .overlay-row, .overlay-foot { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s1); }
+  .overlay-head { justify-content: space-between; }
+  .result-overlay .reason { font-size: var(--caption); color: var(--text-2); }
+  .overlay-row { justify-content: center; }
+  .overlay-row .link-btn { padding-inline: var(--s1); }
+  .overlay-foot { justify-content: flex-end; }
+  #resultNextOpp { flex: 1 1 120px; }
+  .invite-banner { position: absolute; left: var(--s2); right: var(--s2); top: var(--s2); z-index: 5; padding: var(--s2) var(--s3); border-radius: var(--r-card); background: var(--surface); border: 1px solid var(--border-strong); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2); font-size: var(--label); }
 
   /* Game info column */
-  .player-card { display: flex; align-items: center; gap: 12px; height: 72px; padding: 0 16px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; flex: 0 0 auto; }
-  .player-card .nm { font-weight: 700; font-size: 1.125rem; }
-  .player-card .sub { font-size: 0.875rem; color: var(--text-2); }
-  .thinking { margin-left: auto; font-size: 0.875rem; color: var(--text-2); display: inline-flex; align-items: center; gap: 6px; }
-  .dots i { display: inline-block; width: 5px; height: 5px; border-radius: 50%; background: var(--text-2); margin-right: 2px; animation: blink 1.2s infinite ease-in-out; }
-  .dots i:nth-child(2) { animation-delay: 0.2s; }
-  .dots i:nth-child(3) { animation-delay: 0.4s; }
-  @keyframes blink { 0%, 80%, 100% { opacity: 0.25; } 40% { opacity: 1; } }
-  .turn-banner { flex: 0 0 auto; min-height: 56px; display: flex; align-items: center; padding: 8px 16px; border-radius: 12px; background: var(--surface); border: 1px solid var(--border); border-left: 4px solid var(--border); font-size: 1.125rem; font-weight: 700; }
-  .turn-banner.mine { border-left-color: var(--primary); }
-  .turn-banner.wait { color: var(--text-2); font-weight: 600; }
-  .turn-banner:empty { visibility: hidden; }
-  .moves-card { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
-  .moves-card h3 { font-size: 0.875rem; color: var(--text-2); padding: 8px 16px 4px; font-weight: 600; flex: 0 0 auto; }
-  .mv-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 0 8px 8px; }
-  .mv-grid { display: grid; grid-template-columns: 40px 1fr 1fr; font-size: 0.875rem; }
-  .mv-grid > div { height: 28px; display: flex; align-items: center; padding: 0 8px; border-radius: 6px; }
-  .mv-grid .no { color: var(--text-3); justify-content: flex-end; }
-  .mv-grid .mv { cursor: pointer; font-variant-numeric: tabular-nums; }
-  .mv-grid .mv:hover { background: var(--surface-2); }
-  .mv-grid .mv.sel { background: var(--surface-2); box-shadow: inset 3px 0 0 var(--primary); }
-  .action-row { display: flex; gap: 8px; flex: 0 0 auto; height: 44px; }
-  .action-row .btn { height: 44px; }
+  .players { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s3); flex: 0 0 auto; }
+  .player-card { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
+  .player-card .nm { font-weight: 600; }
+  .player-card .sub { font-size: var(--caption); line-height: var(--lh-caption); color: var(--text-2); }
+  .turn-banner { grid-column: 1 / -1; padding-top: var(--s3); border-top: 1px solid var(--border); font-weight: 600; }
+  .turn-banner.wait { color: var(--text-2); }
+  .moves-card, .table-card { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: var(--s2); }
+  .mv-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; scroll-snap-type: y proximity; }
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-button { display: none; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 8px; }
+  .mv-grid, .rv-grid { display: grid; grid-template-columns: auto repeat(2, minmax(0, 1fr)); font-size: var(--label); }
+  .move-row { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; scroll-snap-align: start; }
+  .move-row > * { min-height: var(--compact); display: flex; align-items: center; gap: var(--s1); padding: 0 var(--s2); border: none; border-bottom: 1px solid var(--border); }
+  .move-heading { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; position: sticky; top: 0; z-index: 1; background: var(--surface); }
+  .move-heading > * { min-height: var(--compact); display: flex; align-items: center; padding-inline: var(--s2); border-bottom: 1px solid var(--border); color: var(--text-2); }
+  .move-row .no { color: var(--text-2); }
+  .mv { font: inherit; text-align: left; background: transparent; color: var(--text); cursor: pointer; }
+  .mv:hover { background: var(--surface-2); }
+  .mv.sel { background: var(--surface-2); box-shadow: inset 3px 0 0 var(--focus); font-weight: 600; }
+  .mv:focus-visible { outline-offset: -2px; }
+  .action-row { display: flex; align-items: center; gap: var(--s2); flex: 0 0 auto; }
+  #xrayHostGame:empty, #xrayHostGame:has(> .hidden) { display: none; }
   .xray-card { flex: 0 0 auto; max-height: 220px; overflow-y: auto; }
 
   /* Review */
-  .review-head { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; min-height: 36px; }
-  .review-head h1 { font-size: 1.125rem; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-  .summary-bar { flex: 0 0 auto; display: grid; grid-template-columns: 1fr 1fr auto; gap: 12px; align-items: stretch; }
-  .sum-cell { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 8px 12px; min-height: 64px; display: flex; align-items: center; gap: 12px; }
-  .sum-cell .who { display: flex; align-items: center; gap: 6px; font-weight: 700; font-size: 0.875rem; white-space: nowrap; }
-  .sum-cell .acc { font-size: 1.5rem; line-height: 2rem; font-weight: 700; }
-  .sum-cell .acc-l { font-size: 0.75rem; color: var(--text-2); display: block; line-height: 1rem; }
-  .cls-counts { display: flex; gap: 8px; margin-left: auto; font-size: 0.875rem; }
-  .cls-counts span { display: inline-flex; align-items: center; gap: 2px; }
-  .cls-counts .zero { opacity: 0.35; }
-  .progress-line { flex: 0 0 auto; display: flex; align-items: center; gap: 12px; padding: 8px 16px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; min-height: 48px; font-size: 0.875rem; }
+  .review-head { flex: 0 0 auto; display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; }
+  .review-head h1 { min-width: 0; }
+  .review-heading { flex: 1 1 210px; }
+  .graph-heading { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s2); }
+  .summary-bar { margin-left: auto; display: flex; align-items: center; flex-wrap: wrap; gap: var(--s2); }
+  .sum-cell { display: flex; align-items: center; gap: var(--s1); color: var(--text-2); font-size: var(--caption); }
+  .sum-cell b { color: var(--text); }
+  .progress-line { flex: 0 0 auto; display: flex; align-items: center; gap: var(--s2); min-height: var(--compact); font-size: var(--label); flex-wrap: wrap; }
   .progress-track { flex: 1 1 auto; height: 8px; border-radius: 4px; background: var(--border); overflow: hidden; }
-  .progress-fill { height: 100%; width: 0; background: var(--primary); transition: width 0.3s; }
-  .graph-card { flex: 0 0 auto; position: relative; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; height: clamp(96px, 17vh, 120px); }
-  canvas#evalCanvas { display: block; width: 100%; height: 100%; cursor: pointer; }
-  .tip { position: absolute; z-index: 5; pointer-events: none; background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: 8px; padding: 4px 8px; font-size: 0.75rem; white-space: nowrap; }
-  .review-lower { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: 232px minmax(0, 1fr); gap: 12px; }
-  .table-card { min-height: 0; display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
-  .chips { display: flex; gap: 4px; padding: 8px; flex: 0 0 auto; flex-wrap: wrap; }
-  .chip { height: 28px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--border-strong); background: transparent; color: var(--text-2); font-family: inherit; font-size: 0.75rem; font-weight: 600; cursor: pointer; }
-  .chip[aria-pressed="true"] { background: var(--primary); border-color: var(--primary); color: #FFFFFF; }
-  .rv-grid { display: grid; grid-template-columns: 28px 1fr 1fr; font-size: 0.8125rem; }
-  .rv-grid > div { height: 28px; display: flex; align-items: center; padding: 0 4px; border-radius: 6px; white-space: nowrap; }
-  .rv-grid .no { color: var(--text-3); justify-content: flex-end; }
-  .rv-grid .mv { cursor: pointer; }
-  .rv-grid .mv:hover { background: var(--surface-2); }
-  .rv-grid .mv.sel { background: var(--surface-2); box-shadow: inset 3px 0 0 var(--primary); }
-  .rv-grid .mv.dim { opacity: 0.55; }
-  .coach { min-height: 0; overflow-y: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
-  .coach .head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .coach .cls { font-weight: 700; font-size: 1rem; display: inline-flex; align-items: center; gap: 4px; }
-  .coach .rate { margin-left: auto; font-size: 0.875rem; color: var(--text-2); }
-  .coach .concl { font-size: 1.125rem; line-height: 1.625rem; font-weight: 700; }
-  .compare { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-  .compare > div { border: 2px solid var(--border); border-radius: 8px; padding: 8px 12px; font-size: 0.875rem; }
-  .compare b { display: block; font-size: 1.125rem; }
-  .coach-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: auto; }
-  .legend { position: absolute; right: 0; top: calc(100% + 8px); z-index: 70; min-width: 300px; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 12px; padding: 12px; font-size: 0.875rem; display: flex; flex-direction: column; gap: 6px; }
+  .progress-fill { height: 100%; width: 0; background: var(--primary); transition: width var(--speed); }
+  .graph-card { flex: 0 0 auto; position: relative; padding: var(--s4); }
+  canvas#evalCanvas { display: block; width: 100%; height: 100px; cursor: pointer; }
+  .tip { position: absolute; z-index: 5; pointer-events: none; background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: var(--r-chip); padding: var(--s1) var(--s2); font-size: var(--caption); }
+  .review-lower { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); gap: var(--s4); }
+  .table-card, .coach { padding: var(--s4); }
+  .chips { display: flex; gap: var(--s1); flex: 0 0 auto; flex-wrap: wrap; }
+  .chip { min-height: var(--chip); padding: 0 var(--s2); border-radius: var(--r-chip); border: 1px solid var(--border-strong); background: var(--sunken); color: var(--text-2); font: 600 var(--caption)/var(--lh-caption) var(--font); cursor: pointer; }
+  .chip[aria-pressed="true"] { background: var(--surface-2); color: var(--text); border-color: var(--focus); }
+  .chip:disabled { cursor: not-allowed; }
+  .coach { min-height: 0; align-self: start; max-height: min(100%, 264px); display: flex; flex-direction: column; gap: var(--s2); }
+  .coach-body { min-height: 0; overflow: auto; display: grid; align-content: start; gap: var(--s2); }
+  .coach .head { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; }
+  .coach .cls { font-weight: 600; font-size: var(--label); }
+  .coach .rate { margin-left: auto; font-size: var(--caption); color: var(--text-2); }
+  .coach .concl { font-size: var(--body); line-height: var(--lh-heading); font-weight: 600; }
+  .compare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s2); }
+  .compare > div { background: var(--sunken); border: 1px solid var(--border); border-radius: var(--r-control); padding: var(--s1) var(--s2); font-size: var(--caption); color: var(--text-2); }
+  .compare-value { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s1); }
+  .compare b { font-size: var(--section); color: var(--text); }
+  .compare .recommended b { color: var(--cls-best); }
+  .coach-actions { display: flex; flex-wrap: wrap; gap: var(--s1); justify-content: flex-end; }
+  .coach-actions :is(.btn, .link-btn) { padding-inline: var(--s1); }
+  .legend { position: absolute; right: 0; top: calc(100% + var(--s2)); z-index: 70; width: min(300px, 80vw); background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--r-card); box-shadow: var(--shadow); padding: var(--s3); font-size: var(--label); display: flex; flex-direction: column; gap: var(--s2); }
 
   /* Records / Settings */
-  .page { width: 100%; max-width: 1334px; margin: 0 auto; padding: 16px; display: flex; flex-direction: column; min-height: 0; }
+  .page { width: 100%; max-width: calc(var(--content) + 2 * var(--gutter)); margin: 0 auto; padding: var(--pad) var(--gutter); display: flex; flex-direction: column; min-height: 0; }
   .page-head { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; flex: 0 0 auto; flex-wrap: wrap; }
-  .page-head h1 { font-size: 1.5rem; line-height: 2rem; font-weight: 700; }
   .page-card { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
-  .settings { width: 100%; max-width: 944px; margin: 0 auto; padding: 16px; display: grid; grid-template-columns: 200px minmax(0, 720px); gap: 24px; min-height: 0; flex: 1 1 auto; }
+  .settings { width: 100%; max-width: 944px; margin: 0 auto; padding: var(--pad) var(--gutter); display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: var(--s6); min-height: 0; flex: 1 1 auto; }
   .vtabs { display: flex; flex-direction: column; gap: 4px; }
-  .vtabs button { text-align: left; height: 40px; padding: 0 16px; border-radius: 8px; border: none; background: transparent; color: var(--text-2); font-family: inherit; font-size: 1rem; font-weight: 600; cursor: pointer; }
+  .vtabs button { text-align: left; min-height: var(--hit); padding: 0 var(--s4); border-radius: var(--r-control); border: 1px solid transparent; background: transparent; color: var(--text-2); font: 600 var(--label)/var(--lh-heading) var(--font); cursor: pointer; }
   .vtabs button:hover { background: var(--surface-2); color: var(--text); }
-  .vtabs button[aria-selected="true"] { background: var(--surface-2); color: var(--text); box-shadow: inset 3px 0 0 var(--primary); }
-  .set-panel { min-height: 0; overflow-y: auto; padding-right: 8px; }
-  .set-panel h2 { font-size: 1.25rem; line-height: 1.75rem; margin: 8px 0 4px; }
+  .vtabs button[aria-selected="true"] { background: var(--surface-2); color: var(--text); border-color: var(--border-strong); box-shadow: inset 3px 0 0 var(--focus); }
+  .set-panel { min-height: 0; overflow-y: auto; }
+  .set-panel h2 { margin: var(--s2) 0 var(--s1); }
   .set-panel h2:first-child { margin-top: 0; }
   .guide-list { margin: 8px 0 0; padding-left: 18px; font-size: 0.875rem; }
   .guide-list li { margin-bottom: 6px; }
 
   /* Lab */
   #viewLab { flex-direction: column; }
-  .lab-tabs { flex: 0 0 auto; display: flex; gap: 4px; padding: 8px 16px; border-bottom: 1px solid var(--border); background: var(--surface); align-items: center; }
-  .lab-tabs button { height: 32px; padding: 0 12px; border-radius: 8px; border: 1px solid transparent; background: transparent; color: var(--text-2); font-family: inherit; font-size: 0.875rem; font-weight: 600; cursor: pointer; }
-  .lab-tabs button[aria-selected="true"] { background: var(--surface-2); color: var(--text); border-color: var(--border); }
+  .lab-tabs { flex: 0 0 auto; display: flex; flex-wrap: wrap; gap: var(--s1); padding: var(--s2) var(--gutter); border-bottom: 1px solid var(--border); background: var(--surface); align-items: center; }
+  .lab-tabs button { min-height: var(--compact); padding: 0 var(--s3); border-radius: var(--r-control); border: 1px solid transparent; background: transparent; color: var(--text-2); font: 600 var(--label)/var(--lh-heading) var(--font); cursor: pointer; }
+  .lab-tabs button[aria-selected="true"] { background: var(--surface-2); color: var(--text); border-color: var(--border-strong); }
   .lab-pane { display: none; flex: 1 1 auto; min-height: 0; }
   .lab-pane.active { display: flex; }
-  .lab-3col { display: grid; grid-template-columns: 320px auto minmax(320px, 1fr); gap: 16px; padding: 16px; width: 100%; min-height: 0; justify-content: center; }
+  .lab-3col { display: grid; grid-template-columns: minmax(260px, 320px) auto minmax(260px, 1fr); gap: var(--s4); padding: var(--pad) var(--gutter); width: 100%; max-width: calc(var(--content) + 2 * var(--gutter)); margin-inline: auto; min-height: 0; justify-content: center; }
   .lab-left { display: flex; flex-direction: column; min-height: 0; }
   .lab-left .lab-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-right: 4px; }
   .lab-left .lab-foot { flex: 0 0 auto; padding-top: 12px; display: flex; gap: 8px; border-top: 1px solid var(--border); }
@@ -458,41 +512,42 @@
   .lab-page { width: 100%; max-width: 860px; margin: 0 auto; padding: 16px; overflow-y: auto; min-height: 0; }
   .pill-group { display: flex; gap: 4px; flex-wrap: wrap; }
   .pill { height: 32px; padding: 0 12px; border: 1px solid var(--border-strong); background: transparent; color: var(--text-2); border-radius: 8px; font-family: inherit; font-size: 0.875rem; font-weight: 600; cursor: pointer; }
-  .pill.active { background: var(--primary); border-color: var(--primary); color: #FFFFFF; }
+  .pill.active { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }
   .tabs-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin-bottom: 12px; }
   .tab-btn { height: 32px; border: 1px solid var(--border-strong); background: transparent; color: var(--text-2); font-family: inherit; font-weight: 600; font-size: 0.875rem; border-radius: 8px; cursor: pointer; }
-  .tab-btn.active { background: var(--primary); border-color: var(--primary); color: #FFFFFF; }
+  .tab-btn.active { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }
   .upload-dropzone { border: 2px dashed var(--border-strong); border-radius: 12px; padding: 24px 16px; text-align: center; background: var(--surface-2); cursor: pointer; }
   .upload-dropzone:hover, .drop-active { border-color: var(--primary); }
   .bot-list-item { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; margin-bottom: 8px; flex-wrap: wrap; }
   .remote-code-box { text-align: center; background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 8px; margin-bottom: 12px; }
-  .remote-code { font-family: var(--mono); font-size: 1.5rem; font-weight: 700; letter-spacing: 0.2em; }
+  .remote-code { font-family: var(--mono); font-size: var(--title); font-weight: 600; letter-spacing: 0.2em; }
   .cmd-preview { font-family: var(--mono); font-size: 0.75rem; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 8px; word-break: break-all; margin: 6px 0; }
   .metrics-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 8px 0; }
   .metric-box { background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; }
   .metric-box .k { font-size: 0.75rem; color: var(--text-2); }
-  .metric-box .v { font-family: var(--mono); font-size: 0.875rem; font-weight: 700; }
+  .metric-box .v { font-family: var(--mono); font-size: var(--label); font-weight: 600; }
   .cand-chip { display: inline-block; font-family: var(--mono); font-size: 0.75rem; background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px; padding: 2px 6px; margin: 0 4px 4px 0; }
-  table.stats { width: 100%; border-collapse: collapse; font-size: 0.875rem; }
-  table.stats th, table.stats td { padding: 6px; border-bottom: 1px solid var(--border); text-align: left; }
-  table.stats th { color: var(--text-2); font-weight: 600; }
+  table.stats { width: 100%; border-collapse: collapse; font-size: var(--label); }
+  table.stats th, table.stats td { padding: var(--s2) var(--s1); border-bottom: 1px solid var(--border); text-align: left; overflow-wrap: normal; }
+  table.stats th { color: var(--text-2); font-weight: 600; font-size: var(--caption); line-height: var(--lh-caption); }
   table.stats td.num, table.stats th.num { text-align: right; }
   .games-list { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
   .game-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; cursor: pointer; font-size: 0.875rem; }
   .game-item.selected { border-color: var(--primary); }
   .level-slider-row { display: flex; align-items: center; gap: 8px; }
   .level-slider-row input[type="range"] { flex: 1; }
-  .level-pill { font-family: var(--mono); font-size: 0.875rem; font-weight: 700; min-width: 48px; text-align: center; padding: 2px 8px; border-radius: 8px; background: var(--surface-2); border: 1px solid var(--border); }
+  .level-pill { font-family: var(--mono); font-size: var(--label); font-weight: 600; min-width: var(--s12); text-align: center; padding: 0 var(--s2); border-radius: var(--r-chip); background: var(--surface-2); border: 1px solid var(--border); }
 
   /* Dialog + toast */
-  .scrim { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.55); z-index: 200; display: flex; align-items: center; justify-content: center; }
-  .dialog { width: min(480px, 92vw); max-height: 86vh; overflow-y: auto; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 16px; padding: 24px; }
-  .dialog h2 { font-size: 1.25rem; line-height: 1.75rem; margin-bottom: 8px; }
-  .dialog p { color: var(--text-2); margin-bottom: 16px; font-size: 0.9375rem; }
-  .dialog .row { justify-content: flex-end; }
-  .dialog.wide { width: min(640px, 92vw); }
-  .dialog dt { font-weight: 700; margin-top: 8px; }
-  .dialog dd { margin: 0; color: var(--text-2); font-size: 0.875rem; }
+  .scrim { position: fixed; inset: 0; background: var(--scrim); z-index: 200; display: flex; align-items: center; justify-content: center; animation: fade-in var(--dialog-speed); }
+  @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+  .dialog { display: flex; flex-direction: column; width: min(420px, calc(100vw - 2 * var(--gutter))); max-height: calc(100dvh - 2 * var(--gutter)); background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--r-card); padding: var(--pad); box-shadow: var(--shadow); }
+  .dialog h2 { margin-bottom: var(--s2); }
+  .dialog-body { min-height: 0; overflow: auto; padding-bottom: var(--s2); }
+  .dialog p { color: var(--text-2); font-size: var(--label); }
+  .dialog .row { justify-content: flex-end; flex: none; margin-top: var(--s3); }
+  .dialog dt { font-weight: 600; margin-top: var(--s2); }
+  .dialog dd { margin: 0; color: var(--text-2); font-size: var(--label); }
   .toast {
     position: fixed; left: 50%; top: 60px; transform: translate(-50%, -8px);
     background: var(--surface); color: var(--text); border: 1px solid var(--primary); border-radius: 12px;
@@ -503,10 +558,46 @@
   .toast.toast-error { border-color: var(--danger); }
   .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   .drop-hint { outline: 2px dashed var(--primary); outline-offset: -6px; }
+
+  @media (max-height: 620px) {
+    :root { --pad: var(--s4); }
+    .home, .side-col, .review-lower { gap: var(--s3); }
+    .recent .recent-body { max-height: 144px; }
+    .recent table.rec th, .recent table.rec td { height: var(--compact); }
+    canvas#evalCanvas { height: 60px; }
+    .coach-body { gap: var(--s1); }
+  }
+  @media (max-width: 960px) {
+    .lab-3col { grid-template-columns: minmax(240px, 320px) auto; overflow: auto; justify-content: stretch; }
+    .lab-right, .lab-left .lab-scroll { overflow: visible; }
+    .lab-right { grid-column: 1 / -1; }
+  }
+  @media (max-width: 900px) {
+    .brand small { display: none; }
+    .bar-inner { gap: var(--s4); }
+    #viewReview.active { grid-template-columns: 1fr; }
+    #reviewSide { height: auto; }
+    #reviewMoves { max-height: calc(5 * var(--compact)); }
+  }
+  @media (max-width: 760px) {
+    :root { --gutter: var(--s4); }
+    .bar-inner { flex-wrap: wrap; gap: var(--s1) var(--s2); }
+    #topNav { gap: var(--s1); }
+    .nav-btn { padding-inline: var(--s2); }
+    .home, #playGame.active, .review-lower, .lab-3col { grid-template-columns: 1fr; }
+    .home { grid-template-rows: auto; }
+    .side-col { height: auto; }
+    .coach { max-height: none; }
+    #gameMoves { max-height: calc(6 * var(--compact)); }
+    .opp-grid, .opp-grid.six { grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); }
+    .settings { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); gap: var(--s2); }
+    .vtabs { flex-direction: row; flex-wrap: wrap; }
+  }
 </style>
 </head>
 <body>
 <header id="appBar">
+  <div class="bar-inner">
   <button type="button" class="brand" id="brandHomeBtn" title="홈">
     <img src="/omok.svg" width="24" height="24" alt="" />
     <span>오목</span>
@@ -516,16 +607,13 @@
     <button type="button" class="nav-btn" data-view="home">홈</button>
     <button type="button" class="nav-btn" data-view="play">대국</button>
     <button type="button" class="nav-btn" data-view="records">내 기보</button>
-    <span id="navLab" class="hidden" style="display:inline-flex;align-items:center;">
-      <span class="nav-sep"></span>
-      <button type="button" class="nav-btn" data-view="lab">실험실</button>
-      <span class="dev-chip">개발자</span>
-    </span>
+    <button type="button" class="nav-btn" data-view="lab">실험실</button>
   </nav>
   <div class="bar-right">
-    <button type="button" class="icon-btn" id="btnHelp" aria-label="도움말" title="도움말">?</button>
-    <button type="button" class="icon-btn" id="btnSettings" data-view="settings" aria-label="설정" title="설정">⚙</button>
+    <button type="button" class="icon-btn" id="btnHelp" aria-label="도움말" data-icon="help"></button>
+    <button type="button" class="icon-btn" id="btnSettings" data-view="settings" aria-label="설정" data-icon="settings"></button>
   </div>
+  </div><!-- /bar-inner -->
 </header>
 
 <input id="quickBotUploadInput" type="file" accept=".exe" class="hidden" />
@@ -540,8 +628,8 @@
       <h1 id="homeTitle">오늘도 한 판 둘까요?</h1>
       <p class="summary" id="homeSummary"></p>
       <div class="actions">
-        <button type="button" id="btnQuickPlay" class="btn btn-primary btn-xl">바로 두기</button>
-        <button type="button" id="btnHomeSetup" class="btn btn-xl">상대·설정 바꾸기</button>
+        <button type="button" id="btnHomeSetup" class="btn">상대·설정 바꾸기</button>
+        <button type="button" id="btnQuickPlay" class="btn btn-primary">바로 두기</button>
       </div>
     </div>
     <div class="card rules">
@@ -551,8 +639,10 @@
         <li>흑은 3-3, 4-4, 6목 이상을 만들 수 없어요(금수).</li>
         <li>백은 금수 없이 5개 이상이면 이겨요.</li>
       </ul>
-      <div class="rule-figs" id="ruleFigs"></div>
-      <button type="button" id="btnRulesMore" class="btn btn-sm">자세히</button>
+      <div class="rules-foot">
+        <div class="rule-figs" id="ruleFigs"></div>
+        <button type="button" id="btnRulesMore" class="link-btn">규칙 보기</button>
+      </div>
     </div>
     <div class="card recent">
       <div class="card-title">
@@ -634,27 +724,28 @@
 
   <div id="playGame">
     <div class="slot" id="slotGame"></div>
-    <aside class="side-col" id="gameSide">
-      <div class="player-card" id="oppCard">
-        <span class="stone-dot lg" id="oppStone"></span>
-        <div><div class="nm" id="oppName">상대</div><div class="sub" id="oppSub"></div></div>
-        <span id="thinkingBadge" class="thinking hidden" role="status" aria-live="polite"><span class="dots"><i></i><i></i><i></i></span>생각 중…</span>
+    <aside class="side-col" id="gameSide" aria-label="대국 정보">
+      <div class="card players">
+        <div class="player-card">
+          <span class="stone-dot lg" id="meStone"></span>
+          <div><div class="nm" id="meName">나</div><div class="sub" id="meSub"></div></div>
+        </div>
+        <div class="player-card">
+          <span class="stone-dot lg" id="oppStone"></span>
+          <div><div class="nm" id="oppName">상대</div><div class="sub" id="oppSub"></div></div>
+        </div>
+        <div class="turn-banner" id="turnBanner" role="status" aria-live="polite"></div>
       </div>
-      <div class="turn-banner" id="turnBanner" role="status" aria-live="polite"></div>
-      <div class="player-card" id="meCard">
-        <span class="stone-dot lg" id="meStone"></span>
-        <div><div class="nm" id="meName">나</div><div class="sub" id="meSub"></div></div>
-      </div>
-      <div class="moves-card">
+      <div class="card moves-card">
         <h3>최근 수</h3>
-        <div class="mv-scroll" id="gameMoves"></div>
+        <div class="mv-scroll" id="gameMoves" aria-label="최근 수"></div>
       </div>
       <div id="xrayHostGame"></div>
       <div class="action-row">
         <button type="button" id="btnUndo" class="btn">무르기</button>
         <button type="button" id="btnResign" class="btn btn-danger">기권</button>
         <div class="pop-wrap" style="margin-left:auto;">
-          <button type="button" id="btnGameMore" class="btn" aria-haspopup="menu" aria-expanded="false" aria-label="더 보기">⋯</button>
+          <button type="button" id="btnGameMore" class="btn btn-sm icon-btn" aria-haspopup="menu" aria-expanded="false" aria-label="더 보기" data-icon="more"></button>
           <div class="popover hidden" id="gameMenu" role="menu">
             <button type="button" class="menu-item" id="btnSavePng" role="menuitem">그림으로 저장</button>
             <button type="button" class="menu-item" id="btnSaveGame" role="menuitem">기보 저장</button>
@@ -671,14 +762,16 @@
   <div class="slot" id="slotReview"></div>
   <aside class="side-col" id="reviewSide">
   <div class="review-head">
-    <button type="button" id="btnReviewBack" class="btn btn-sm">← 내 기보</button>
-    <h1 id="reviewTitle">복기</h1>
+    <div class="review-heading">
+      <h1 id="reviewTitle">복기</h1>
+      <p class="muted cap" id="reviewDetail"></p>
+    </div>
     <span id="reviewResultBadge" class="badge hidden"></span>
-    <select id="reviewGameSelect" class="hidden" style="width:auto;height:32px;" aria-label="판 선택"></select>
-    <span class="spacer"></span>
-    <button type="button" id="btnReviewAgain" class="btn btn-primary btn-sm">한 판 더 두기</button>
+    <select id="reviewGameSelect" class="hidden" style="width:auto;" aria-label="판 선택"></select>
+    <button type="button" id="btnReviewBack" class="link-btn">← 내 기보</button>
+    <button type="button" id="btnReviewAgain" class="btn btn-sm">한 판 더 두기</button>
     <div class="pop-wrap">
-      <button type="button" id="btnReviewMore" class="btn btn-sm" aria-haspopup="menu" aria-expanded="false" aria-label="더 보기">⋯</button>
+      <button type="button" id="btnReviewMore" class="btn btn-sm icon-btn" aria-haspopup="menu" aria-expanded="false" aria-label="더 보기" data-icon="more"></button>
       <div class="popover down hidden" id="reviewMenu" role="menu">
         <button type="button" class="menu-item" id="btnRvSaveGame" role="menuitem">기보 저장</button>
         <button type="button" class="menu-item" id="btnRvSavePng" role="menuitem">그림으로 저장</button>
@@ -687,22 +780,28 @@
       </div>
     </div>
   </div>
-    <div class="progress-line hidden" id="reviewProgress">
-      <div style="flex:0 0 auto;font-weight:600;" id="reviewProgressText"></div>
-      <div class="progress-track"><div class="progress-fill" id="reviewProgressFill"></div></div>
-      <button type="button" id="btnReviewStart" class="btn btn-primary btn-sm hidden">복기 시작</button>
-    </div>
-    <div class="summary-bar" id="summaryBar">
-      <div class="sum-cell" id="sumMine"></div>
-      <div class="sum-cell" id="sumOpp"></div>
-      <div class="pop-wrap" style="display:flex;">
-        <button type="button" class="icon-btn" id="btnLegend" aria-haspopup="dialog" aria-expanded="false" aria-label="분류 설명" style="height:100%;border:1px solid var(--border);">?</button>
-        <div class="legend hidden" id="legendPop" role="dialog" aria-label="분류 설명"></div>
+    <div class="card graph-card">
+      <div class="graph-heading">
+        <h2>형세</h2>
+        <div class="summary-bar" id="summaryBar">
+          <div class="sum-cell" id="sumMine"></div>
+          <div class="sum-cell" id="sumOpp"></div>
+        </div>
+        <div class="pop-wrap">
+          <button type="button" class="icon-btn" id="btnLegend" aria-haspopup="dialog" aria-expanded="false" aria-label="분류 설명" data-icon="help"></button>
+          <div class="legend hidden" id="legendPop" role="dialog" aria-label="분류 설명"></div>
+        </div>
       </div>
+      <div class="progress-line hidden" id="reviewProgress">
+        <div id="reviewProgressText"></div>
+        <div class="progress-track"><div class="progress-fill" id="reviewProgressFill"></div></div>
+        <button type="button" id="btnReviewStart" class="btn btn-sm hidden">복기 시작</button>
+      </div>
+      <canvas id="evalCanvas" width="620" height="100" aria-label="수에 따른 흑의 승률"></canvas>
+      <div class="tip hidden" id="graphTip"></div>
     </div>
-    <div class="graph-card"><canvas id="evalCanvas" width="742" height="120"></canvas><div class="tip hidden" id="graphTip"></div></div>
     <div class="review-lower">
-      <div class="table-card">
+      <div class="card table-card">
         <div class="chips" role="group" aria-label="수 필터">
           <button type="button" class="chip" data-filter="all" aria-pressed="true">전체</button>
           <button type="button" class="chip" data-filter="mine" aria-pressed="false">내 실수만</button>
@@ -710,7 +809,7 @@
         </div>
         <div class="mv-scroll" id="reviewMoves"><div class="rv-grid" id="reviewGrid"></div></div>
       </div>
-      <div class="coach" id="coachCard"></div>
+      <div class="card coach" id="coachCard"></div>
     </div>
   </aside>
 </section>
@@ -739,7 +838,7 @@
       <button type="button" role="tab" data-stab="lab" aria-selected="false">실험실</button>
       <button type="button" role="tab" data-stab="about" aria-selected="false">정보</button>
     </div>
-    <div class="set-panel" id="stab-general">
+    <div class="card set-panel" id="stab-general">
       <h2>보드</h2>
       <div class="set-row"><div><div class="t">수 번호 표시</div></div><button type="button" class="switch" role="switch" data-setting="numbers" aria-label="수 번호 표시"></button></div>
       <div class="set-row"><div><div class="t">금수 자리 표시</div><div class="d">흑이 둘 수 없는 자리에 빨간 ×를 보여 줘요.</div></div><button type="button" class="switch" role="switch" data-setting="forbidden" aria-label="금수 자리 표시"></button></div>
@@ -752,6 +851,8 @@
         <div class="seg sm-seg" role="radiogroup" data-setting="timeMs" aria-label="기본 제한 시간"><button type="button" role="radio" data-val="2000">2초</button><button type="button" role="radio" data-val="5000">5초</button><button type="button" role="radio" data-val="0">제한 없음</button></div></div>
       <div class="set-row"><div><div class="t">무르기 허용</div></div><button type="button" class="switch" role="switch" data-setting="undo" aria-label="무르기 허용"></button></div>
       <div class="set-row"><div><div class="t">착수 확인</div><div class="d">같은 자리를 두 번 눌러야 놓아요.</div></div><button type="button" class="switch" role="switch" data-setting="confirmMove" aria-label="착수 확인"></button></div>
+      <div class="set-row"><div><div class="t">착수 소리</div><div class="d">대국에서 돌이 놓일 때 작게 소리가 나요.</div></div><button type="button" class="switch" role="switch" data-setting="stoneSound" aria-label="착수 소리"></button></div>
+      <div class="set-row"><div><div class="t">착수 애니메이션</div></div><button type="button" class="switch" role="switch" data-setting="stoneDrop" aria-label="착수 애니메이션"></button></div>
       <h2 style="margin-top:24px;">화면</h2>
       <div class="set-row"><div><div class="t">글자 크기</div></div>
         <div class="seg sm-seg" role="radiogroup" data-setting="fontSize" aria-label="글자 크기"><button type="button" role="radio" data-val="normal">보통</button><button type="button" role="radio" data-val="lg">크게</button></div></div>
@@ -759,18 +860,18 @@
       <div class="set-row"><div><div class="t">테마</div></div>
         <div class="seg sm-seg" role="radiogroup" data-setting="theme" aria-label="테마"><button type="button" role="radio" data-val="dark">어둡게</button><button type="button" role="radio" data-val="light">밝게</button></div></div>
     </div>
-    <div class="set-panel hidden" id="stab-records">
+    <div class="card set-panel hidden" id="stab-records">
       <h2>기보</h2>
       <div class="set-row"><div><div class="t">자동 저장</div><div class="d">대국이 끝나면 내 기보에 보관해요. 끄면 앱을 닫을 때까지만 남아요.</div></div><button type="button" class="switch" role="switch" data-setting="autoSave" aria-label="자동 저장"></button></div>
       <div class="set-row"><div><div class="t">대국 끝나면 자동 분석</div><div class="d">끝난 판을 바로 분석해서 복기를 빨리 열 수 있어요.</div></div><button type="button" class="switch" role="switch" data-setting="autoAnalyze" aria-label="대국 끝나면 자동 분석"></button></div>
       <div class="set-row"><div><div class="t">내 기보 모두 지우기</div><div class="d" id="recordsCountNote"></div></div><button type="button" id="btnClearRecords" class="btn btn-sm btn-danger">모두 지우기</button></div>
     </div>
-    <div class="set-panel hidden" id="stab-lab">
+    <div class="card set-panel hidden" id="stab-lab">
       <h2>실험실</h2>
-      <div class="set-row"><div><div class="t">개발자 모드</div><div class="d">켜면 위쪽 메뉴에 실험실이 생겨요. 봇끼리 대국, 온라인 봇 대전, 내 봇 연결, 엔진 옵션, 분석 도구를 쓸 수 있어요.</div></div><button type="button" class="switch" role="switch" data-setting="devMode" aria-label="개발자 모드"></button></div>
-      <div class="set-row dev-only hidden"><div><div class="t">실험실 열기</div></div><button type="button" id="btnOpenLab" class="btn btn-sm">실험실로 이동</button></div>
+      <div class="set-row"><div><div class="t">개발자 모드</div><div class="d">실험실에서 고급 엔진 옵션과 탐색 정보 도구를 열고, 대국 준비에서 내 봇을 고를 수 있어요.</div></div><button type="button" class="switch" role="switch" data-setting="devMode" aria-label="개발자 모드"></button></div>
+      <div class="set-row"><div><div class="t">실험실 열기</div></div><button type="button" id="btnOpenLab" class="btn btn-sm">실험실로 이동</button></div>
     </div>
-    <div class="set-panel hidden" id="stab-about">
+    <div class="card set-panel hidden" id="stab-about">
       <h2>정보</h2>
       <p class="muted sm" id="aboutVersion">오목 · 15x15 렌주 규칙(RIF 표준) · 내 PC에서만 동작하는 앱이에요.</p>
       <h2 style="margin-top:16px;">처음 실행할 때 안내</h2>
@@ -780,7 +881,8 @@
         <li><b>렌주 규칙</b>: 흑은 3-3, 4-4, 6목 이상이 금수(보드의 빨간 ×)예요. 백은 금수 없이 5개 이상이면 이겨요.</li>
       </ul>
       <h2 style="margin-top:16px;">오픈소스 라이선스</h2>
-      <p class="sm"><a href="/license" target="_blank" rel="noopener">MIT 라이선스</a></p>
+      <p class="sm"><a href="/license" target="_blank" rel="noopener">오목 · MIT 라이선스</a></p>
+      <p class="sm"><a href="/fonts/LICENSE" target="_blank" rel="noopener">Pretendard v1.3.9 · SIL 오픈 폰트 라이선스 (OFL)</a></p>
     </div>
   </div>
 </section>
@@ -809,7 +911,7 @@
               <div class="row nowrap"><select id="aSelect" style="flex:1;"></select><button type="button" class="btn btn-sm" data-upload-target="a">업로드</button></div></label>
             <label class="field"><span class="lbl">난이도</span>
               <div class="level-slider-row"><input id="aLevel" type="range" min="1" max="5" step="1" value="5" /><span id="aLevelVal" class="level-pill">Lv.5</span></div></label>
-            <details class="disclosure"><summary>엔진 옵션</summary><div class="disc-body">
+            <details class="disclosure dev-only hidden"><summary>엔진 옵션</summary><div class="disc-body">
               <label class="field"><span class="lbl">전략 (선택 시 레벨 무시)</span><select id="aStrat"></select></label>
               <label class="field"><span class="lbl">직접 경로</span><input id="aPath" type="text" placeholder="직접 입력 시 우선" /></label>
               <label class="field"><span class="lbl">추가 인자</span><input id="aArgs" type="text" /></label>
@@ -823,7 +925,7 @@
               <div class="row nowrap"><select id="bSelect" style="flex:1;"></select><button type="button" class="btn btn-sm" data-upload-target="b">업로드</button></div></label>
             <label class="field"><span class="lbl">난이도</span>
               <div class="level-slider-row"><input id="bLevel" type="range" min="1" max="5" step="1" value="3" /><span id="bLevelVal" class="level-pill">Lv.3</span></div></label>
-            <details class="disclosure"><summary>엔진 옵션</summary><div class="disc-body">
+            <details class="disclosure dev-only hidden"><summary>엔진 옵션</summary><div class="disc-body">
               <label class="field"><span class="lbl">전략 (선택 시 레벨 무시)</span><select id="bStrat"></select></label>
               <label class="field"><span class="lbl">직접 경로</span><input id="bPath" type="text" placeholder="직접 입력 시 우선" /></label>
               <label class="field"><span class="lbl">추가 인자</span><input id="bArgs" type="text" /></label>
@@ -962,7 +1064,8 @@
     <div class="lab-page">
       <h2 style="font-size:1.25rem;margin-bottom:4px;">엔진 옵션</h2>
       <p class="muted sm" style="margin-bottom:12px;">대국 준비에서 고른 상대에게 적용돼요. 비워 두면 기본값을 써요.</p>
-      <div class="card">
+      <div class="card dev-off"><p class="muted">고급 엔진 옵션을 쓰려면 개발자 모드를 켜 주세요.</p><button type="button" class="link-btn" data-dev-settings>개발자 설정 열기</button></div>
+      <div class="card dev-only hidden">
         <div class="field">
           <label class="chk"><input id="hBotUseRating" type="checkbox" /> 세부 레이팅으로 세기 지정 (레이팅 → 세기 보간)</label>
           <div class="level-slider-row" style="margin-top:4px;"><input id="hBotRating" type="range" min="0" max="1410" step="10" value="710" disabled /><span id="hBotRatingVal" class="level-pill" style="min-width:140px;">봇 레이팅 710 (S51)</span></div>
@@ -982,7 +1085,8 @@
     <div class="lab-page">
       <h2 style="font-size:1.25rem;margin-bottom:12px;">분석 도구</h2>
       <div class="card">
-        <div class="set-row"><div><div class="t">탐색 정보 보기 (X-Ray)</div><div class="d">대국 중 엔진이 읽은 깊이와 수순을 보여 줘요. 켜면 봇이 --debug로 실행돼요.</div></div><button type="button" class="switch" role="switch" data-setting="xray" aria-label="탐색 정보 보기"></button></div>
+        <div class="set-row dev-off"><p class="muted">탐색 정보를 보려면 개발자 모드를 켜 주세요.</p><button type="button" class="link-btn" data-dev-settings>개발자 설정 열기</button></div>
+        <div class="set-row dev-only hidden"><div><div class="t">탐색 정보 보기 (X-Ray)</div><div class="d">대국 중 엔진이 읽은 깊이와 수순을 보여 줘요. 켜면 봇이 --debug로 실행돼요.</div></div><button type="button" class="switch" role="switch" data-setting="xray" aria-label="탐색 정보 보기"></button></div>
         <div class="set-row"><div><div class="t">실험 대시보드</div><div class="d">아레나 실험 결과를 실시간으로 봐요.</div></div><a href="/experiments" target="_blank" rel="noopener" class="btn btn-sm">열기 ↗</a></div>
       </div>
     </div>
@@ -1009,31 +1113,33 @@
         <div class="row"><a id="inviteBannerBat" class="btn btn-primary btn-sm" href="#" data-save>런처(.bat) 받기</a><button id="btnDismissInvite" class="btn btn-sm" type="button">닫기</button></div>
       </div>
       <div id="resultOverlay" class="result-overlay hidden" role="dialog" aria-modal="false" aria-labelledby="resultTitle">
-        <h2 id="resultTitle"></h2>
-        <div id="resultReason" class="reason"></div>
-        <button type="button" id="btnOverlayReview" class="btn btn-primary btn-xl btn-block">복기하기</button>
-        <div class="overlay-row">
-          <button id="btnRematch" class="btn" type="button">다시 두기</button>
-          <button id="btnRematchSwap" class="btn" type="button">흑/백 바꿔 두기</button>
+        <div class="overlay-head">
+          <h2 id="resultTitle"></h2>
+          <div id="resultReason" class="reason"></div>
         </div>
-        <div id="resultNextOpp" class="muted sm" style="margin-top:8px;"></div>
-        <div class="overlay-links">
+        <div class="overlay-row">
+          <button id="btnRematch" class="link-btn" type="button">다시 두기</button>
+          <button id="btnRematchSwap" class="link-btn" type="button">흑·백 바꿔 두기</button>
           <button type="button" id="btnOverlayClose" class="link-btn">보드 보기</button>
           <button type="button" id="btnOverlayHome" class="link-btn">홈으로</button>
+        </div>
+        <div class="overlay-foot">
+          <div id="resultNextOpp" class="muted cap"></div>
+          <button type="button" id="btnOverlayReview" class="btn btn-primary btn-sm">복기하기</button>
         </div>
       </div>
     </div>
   </div>
   <div class="board-controls" id="boardControls">
-    <button type="button" id="btnFirst" class="btn btn-sm" title="처음" aria-label="처음">|&lt;</button>
-    <button type="button" id="btnPrev" class="btn btn-sm" title="이전 수 (←)" aria-label="이전 수">&lt;</button>
+    <button type="button" id="btnFirst" class="btn btn-sm icon-btn" aria-label="처음" data-icon="first"></button>
+    <button type="button" id="btnPrev" class="btn btn-sm icon-btn" aria-label="이전 수" data-icon="prev"></button>
     <span id="plyLabel" class="ply-label" role="status">0 / 0</span>
-    <button type="button" id="btnNext" class="btn btn-sm" title="다음 수 (→)" aria-label="다음 수">&gt;</button>
-    <button type="button" id="btnLast" class="btn btn-sm" title="마지막 수" aria-label="마지막 수">&gt;|</button>
+    <button type="button" id="btnNext" class="btn btn-sm icon-btn" aria-label="다음 수" data-icon="next"></button>
+    <button type="button" id="btnLast" class="btn btn-sm icon-btn" aria-label="마지막 수" data-icon="last"></button>
     <span class="spacer"></span>
     <span id="rateNote" class="rate-note hidden"></span>
     <div class="pop-wrap">
-      <button type="button" id="btnView" class="btn btn-sm" aria-haspopup="true" aria-expanded="false">⚙ 보기</button>
+      <button type="button" id="btnView" class="btn btn-sm" aria-haspopup="true" aria-expanded="false" data-icon="settings">보기</button>
       <div class="popover hidden" id="viewPop">
         <div class="pop-row"><span>수 번호</span><button type="button" class="switch" role="switch" data-setting="numbers" aria-label="수 번호"></button></div>
         <div class="pop-row"><span>금수 자리 표시</span><button type="button" class="switch" role="switch" data-setting="forbidden" aria-label="금수 자리 표시"></button></div>
@@ -1161,6 +1267,7 @@
   const DEFAULT_SETTINGS = {
     numbers: true, forbidden: true, lastMove: true, liveEval: false, coord: 'std',
     timeMs: 2000, undo: true, confirmMove: false,
+    stoneSound: false, stoneDrop: true,
     fontSize: 'normal', reduceMotion: false, theme: 'dark',
     autoSave: true, autoAnalyze: true,
     devMode: false, xray: false,
@@ -1346,28 +1453,55 @@
   const COLOR_NAME_KO = { BLACK: '흑', WHITE: '백' };
 
   // Scroll one list without ever moving the page (scrollIntoView can shift clipped ancestors).
-  function scrollWithin(container, el) {
-    if (!container || !el) return;
+  function revealMove(container, el) {
+    const row = container.querySelector('.move-row');
+    const header = container.querySelector('.move-heading')?.offsetHeight || 0;
+    const height = row?.offsetHeight || 36;
+    container.style.maxHeight = '';
+    const fullRows = Math.floor((container.clientHeight - header) / height);
+    container.style.maxHeight = `${header + Math.max(1, fullRows) * height}px`;
+    if (!el) return;
     const c = container.getBoundingClientRect();
     const e = el.getBoundingClientRect();
-    if (e.top < c.top) container.scrollTop -= (c.top - e.top);
-    else if (e.bottom > c.bottom) container.scrollTop += (e.bottom - c.bottom);
+    if (e.top < c.top + header) container.scrollTop -= c.top + header - e.top;
+    else if (e.bottom > c.bottom) container.scrollTop += e.bottom - c.bottom;
   }
 
   // ------------------------------------------------------------------
   // Dialogs
   // ------------------------------------------------------------------
-  function closeDialog() { $('dialogHost').replaceChildren(); }
+  let dialogInvoker = null;
+  function closeDialog() {
+    $('dialogHost').replaceChildren();
+    $('appBar').inert = $('views').inert = false;
+    dialogInvoker?.focus({ preventScroll: true });
+    dialogInvoker = null;
+  }
   function openDialog(node, onEscape) {
+    dialogInvoker = document.activeElement;
     const scrim = document.createElement('div');
     scrim.className = 'scrim';
     scrim.appendChild(node);
+    const heading = node.querySelector('h2');
+    heading.id = 'dialogTitle';
+    node.setAttribute('aria-labelledby', heading.id);
     scrim.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Escape') { ev.stopPropagation(); closeDialog(); if (onEscape) onEscape(); }
+      if (ev.key === 'Escape') {
+        ev.stopPropagation();
+        closeDialog();
+        if (onEscape) onEscape();
+      } else if (ev.key === 'Tab') {
+        const controls = [...node.querySelectorAll('button:not(:disabled), a[href], [tabindex="0"]')];
+        const edge = ev.shiftKey ? controls[0] : controls.at(-1);
+        if (document.activeElement === edge) {
+          ev.preventDefault();
+          (ev.shiftKey ? controls.at(-1) : controls[0]).focus();
+        }
+      }
     });
     $('dialogHost').replaceChildren(scrim);
-    const focusEl = node.querySelector('[data-autofocus]') || node.querySelector('button');
-    if (focusEl) focusEl.focus({ preventScroll: true });
+    $('appBar').inert = $('views').inert = true;
+    (node.querySelector('[data-autofocus]') || node.querySelector('button')).focus({ preventScroll: true });
   }
   function confirmDialog({ title, body, ok, cancel = '취소', danger = false }) {
     return new Promise((resolve) => {
@@ -1375,8 +1509,8 @@
       dlg.className = 'dialog';
       dlg.setAttribute('role', 'dialog');
       dlg.setAttribute('aria-modal', 'true');
-      dlg.innerHTML = `<h2>${escapeHtml(title)}</h2><p>${escapeHtml(body)}</p>`
-        + '<div class="row"><button type="button" class="btn" data-no></button><button type="button" class="btn ' + (danger ? 'btn-danger' : 'btn-primary') + '" data-yes data-autofocus></button></div>';
+      dlg.innerHTML = `<h2>${escapeHtml(title)}</h2><div class="dialog-body"><p>${escapeHtml(body)}</p></div>`
+        + `<div class="row"><button type="button" class="btn btn-sm" data-no ${danger ? 'data-autofocus' : ''}></button><button type="button" class="btn ${danger ? 'btn-danger' : 'btn-primary'}" data-yes ${danger ? '' : 'data-autofocus'}></button></div>`;
       dlg.querySelector('[data-no]').textContent = cancel;
       dlg.querySelector('[data-yes]').textContent = ok;
       dlg.querySelector('[data-no]').addEventListener('click', () => { closeDialog(); resolve(false); });
@@ -1398,14 +1532,14 @@
     dlg.className = 'dialog wide';
     dlg.setAttribute('role', 'dialog');
     dlg.setAttribute('aria-modal', 'true');
-    dlg.innerHTML = '<h2>도움말</h2><h3 style="font-size:1rem;margin:8px 0 4px;">렌주 규칙 30초</h3>'
+    dlg.innerHTML = '<h2>도움말</h2><div class="dialog-body"><h3>렌주 규칙 30초</h3>'
       + '<ul class="guide-list" style="margin-bottom:12px;"><li>흑이 먼저 두고, 가로·세로·대각선으로 5개를 이으면 이겨요.</li>'
       + '<li>흑은 3-3, 4-4, 6목 이상을 만들 수 없어요(금수). 금수 자리에는 빨간 ×가 보여요.</li>'
       + '<li>백은 금수 없이 5개 이상이면 이겨요.</li>'
       + '<li>좌표는 열 A~O, 행 1~15(아래에서 위로)예요. 예: 가운데는 H8.</li></ul>'
       + '<h3 style="font-size:1rem;margin:8px 0 4px;">용어</h3><dl style="margin:0 0 16px;">'
       + GLOSSARY.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`).join('')
-      + '</dl><div class="row"><button type="button" class="btn btn-primary" data-autofocus>닫기</button></div>';
+      + '</dl></div><div class="row"><button type="button" class="btn btn-primary" data-autofocus>닫기</button></div>';
     dlg.querySelector('button').addEventListener('click', closeDialog);
     openDialog(dlg);
   }
@@ -1430,9 +1564,8 @@
         b.setAttribute('aria-checked', b.dataset.val === cur ? 'true' : 'false');
       });
     });
-    const labVisible = settings.devMode || state.joinedViaInvite;
     document.querySelectorAll('.dev-only').forEach((el) => el.classList.toggle('hidden', !settings.devMode));
-    $('navLab').classList.toggle('hidden', !labVisible);
+    document.querySelectorAll('.dev-off').forEach((el) => el.classList.toggle('hidden', settings.devMode));
   }
 
   function setSetting(key, value) {
@@ -1444,13 +1577,16 @@
       if (!settings.devMode) {
         settings.xray = false;
         saveSettings();
-        if (state.view === 'lab' && !state.joinedViaInvite) { setView('home'); return; }
       }
       if (prefs.level === 'custom' && !settings.devMode) { prefs.level = 1; savePrefs(); }
       mountShared();
       renderAll();
       syncSettingControls();
       return;
+    }
+    if (key === 'autoAnalyze') {
+      const code = state.room?.mode === 'human_vs_bot' ? state.roomCode : state.stash.human_vs_bot?.roomCode;
+      if (code) setRoomAutoAnalysis(code, value).catch(err => showToast(err.message, true));
     }
     if (key === 'fontSize' || key === 'theme') layoutBoard();
     mountShared();
@@ -1590,7 +1726,6 @@
   }
 
   function setView(view) {
-    if (view === 'lab' && !(settings.devMode || state.joinedViaInvite)) view = 'home';
     const prev = state.view;
     if (prev === 'play' && view !== 'play') {
       const g = state.room && state.room.mode === 'human_vs_bot' ? getActiveGameObj() : null;
@@ -1637,6 +1772,10 @@
     });
   });
   $('btnOpenLab').addEventListener('click', () => setView('lab'));
+  document.querySelectorAll('[data-dev-settings]').forEach(button => button.addEventListener('click', () => {
+    setView('settings');
+    document.querySelector('[data-stab="lab"]').click();
+  }));
 
   // Lab tabs
   function applyLabTab(tab, silent) {
@@ -2202,16 +2341,16 @@
   });
 
   function readBotSpec(prefix, fallbackName) {
-    const pathInput = $(prefix + 'Path').value.trim();
+    const pathInput = settings.devMode ? $(prefix + 'Path').value.trim() : '';
     const executable = pathInput || $(prefix + 'Select').value;
-    const stratOverride = $(prefix + 'Strat').value;
+    const stratOverride = settings.devMode ? $(prefix + 'Strat').value : '';
     const slider = $(prefix + 'Level');
     let strategy = '';
     if (stratOverride) strategy = stratOverride;
-    else if (!slider.disabled) strategy = `level:${slider.value}`;
-    let args = $(prefix + 'Args').value.trim();
-    if ($(prefix + 'NoBook').checked && !args.includes('--no-book')) args = (args ? args + ' ' : '') + '--no-book';
-    const debug = $(prefix + 'Debug').checked || xrayOn();
+    else if (isBuiltinBot(executable)) strategy = `level:${slider.value}`;
+    let args = settings.devMode ? $(prefix + 'Args').value.trim() : '';
+    if (settings.devMode && $(prefix + 'NoBook').checked && !args.includes('--no-book')) args = (args ? args + ' ' : '') + '--no-book';
+    const debug = (settings.devMode && $(prefix + 'Debug').checked) || xrayOn();
     const name = $(prefix + 'Name') ? $(prefix + 'Name').value.trim() : fallbackName;
     return { executable, strategy, args, debug, name };
   }
@@ -2357,19 +2496,25 @@
     inacc: { sym: '▲', name: '아쉬운 수', css: '--cls-inacc', def: '조금 손해예요. 더 좋은 자리가 있었어요.' },
     mistake: { sym: '◆', name: '실수', css: '--cls-mistake', def: '더 좋은 자리가 분명히 있었어요.' },
     blunder: { sym: '✕', name: '큰 실수', css: '--cls-blunder', def: '여기서 판의 흐름이 크게 바뀌었어요.' },
-    unv: { sym: '–', name: '판단 보류', css: '--text-3', def: '엔진도 확실히 판단하기 어려운 장면이에요.' },
+    unv: { sym: '–', name: '판단 보류', css: '--text-2', def: '엔진도 확실히 판단하기 어려운 장면이에요.' },
   };
   const BAD_GROUPS = ['inacc', 'mistake', 'blunder'];
   const KEY_CLASSES = ['inaccuracy', 'mistake', 'blunder', 'forced_blunder', 'miss', 'great'];
   const grpOf = (cls) => CLS_GROUP[cls] || 'unv';
-  const symOf = (cls) => GROUP_INFO[grpOf(cls)].sym;
   const colorOfCls = (cls) => cssVar(GROUP_INFO[grpOf(cls)].css);
 
   const reviewCache = new Map();
   const reviewQueue = [];
   let reviewActiveKey = null;
 
-  function gameMoves2(game) { return (game && game.moves ? game.moves : []).map((m) => [m.row, m.col]); }
+  function moveCount(game) {
+    const moves = game?.moves;
+    const last = moves?.at(-1);
+    return (moves?.length || 0) - (last?.row === -1 && last.col === -1 ? 1 : 0);
+  }
+  function gameMoves2(game, ply = moveCount(game)) {
+    return Array.from({ length: ply }, (_, i) => [game.moves[i].row, game.moves[i].col]);
+  }
   function reviewKey(game) { return JSON.stringify(gameMoves2(game)); }
   function activeReview() { return reviewCache.get(reviewKey(getActiveGameObj())); }
   function reviewStatus(game) {
@@ -2389,15 +2534,6 @@
     const mine = mineSideOf(game);
     const color = side === 'B' ? '흑' : '백';
     return mine ? (side === mine ? `나 · ${color}` : `상대 · ${color}`) : color;
-  }
-  function groupCounts(job, side) {
-    const out = { best: 0, good: 0, inacc: 0, mistake: 0, blunder: 0 };
-    for (const r of (job && job.moves) || []) {
-      if (r.side !== side) continue;
-      const g = grpOf(r.classification);
-      if (g in out) out[g] += 1;
-    }
-    return out;
   }
   function blundersOf(job, side) {
     return ((job && job.moves) || []).filter((r) => r.side === side && grpOf(r.classification) === 'blunder').length;
@@ -2430,12 +2566,12 @@
   };
 
   async function startReview(game, force = false) {
-    if (!game || !game.moves || !game.moves.length) return;
-    const key = reviewKey(game);
+    const moves = gameMoves2(game);
+    if (!moves.length) return;
+    const key = JSON.stringify(moves);
     const cur = reviewCache.get(key);
     if (cur && ['done', 'running', 'queued'].includes(cur.status) && !force) return;
     if (force) reviewCache.delete(key);
-    const moves = gameMoves2(game);
     if (reviewActiveKey) {
       reviewCache.set(key, { status: 'queued', progress: 0, completed: 0, total: moves.length, moves: [], summary: {} });
       reviewQueue.push({ key, moves });
@@ -2485,7 +2621,10 @@
       state.reviewAutoJump = null;
       const g = getActiveGameObj();
       const first = g && keyRows(job, g)[0];
-      if (first) state.viewPly = first.ply + 1;
+      if (first) {
+        state.viewPly = first.ply + 1;
+        ensureReplayForbidden(g, state.viewPly);
+      }
     }
   }
 
@@ -2509,13 +2648,13 @@
     const g = getActiveGameObj();
     if (!g) return false;
     const isSame = g.game_index === state.room.current_game.game_index && state.selectedGameIndex === null;
-    const total = (g.moves || []).length;
+    const total = moveCount(g);
     return isSame && (state.viewPly === null || state.viewPly >= total);
   }
 
   function getDisplayedPly(game) {
     if (!game) return 0;
-    const total = (game.moves || []).length;
+    const total = moveCount(game);
     if (state.viewPly === null) return total;
     return Math.max(0, Math.min(total, state.viewPly));
   }
@@ -2523,36 +2662,38 @@
   function reconstructBoard(game, ply) {
     const grid = Array.from({ length: BOARD_SIZE }, () => Array(BOARD_SIZE).fill(0));
     const moves = (game && game.moves) ? game.moves : [];
-    const shownMoves = [];
-    for (let i = 0; i < Math.min(ply, moves.length); i++) {
+    for (let i = 0; i < ply; i++) {
       const m = moves[i];
       if (m.row >= 0 && m.col >= 0 && m.row < BOARD_SIZE && m.col < BOARD_SIZE) grid[m.row][m.col] = m.color === 'BLACK' ? 1 : 2;
-      shownMoves.push(m);
     }
-    return { grid, shownMoves };
+    return grid;
   }
 
-  function forbiddenKey(game, ply) {
-    return (game.moves || []).slice(0, ply).filter((m) => m.row >= 0 && m.col >= 0).map((m) => m.row + ',' + m.col).join(';');
+  function isFinalPly(game, ply) {
+    return ply === moveCount(game) &&
+      (state.room?.mode === 'human_vs_bot' ? outcomeOf(game, state.room, state.roomCode).finished : isFinishedGame(game));
   }
+  function blackToMove(game, ply) {
+    return game && !isFinalPly(game, ply) &&
+      (isViewingLiveGame() ? game.next_stone === 'BLACK' : ply % 2 === 0);
+  }
+  const NO_FORBIDDEN = { forbidden_points: [], forbidden_map: {} };
+  const forbiddenKey = (game, ply) => JSON.stringify(gameMoves2(game, ply));
   async function ensureReplayForbidden(game, ply) {
-    if (!settings.forbidden || isViewingLiveGame()) return;
-    const moves = (game.moves || []).slice(0, ply).filter((m) => m.row >= 0 && m.col >= 0).map((m) => [m.row, m.col]);
+    if (!settings.forbidden || !blackToMove(game, ply) || isViewingLiveGame()) return;
     const key = forbiddenKey(game, ply);
     if (state.replayForbiddenCache[key]) return;
+    state.replayForbiddenCache[key] = NO_FORBIDDEN;
     try {
-      state.replayForbiddenCache[key] = await api('POST', '/api/forbidden', { moves });
+      state.replayForbiddenCache[key] = await api('POST', '/api/forbidden', { moves: JSON.parse(key) });
       drawBoard();
-    } catch (_) {}
+    } catch (_) {
+      delete state.replayForbiddenCache[key];
+    }
   }
   function getCurrentForbiddenInfo(game, ply) {
-    if (!game) return { points: [], map: {} };
-    if (isViewingLiveGame() && state.room && state.room.current_game) {
-      return { points: state.room.current_game.forbidden_points || [], map: state.room.current_game.forbidden_map || {} };
-    }
-    const cached = state.replayForbiddenCache[forbiddenKey(game, ply)];
-    if (cached) return { points: cached.forbidden_points || [], map: cached.forbidden_map || {} };
-    return { points: [], map: {} };
+    if (!blackToMove(game, ply)) return NO_FORBIDDEN;
+    return (isViewingLiveGame() ? game : state.replayForbiddenCache[forbiddenKey(game, ply)]) || NO_FORBIDDEN;
   }
 
   // The result of a game against the bot, from the player's point of view.
@@ -2576,7 +2717,7 @@
   }
 
   function recordFromGame(game, room, oc, code) {
-    const moves = (game.moves || []).map((m) => [m.row, m.col]);
+    const moves = gameMoves2(game);
     const label = state.botLabels[code] || '봇';
     return {
       id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
@@ -2614,7 +2755,7 @@
 
   function recordTitle(rec) {
     const who = rec.level ? `Lv.${rec.level}` : rec.oppLabel;
-    return `${who}과의 대국 · ${dateLabel(rec.ts)} · ${RESULT_KO[rec.result] || '결과 정보 없음'}`;
+    return `${who}과의 대국`;
   }
 
   function trimRecords() {
@@ -2700,9 +2841,14 @@
     const payload = {
       mode: 'human_vs_bot', games: 1, swap_colors: false, opening_mode: prefs.opening,
       time_limit_ms: settings.timeMs, warn_ms: 1800, delay_ms: 0, human_color: color, bot_b: bot,
+      auto_analyze: settings.autoAnalyze,
     };
     if (prefs.adaptive && isBuiltinBot(bot.executable)) payload.adaptive = true;
     return payload;
+  }
+
+  function setRoomAutoAnalysis(code, enabled) {
+    return api('POST', `/api/rooms/${code}/auto-analysis`, { enabled });
   }
 
   function ongoingHumanRoom() {
@@ -2765,11 +2911,8 @@
       if (created.owner_token) sessionStorage.setItem(`omok_room_owner:${created.code}`, created.owner_token);
       state.botLabels[created.code] = botLabelFor(payload);
       adoptRoom(created.code, created.room);
-      state.room = await api('POST', `/api/rooms/${created.code}/start`);
-      state.playShowGame = true;
+      await startHumanRoom(created.code);
       savePrefs();
-      setView('play');
-      startPolling();
     } catch (err) {
       showToast('대국을 시작하지 못했어요: ' + localizeError(err.message), true);
     } finally {
@@ -2786,23 +2929,19 @@
         prefs.color = was === 'BLACK' ? 'WHITE' : 'BLACK';
         const payload = buildPlayPayload(prefs.color);
         if (!payload) return;
+        await setRoomAutoAnalysis(state.roomCode, false);
         const created = await api('POST', '/api/rooms', payload);
         if (created.owner_token) sessionStorage.setItem(`omok_room_owner:${created.code}`, created.owner_token);
         state.botLabels[created.code] = botLabelFor(payload);
         adoptRoom(created.code, created.room);
-        state.room = await api('POST', `/api/rooms/${created.code}/start`);
+        await startHumanRoom(created.code);
         savePrefs();
         showToast(`내 돌을 바꿔서(${prefs.color === 'BLACK' ? '흑' : '백'}) 새 판을 시작했어요.`);
       } else {
         state.selectedGameIndex = null;
         state.viewPly = null;
-        state.room = await api('POST', `/api/rooms/${state.roomCode}/start`);
-        state.overlayDismissed = null;
+        await startHumanRoom(state.roomCode);
       }
-      state.playShowGame = true;
-      mountShared();
-      renderAll();
-      startPolling();
     } catch (err) {
       showToast('다시 두지 못했어요: ' + localizeError(err.message), true);
     }
@@ -2817,18 +2956,21 @@
     if (!cg || cg.status !== 'ongoing' || state.resigned[`${state.roomCode}:${cg.game_index}`]) return;
     if (cg.next_stone !== room.config.human_color) return;
     if (cg.board[r][c] !== 0) return;
+    if (cg.next_stone === 'BLACK' && cg.forbidden_map?.[`${r},${c}`]) {
+      showToast('흑 금수 자리에는 둘 수 없어요.', true);
+      return;
+    }
     if (settings.confirmMove) {
       const p = state.pendingMove;
       if (!p || p[0] !== r || p[1] !== c) { state.pendingMove = [r, c]; drawBoard(); return; }
     }
     state.pendingMove = null;
+    const code = state.roomCode;
     state.humanBusy = true;
     renderAll();
     try {
-      const updated = await api('POST', `/api/rooms/${state.roomCode}/human-move`, { row: r, col: c });
-      state.room = updated;
-      state.viewPly = null;
-      announceLastMove();
+      const updated = await api('POST', `/api/rooms/${code}/human-move`, { row: r, col: c });
+      acceptRoomSnapshot(code, updated);
     } catch (err) {
       showToast('둘 수 없어요: ' + localizeError(err.message), true);
     } finally {
@@ -2837,10 +2979,86 @@
     }
   }
 
-  function announceLastMove() {
-    const g = getActiveGameObj();
-    const m = g && g.moves && g.moves.length ? g.moves[g.moves.length - 1] : null;
-    if (m && m.row >= 0) $('srLive').textContent = `${stoneKo(m.color)}, ${COLS[m.col]}${BOARD_SIZE - m.row}`;
+  let audioContext;
+  let resumeAudio;
+  function unlockAudio() {
+    if (!settings.stoneSound || !window.AudioContext) return;
+    audioContext ??= new AudioContext();
+    if (audioContext.state === 'suspended' && !resumeAudio) {
+      resumeAudio = audioContext.resume().catch(() => {}).finally(() => { resumeAudio = null; });
+    }
+  }
+  document.addEventListener('click', unlockAudio, true);
+  document.addEventListener('keydown', unlockAudio, true);
+
+  function soundStone(delay) {
+    if (!settings.stoneSound || audioContext?.state !== 'running') return;
+    const t = audioContext.currentTime + delay;
+    const tap = audioContext.createOscillator();
+    const volume = audioContext.createGain();
+    tap.type = 'triangle';
+    tap.frequency.setValueAtTime(580, t);
+    tap.frequency.exponentialRampToValueAtTime(190, t + .045);
+    volume.gain.setValueAtTime(.045, t);
+    volume.gain.exponentialRampToValueAtTime(.001, t + .055);
+    tap.connect(volume).connect(audioContext.destination);
+    tap.start(t);
+    tap.stop(t + .056);
+  }
+
+  const systemReducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  const drops = new Map();
+  let dropFrame = 0;
+  let dropDuration = 120;
+  function tickDrops(now) {
+    dropFrame = 0;
+    for (const [ply, start] of drops) {
+      if (now - start >= dropDuration) drops.delete(ply);
+    }
+    drawBoard();
+    if (drops.size) dropFrame = requestAnimationFrame(tickDrops);
+  }
+
+  function playPlacementEffects(before, after) {
+    const total = moveCount(after);
+    const first = before?.game_index === after?.game_index ? moveCount(before) : 0;
+    let delay = 0;
+    for (let i = first; i < total; i++) {
+      const m = after.moves[i];
+      if (m.is_opening || m.row < 0 || m.col < 0 ||
+          after.board[m.row]?.[m.col] !== (m.color === 'BLACK' ? 1 : 2) ||
+          (i === total - 1 && ['FORBIDDEN_BLACK', 'INVALID_MOVE'].includes(after.reason))) continue;
+      soundStone(delay / 1000);
+      if (settings.stoneDrop && !settings.reduceMotion && !systemReducedMotion.matches) {
+        drops.set(i + 1, performance.now() + delay);
+        if (!dropFrame) dropFrame = requestAnimationFrame(tickDrops);
+      }
+      $('srLive').textContent = `${stoneKo(m.color)}, ${coord(m.row, m.col)}`;
+      delay += 55;
+    }
+  }
+
+  async function startHumanRoom(code) {
+    drops.clear();
+    const fresh = await api('POST', `/api/rooms/${code}/start`);
+    if (code !== state.roomCode) return;
+    if (fresh.seq > state.room.seq) {
+      playPlacementEffects(state.room.current_game, fresh.current_game);
+      state.room = fresh;
+    }
+    state.overlayDismissed = null;
+    state.playShowGame = true;
+    setView('play');
+    startPolling();
+  }
+
+  function acceptRoomSnapshot(code, fresh) {
+    if (code !== state.roomCode || fresh.seq <= state.room.seq) return;
+    if (state.view === 'play' && state.room.mode === 'human_vs_bot' && isViewingLiveGame()) {
+      playPlacementEffects(state.room.current_game, fresh.current_game);
+    }
+    state.room = fresh;
+    renderAll();
   }
 
   function stopPolling() {
@@ -2852,16 +3070,7 @@
       if (!state.roomCode || !state.room || state.room.mode === 'imported') return;
       const code = state.roomCode;
       try {
-        const fresh = await api('GET', `/api/rooms/${code}`);
-        if (code !== state.roomCode) return;
-        const prevSeq = state.room ? state.room.seq : -1;
-        const prevMoves = state.room && state.room.current_game ? (state.room.current_game.moves || []).length : 0;
-        state.room = fresh;
-        if (fresh.seq !== prevSeq) {
-          const nowMoves = fresh.current_game ? (fresh.current_game.moves || []).length : 0;
-          if (nowMoves > prevMoves && state.room.mode === 'human_vs_bot') announceLastMove();
-          renderAll();
-        }
+        acceptRoomSnapshot(code, await api('GET', `/api/rooms/${code}`));
       } catch (_) {}
     }, 350);
   }
@@ -2874,17 +3083,24 @@
   let boardCss = 544;
   let boardDpr = 1;
 
-  // The board follows the window height (and never the page): a 34px cell at 1366x690, smaller at 125%/150% scaling.
   function layoutBoard() {
-    const capW = Math.floor((window.innerWidth - 56 - 480) / 16);
-    const cell = Math.max(20, Math.min(52, Math.floor((window.innerHeight - 146 - (state.view === 'lab' ? 48 : 0)) / 16), capW));
-    document.documentElement.style.setProperty('--cell', cell + 'px');
-    boardCss = cell * 16;
+    const width = window.innerWidth;
+    const lab = state.view === 'lab';
+    const stacked = width <= (lab ? 760 : 900);
+    const side = lab ? (width <= 960 ? 280 : 552) : (stacked ? 0 : 494);
+    const vertical = (window.innerHeight <= 620 ? 136 : 152) + (lab ? 52 : 0);
+    boardCss = Math.min(540, width - (width <= 760 ? 32 : 48) - side,
+      Math.max(300, window.innerHeight - vertical));
+    document.documentElement.style.setProperty('--board-size', `${boardCss}px`);
     boardDpr = window.devicePixelRatio || 1;
-    boardCanvas.width = Math.round(boardCss * boardDpr);
-    boardCanvas.height = Math.round(boardCss * boardDpr);
+    const pixels = Math.round(boardCss * boardDpr);
+    if (boardCanvas.width !== pixels || boardCanvas.height !== pixels) {
+      boardCanvas.width = boardCanvas.height = pixels;
+    }
     drawBoard();
     drawEvalGraph();
+    const list = state.view === 'review' ? $('reviewMoves') : $('gameMoves');
+    if (list.clientHeight) revealMove(list, list.querySelector('.sel'));
   }
   window.addEventListener('resize', layoutBoard);
 
@@ -2945,16 +3161,90 @@
     return job && job.moves ? job.moves[ply - 1] : null;
   }
 
+  function winningLines(game, grid, last) {
+    if (game?.reason !== 'FIVE_IN_A_ROW' || !last || last.color !== game.winner_color) return [];
+    const color = last.color === 'BLACK' ? 1 : 2;
+    const lines = [];
+    for (const [dr, dc] of [[0, 1], [1, 0], [1, 1], [1, -1]]) {
+      let lo = 0, hi = 0;
+      while (grid[last.row + dr * (lo - 1)]?.[last.col + dc * (lo - 1)] === color) lo--;
+      while (grid[last.row + dr * (hi + 1)]?.[last.col + dc * (hi + 1)] === color) hi++;
+      const count = hi - lo + 1;
+      if (count === 5 || (color === 2 && count > 5)) {
+        lines.push({ row: last.row + dr * lo, col: last.col + dc * lo, dr, dc, count });
+      }
+    }
+    return lines;
+  }
+
+  function positionResultOverlay(overlay, lines, moves, total, step) {
+    // Start with the quieter horizontal edge. If necessary use a vertical
+    // edge, then fall back to a result card beside the board.
+    const edge = 24, halo = 6;
+    const far = boardCss - edge;
+    const maximum = Math.min(396, boardCss - 2 * edge);
+    let top = far, bottom = edge, left = far, right = edge;
+    for (const { row, col, dr, dc, count } of lines) {
+      const x1 = (col + 1) * step, x2 = x1 + dc * (count - 1) * step;
+      const y1 = (row + 1) * step, y2 = y1 + dr * (count - 1) * step;
+      top = Math.min(top, Math.min(y1, y2) - halo);
+      bottom = Math.max(bottom, Math.max(y1, y2) + halo);
+      left = Math.min(left, Math.min(x1, x2) - halo);
+      right = Math.max(right, Math.max(x1, x2) + halo);
+    }
+    const center = (boardCss - maximum) / 2;
+    const corners = [
+      [center, edge, maximum, top - edge, false, false],
+      [center, bottom, maximum, far - bottom, false, true],
+      [edge, edge, Math.min(maximum, left - edge), far - edge, false, false],
+      [Math.max(right, far - maximum), edge, Math.min(maximum, far - right), far - edge, true, false],
+    ];
+    let best = null;
+    for (const [x, y, w, h, rightEdge, bottomEdge] of corners) {
+      if (w < Math.min(256, maximum) || h < 128) continue;
+      overlay.style.setProperty('--result-width', `${w}px`);
+      overlay.style.setProperty('--result-height', `${h}px`);
+      const height = overlay.scrollHeight + 2;
+      if (height > h) continue;
+      const py = bottomEdge ? far - height : y;
+      let covered = 0;
+      for (let i = 0; i < total; i++) {
+        const m = moves[i], sx = (m.col + 1) * step, sy = (m.row + 1) * step;
+        if (sx >= x - step / 2 && sx <= x + w + step / 2 &&
+            sy >= py - step / 2 && sy <= py + height + step / 2) covered++;
+      }
+      if (!best || covered < best.covered) best = { x, y: py, w, h, covered, rightEdge };
+    }
+    const side = $('gameSide');
+    const inSide = !best;
+    const parent = inSide ? side : $('boardStage');
+    if (overlay.parentElement !== parent) {
+      if (inSide) side.insertBefore(overlay, side.children[1]); else parent.appendChild(overlay);
+    }
+    overlay.classList.toggle('result-in-side', inSide);
+    if (best) {
+      overlay.style.setProperty('--result-x', `${best.x}px`);
+      overlay.style.setProperty('--result-y', `${best.y}px`);
+      overlay.style.setProperty('--result-width', `${best.w}px`);
+      overlay.style.setProperty('--result-height', `${best.h}px`);
+    }
+  }
+
+  function captionPx() {
+    return Number.parseFloat(getComputedStyle(document.documentElement).fontSize) * .75;
+  }
+
   function drawBoard() {
     const S = boardCss;
     const step = S / 16;
     const pad = step;
     bctx.setTransform(boardDpr, 0, 0, boardDpr, 0, 0);
     bctx.clearRect(0, 0, S, S);
-    bctx.fillStyle = cssVar('--board-wood') || '#E3B36A';
+    bctx.fillStyle = cssVar('--board-wood');
     bctx.fillRect(0, 0, S, S);
 
-    bctx.strokeStyle = cssVar('--board-line') || '#1A1A1A';
+    const gridInk = cssVar('--board-line');
+    bctx.strokeStyle = gridInk;
     bctx.lineWidth = 1;
     for (let i = 0; i < BOARD_SIZE; i++) {
       const pos = Math.round(pad + i * step) + 0.5;
@@ -2968,8 +3258,14 @@
       bctx.stroke();
     }
 
-    bctx.fillStyle = '#4A3219';
-    bctx.font = `600 ${Math.max(10, Math.round(step * 0.34))}px ui-monospace, Consolas, monospace`;
+    const boardInk = cssVar('--board-ink');
+    const font = cssVar('--font');
+    const caption = captionPx();
+    const black = cssVar('--stone-black'), white = cssVar('--stone-white');
+    const blackEdge = cssVar('--stone-edge-dark'), whiteEdge = cssVar('--stone-edge-light');
+    const mark = cssVar('--board-mark'), focus = cssVar('--focus');
+    bctx.fillStyle = boardInk;
+    bctx.font = `600 ${caption}px ${font}`;
     bctx.textAlign = 'center';
     bctx.textBaseline = 'middle';
     for (let i = 0; i < BOARD_SIZE; i++) {
@@ -2982,7 +3278,7 @@
       bctx.fillText(row, S - pad * 0.5, p);
     }
 
-    bctx.fillStyle = '#1A1A1A';
+    bctx.fillStyle = gridInk;
     for (const [r, c] of STAR_POINTS) {
       bctx.beginPath();
       bctx.arc(pad + c * step, pad + r * step, Math.max(2.5, step * 0.1), 0, Math.PI * 2);
@@ -2991,19 +3287,24 @@
 
     const game = getActiveGameObj();
     const ply = getDisplayedPly(game);
-    const total = game ? (game.moves || []).length : 0;
-    const { grid, shownMoves } = reconstructBoard(game, ply);
-    const stoneR = step * 0.44;
-    const finalOfFinished = game && ply === total && (state.room && state.room.mode === 'human_vs_bot'
-      ? outcomeOf(game, state.room, state.roomCode).finished : isFinishedGame(game));
-
-    if (settings.forbidden && game && !finalOfFinished) {
-      const { points } = getCurrentForbiddenInfo(game, ply);
-      bctx.strokeStyle = cssVar('--cls-blunder') || '#F06A6A';
-      bctx.lineWidth = Math.max(2, step * 0.07);
+    const grid = reconstructBoard(game, ply);
+    const stoneR = step * .4;
+    const lastMove = game?.moves?.[ply - 1];
+    const finalOfFinished = isFinalPly(game, ply);
+    const lines = finalOfFinished ? winningLines(game, grid, lastMove) : [];
+    const lineStones = new Set();
+    for (const { row, col, dr, dc, count } of lines) {
+      for (let i = 0; i < count; i++) lineStones.add((row + dr * i) * BOARD_SIZE + col + dc * i);
+    }
+    const forbidden = getCurrentForbiddenInfo(game, ply);
+    if (settings.forbidden) {
+      const points = forbidden.forbidden_points || NO_FORBIDDEN.forbidden_points;
+      bctx.strokeStyle = mark;
+      bctx.lineWidth = 2.5;
+      bctx.lineCap = 'round';
       for (const [r, c] of points) {
         if (grid[r][c] !== 0) continue;
-        const x = pad + c * step, y = pad + r * step, d = step * 0.23;
+        const x = pad + c * step, y = pad + r * step, d = step * .16;
         bctx.beginPath();
         bctx.moveTo(x - d, y - d); bctx.lineTo(x + d, y + d);
         bctx.moveTo(x + d, y - d); bctx.lineTo(x - d, y + d);
@@ -3011,61 +3312,72 @@
       }
     }
 
-    // A translucent stone of my colour under the pointer, or at the pending / keyboard cell.
-    if (interactiveNow()) {
-      const mine = state.room.config.human_color === 'BLACK';
-      const target = state.pendingMove || state.hoverCell || null;
-      if (target && grid[target[0]][target[1]] === 0) {
+    const live = interactiveNow();
+    boardCanvas.classList.toggle('interactive', live);
+    if (live) {
+      const target = state.pendingMove || state.hoverCell;
+      if (target && grid[target[0]][target[1]] === 0 &&
+          !forbidden.forbidden_map?.[`${target[0]},${target[1]}`]) {
+        const x = pad + target[1] * step, y = pad + target[0] * step;
         bctx.save();
-        bctx.globalAlpha = state.pendingMove ? 0.8 : 0.45;
+        bctx.fillStyle = cssVar('--stone-ghost');
+        bctx.strokeStyle = black;
+        bctx.lineWidth = 1;
+        bctx.setLineDash([2, 2]);
         bctx.beginPath();
-        bctx.arc(pad + target[1] * step, pad + target[0] * step, stoneR, 0, Math.PI * 2);
-        bctx.fillStyle = mine ? '#111' : '#fff';
+        bctx.arc(x, y, stoneR, 0, Math.PI * 2);
+        bctx.fill();
+        bctx.stroke();
+        bctx.globalAlpha = state.pendingMove ? .8 : .38;
+        bctx.fillStyle = state.room.config.human_color === 'BLACK' ? black : white;
         bctx.fill();
         bctx.restore();
       }
     }
 
-    for (let i = 0; i < shownMoves.length; i++) {
-      const m = shownMoves[i];
-      if (m.row < 0 || m.col < 0) continue;
+    const now = performance.now();
+    const animate = state.view === 'play' && isViewingLiveGame() && settings.stoneDrop &&
+      !settings.reduceMotion && !systemReducedMotion.matches;
+    for (let i = 0; i < ply; i++) {
+      const m = game.moves[i];
+      if (m.row < 0 || m.col < 0 || m.row >= BOARD_SIZE || m.col >= BOARD_SIZE) continue;
       const x = pad + m.col * step, y = pad + m.row * step;
       const isBlack = m.color === 'BLACK';
-      bctx.save();
-      bctx.shadowColor = 'rgba(0,0,0,0.4)';
-      bctx.shadowBlur = 4;
-      bctx.shadowOffsetX = 1;
-      bctx.shadowOffsetY = 2;
-      const grad = bctx.createRadialGradient(x - stoneR * 0.3, y - stoneR * 0.3, stoneR * 0.08, x, y, stoneR);
-      if (isBlack) {
-        grad.addColorStop(0, '#4A505C'); grad.addColorStop(0.4, '#1B1E24'); grad.addColorStop(1, '#0A0B0D');
-      } else {
-        grad.addColorStop(0, '#FFFFFF'); grad.addColorStop(0.75, '#F1F1EE'); grad.addColorStop(1, '#C9CBCF');
-      }
-      bctx.fillStyle = grad;
+      const start = animate ? drops.get(i + 1) : undefined;
+      const lift = start === undefined ? 0 : Math.max(0, 1 - Math.max(0, now - start) / dropDuration) ** 2;
+      const cy = y - lift * 6;
       bctx.beginPath();
-      bctx.arc(x, y, stoneR, 0, Math.PI * 2);
+      bctx.arc(x, cy, stoneR + lift * 2, 0, Math.PI * 2);
+      bctx.fillStyle = isBlack ? black : white;
+      bctx.strokeStyle = isBlack ? blackEdge : whiteEdge;
+      bctx.lineWidth = 1;
       bctx.fill();
-      bctx.restore();
-      if (!isBlack) {
-        bctx.strokeStyle = 'rgba(40, 46, 58, 0.7)';
-        bctx.lineWidth = 1;
-        bctx.beginPath();
-        bctx.arc(x, y, stoneR, 0, Math.PI * 2);
-        bctx.stroke();
-      }
-      if (settings.numbers) {
-        bctx.fillStyle = isBlack ? '#F8FAFC' : '#0F172A';
-        bctx.font = `700 ${Math.max(9, Math.round(step * (m.turn >= 100 ? 0.3 : 0.36)))}px ui-monospace, Consolas, monospace`;
-        bctx.textAlign = 'center';
-        bctx.textBaseline = 'middle';
-        bctx.fillText(String(m.turn), x, y + 0.5);
+      bctx.stroke();
+      if (settings.numbers && !lineStones.has(m.row * BOARD_SIZE + m.col)) {
+        bctx.fillStyle = isBlack ? white : black;
+        bctx.font = `600 ${Math.min(caption, step * (m.turn >= 100 ? .34 : .45))}px ${font}`;
+        bctx.fillText(String(m.turn), x, cy + .5);
       }
     }
 
-    const lastMove = shownMoves.length ? shownMoves[shownMoves.length - 1] : null;
+    for (const { row, col, dr, dc, count } of lines) {
+      bctx.beginPath();
+      bctx.moveTo((col + 1) * step, (row + 1) * step);
+      bctx.lineTo((col + 1 + dc * (count - 1)) * step, (row + 1 + dr * (count - 1)) * step);
+      bctx.lineCap = 'round';
+      bctx.strokeStyle = white;
+      bctx.lineWidth = 8;
+      bctx.stroke();
+      bctx.strokeStyle = mark;
+      bctx.lineWidth = 4;
+      bctx.stroke();
+    }
+    const overlay = $('resultOverlay');
+    if (state.view === 'play' && finalOfFinished && !overlay.classList.contains('hidden')) {
+      positionResultOverlay(overlay, lines, game.moves, ply, step);
+    }
     const reviewed = state.view === 'review' ? reviewRowAt(ply) : null;
-    if (lastMove && lastMove.row >= 0 && lastMove.col >= 0) {
+    if (lastMove && lastMove.row >= 0 && lastMove.col >= 0 && !lines.length) {
       const lx = pad + lastMove.col * step, ly = pad + lastMove.row * step;
       if (reviewed && reviewed.classification) {
         const color = colorOfCls(reviewed.classification);
@@ -3075,17 +3387,22 @@
         bctx.arc(lx, ly, stoneR + 1.5, 0, Math.PI * 2);
         bctx.stroke();
         const br = Math.max(7, step * 0.26);
-        const bx = lx + stoneR * 0.75, by = ly - stoneR * 0.75;
+        // Sit the badge outside the stone's top-right edge so it never covers the move number.
+        const off = (stoneR + br * 0.55) * Math.SQRT1_2;
+        const bx = lx + off, by = ly - off;
         bctx.fillStyle = cssVar('--surface');
         bctx.beginPath();
         bctx.arc(bx, by, br + 1.5, 0, Math.PI * 2);
         bctx.fill();
         drawCls(bctx, grpOf(reviewed.classification), bx, by, br * 0.78, color);
       } else if (settings.lastMove) {
-        bctx.strokeStyle = '#2563EB';
-        bctx.lineWidth = 2;
         bctx.beginPath();
-        bctx.arc(lx, ly, stoneR * 0.94, 0, Math.PI * 2);
+        bctx.arc(lx, ly, stoneR + 1.4, 0, Math.PI * 2);
+        bctx.strokeStyle = boardInk;
+        bctx.lineWidth = 4;
+        bctx.stroke();
+        bctx.strokeStyle = focus;
+        bctx.lineWidth = 2;
         bctx.stroke();
       }
     }
@@ -3096,7 +3413,7 @@
       const x = pad + bc * step, y = pad + br * step;
       bctx.save();
       bctx.globalAlpha = 0.55;
-      bctx.fillStyle = reviewed.side === 'B' ? '#111' : '#fff';
+      bctx.fillStyle = cssVar(reviewed.side === 'B' ? '--stone-black' : '--stone-white');
       bctx.beginPath();
       bctx.arc(x, y, stoneR, 0, Math.PI * 2);
       bctx.fill();
@@ -3106,19 +3423,19 @@
       bctx.beginPath();
       bctx.arc(x, y, stoneR, 0, Math.PI * 2);
       bctx.stroke();
-      bctx.font = `700 ${Math.max(10, Math.round(step * 0.34))}px "Malgun Gothic", sans-serif`;
+      bctx.font = `600 ${captionPx()}px ${cssVar('--font')}`;
       bctx.textAlign = 'center';
       bctx.textBaseline = 'top';
       bctx.lineWidth = 3;
-      bctx.strokeStyle = 'rgba(255,255,255,0.9)';
+      bctx.strokeStyle = cssVar('--board-wood');
       bctx.strokeText('추천', x, y + stoneR + 2);
-      bctx.fillStyle = '#145A32';
+      bctx.fillStyle = cssVar('--board-ink');
       bctx.fillText('추천', x, y + stoneR + 2);
     }
 
     if (state.cursorCell && interactiveNow() && document.activeElement === boardCanvas) {
       const cx = pad + state.cursorCell[1] * step, cy = pad + state.cursorCell[0] * step;
-      bctx.strokeStyle = '#1D4ED8';
+      bctx.strokeStyle = cssVar('--focus');
       bctx.lineWidth = 2;
       bctx.beginPath();
       bctx.arc(cx, cy, stoneR + 3, 0, Math.PI * 2);
@@ -3186,7 +3503,7 @@
     let tip = '';
     if (cell && settings.forbidden) {
       const game = getActiveGameObj();
-      const ftype = getCurrentForbiddenInfo(game, getDisplayedPly(game)).map[`${cell[0]},${cell[1]}`];
+      const ftype = getCurrentForbiddenInfo(game, getDisplayedPly(game)).forbidden_map?.[`${cell[0]},${cell[1]}`];
       if (ftype) tip = `금수(${(FORBIDDEN_LABELS_KO[ftype] || ftype).replace(' 금수', '')})라 둘 수 없어요`;
     }
     boardCanvas.title = tip;
@@ -3243,7 +3560,7 @@
 
   function renderBoardArea() {
     const game = getActiveGameObj();
-    const total = game ? (game.moves || []).length : 0;
+    const total = moveCount(game);
     const ply = getDisplayedPly(game);
     $('plyLabel').textContent = `${ply}수 / ${total}수`;
     $('btnFirst').disabled = ply <= 0;
@@ -3268,7 +3585,7 @@
   function jumpToPly(ply, byUser = true) {
     const game = getActiveGameObj();
     if (!game) return;
-    const total = (game.moves || []).length;
+    const total = moveCount(game);
     const clamped = Math.max(0, Math.min(total, ply));
     state.viewPly = (clamped === total && state.selectedGameIndex === null) ? null : clamped;
     if (byUser) state.userNavigated = true;
@@ -3282,7 +3599,7 @@
   $('btnNext').addEventListener('click', () => stepPly(1));
   $('btnLast').addEventListener('click', () => {
     const g = getActiveGameObj();
-    if (g) jumpToPly((g.moves || []).length);
+    if (g) jumpToPly(moveCount(g));
   });
 
   document.addEventListener('keydown', (ev) => {
@@ -3304,7 +3621,7 @@
     if (ev.key === 'ArrowLeft' || (state.view === 'review' && ev.key === 'ArrowUp')) { ev.preventDefault(); stepPly(-1); }
     else if (ev.key === 'ArrowRight' || (state.view === 'review' && ev.key === 'ArrowDown')) { ev.preventDefault(); stepPly(1); }
     else if (ev.key === 'Home') { ev.preventDefault(); jumpToPly(0); }
-    else if (ev.key === 'End') { ev.preventDefault(); jumpToPly((g.moves || []).length); }
+    else if (ev.key === 'End') { ev.preventDefault(); jumpToPly(moveCount(g)); }
     else if (state.view === 'review' && (ev.key === 'n' || ev.key === 'N')) { nextKeyScene(); }
   });
 
@@ -3314,11 +3631,10 @@
   const evalCanvas = $('evalCanvas');
   const ectx = evalCanvas.getContext('2d');
   let graphPts = [];
-  const GRAPH_PAD = { l: 10, r: 10, t: 8, b: 18 };
 
   function graphData(game) {
     const job = activeReview();
-    const total = game ? (game.moves || []).length : 0;
+    const total = moveCount(game);
     const pts = [];
     for (let i = 0; i < total; i++) {
       const ev = evalAt(game, i + 1);
@@ -3341,22 +3657,22 @@
     }
     ectx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ectx.clearRect(0, 0, w, h);
-    const { l, r, t, b } = GRAPH_PAD;
+    const caption = captionPx();
+    ectx.font = `${caption}px ${cssVar('--font')}`;
+    const l = Math.ceil(ectx.measureText('흑 유리').width) + 8, r = 4;
+    const t = caption + 4, b = caption + 8;
     const plotW = w - l - r, plotH = h - t - b;
     const midY = t + plotH / 2;
-    const text3 = cssVar('--text-3');
+    const secondary = cssVar('--text-2');
     const game = getActiveGameObj();
-    const total = game ? (game.moves || []).length : 0;
+    const total = moveCount(game);
     const xOf = (i) => l + (total <= 1 ? plotW / 2 : (i / (total - 1)) * plotW);
 
-    ectx.font = '12px "Malgun Gothic", sans-serif';
     ectx.textBaseline = 'middle';
-    ectx.fillStyle = text3;
+    ectx.fillStyle = secondary;
     ectx.textAlign = 'left';
-    ectx.fillText('흑 유리', l + 2, t + 7);
-    ectx.fillText('백 유리', l + 2, t + plotH - 7);
-    ectx.textAlign = 'right';
-    ectx.fillText('비등', w - r - 2, midY - 8);
+    ectx.fillText('흑 유리', 0, t);
+    ectx.fillText('백 유리', 0, t + plotH);
     ectx.setLineDash([4, 4]);
     ectx.strokeStyle = cssVar('--border-strong');
     ectx.lineWidth = 1;
@@ -3366,58 +3682,59 @@
     ectx.stroke();
     ectx.setLineDash([]);
 
-    ectx.textAlign = 'center';
     ectx.textBaseline = 'alphabetic';
-    for (let n = 1; n <= total; n++) {
-      if (n !== 1 && n % 10 !== 0) continue;
-      ectx.fillStyle = text3;
-      ectx.fillText(String(n), xOf(n - 1), h - 4);
+    if (total) {
+      ectx.fillText('1수', l, h - 4);
+      if (total > 1) {
+        ectx.textAlign = 'right';
+        ectx.fillText(`${total}수`, w - r, h - 4);
+      }
     }
 
     graphPts = graphData(game);
-    const pts = graphPts.map((p) => Object.assign({}, p, { x: xOf(p.ply - 1), y: t + (1 - p.p) * plotH }));
-    graphPts = pts;
-    if (!pts.length) {
-      ectx.fillStyle = text3;
+    if (!graphPts.length) {
       ectx.textAlign = 'center';
-      ectx.fillText(reviewStatus(game) === 'done' ? '형세 정보가 없어요.' : '분석이 끝나면 형세 그래프가 나와요.', w / 2, midY + 28);
+      ectx.fillText(total ? '분석한 수의 형세가 여기에 나와요.' : '형세 정보가 없어요.', l + plotW / 2, t + plotH);
       return;
     }
     const lineColor = cssVar('--cls-good');
+    ectx.beginPath();
+    for (const point of graphPts) {
+      point.x = xOf(point.ply - 1);
+      point.y = t + (1 - point.p) * plotH;
+      ectx.lineTo(point.x, point.y);
+    }
     ectx.strokeStyle = lineColor;
-    ectx.lineCap = 'round';
-    for (let i = 1; i < pts.length; i++) {
-      const a = pts[i - 1], c = pts[i];
-      const forced = a.p >= FORCED_P || a.p <= 1 - FORCED_P || c.p >= FORCED_P || c.p <= 1 - FORCED_P;
-      ectx.lineWidth = forced ? 3 : 2;
-      ectx.beginPath();
-      ectx.moveTo(a.x, a.y);
-      ectx.lineTo(c.x, c.y);
-      ectx.stroke();
-    }
+    ectx.lineJoin = 'round';
+    ectx.lineWidth = 2;
+    ectx.stroke();
+    ectx.lineTo(graphPts.at(-1).x, t + plotH);
+    ectx.lineTo(graphPts[0].x, t + plotH);
+    ectx.closePath();
+    ectx.save();
+    ectx.globalAlpha = .12;
+    ectx.fillStyle = lineColor;
+    ectx.fill();
+    ectx.restore();
+
     const ply = getDisplayedPly(game);
-    if (ply > 0) {
-      const cx = xOf(ply - 1);
-      ectx.strokeStyle = cssVar('--text');
-      ectx.lineWidth = 1.5;
+    const active = graphPts.find(p => p.ply === ply);
+    if (active) {
+      const { x, y } = active;
+      ectx.strokeStyle = secondary;
+      ectx.lineWidth = 1;
       ectx.beginPath();
-      ectx.moveTo(cx, t + 12);
-      ectx.lineTo(cx, t + plotH);
+      ectx.moveTo(x, t - 2);
+      ectx.lineTo(x, t + plotH);
       ectx.stroke();
-      ectx.fillStyle = cssVar('--text');
-      ectx.textAlign = cx > w - 30 ? 'right' : (cx < 30 ? 'left' : 'center');
-      ectx.textBaseline = 'middle';
-      ectx.fillText(`${ply}수`, cx, t + 6);
-    }
-    for (const p of pts) {
-      if (!p.row) continue;
-      const g = grpOf(p.row.classification);
-      if (!BAD_GROUPS.includes(g)) continue;
+      ectx.fillStyle = secondary;
+      ectx.textAlign = x > w - 30 ? 'right' : (x < 60 ? 'left' : 'center');
+      ectx.fillText(`${active.ply}수`, x, caption);
       ectx.fillStyle = cssVar('--surface');
       ectx.beginPath();
-      ectx.arc(p.x, p.y, 7, 0, Math.PI * 2);
+      ectx.arc(x, y, 5, 0, Math.PI * 2);
       ectx.fill();
-      drawCls(ectx, g, p.x, p.y, 5, colorOfCls(p.row.classification));
+      if (active.row) drawCls(ectx, grpOf(active.row.classification), x, y, 3.5, colorOfCls(active.row.classification));
     }
   }
 
@@ -3608,14 +3925,14 @@
 
   function ruleFigure(stones, mark, label) {
     const cell = 10, n = 7;
-    let svg = `<svg width="${cell * n}" height="${cell * n}" viewBox="0 0 ${cell * n} ${cell * n}" aria-hidden="true"><rect width="${cell * n}" height="${cell * n}" fill="#E3B36A"/>`;
+    let svg = `<svg width="${cell * n}" height="${cell * n}" viewBox="0 0 ${cell * n} ${cell * n}" aria-hidden="true"><rect width="${cell * n}" height="${cell * n}" style="fill:var(--board-wood)"/>`;
     for (let i = 0; i < n; i++) {
       const p = cell * i + cell / 2;
-      svg += `<path d="M${cell / 2} ${p}H${cell * n - cell / 2}M${p} ${cell / 2}V${cell * n - cell / 2}" stroke="#1A1A1A" stroke-width="0.6"/>`;
+      svg += `<path d="M${cell / 2} ${p}H${cell * n - cell / 2}M${p} ${cell / 2}V${cell * n - cell / 2}" style="stroke:var(--board-line)" stroke-width="0.6"/>`;
     }
-    for (const [r, c] of stones) svg += `<circle cx="${cell * c + cell / 2}" cy="${cell * r + cell / 2}" r="4" fill="#111"/>`;
+    for (const [r, c] of stones) svg += `<circle cx="${cell * c + cell / 2}" cy="${cell * r + cell / 2}" r="4" style="fill:var(--stone-black)"/>`;
     const mx = cell * mark[1] + cell / 2, my = cell * mark[0] + cell / 2;
-    svg += `<path d="M${mx - 3.5} ${my - 3.5}L${mx + 3.5} ${my + 3.5}M${mx + 3.5} ${my - 3.5}L${mx - 3.5} ${my + 3.5}" stroke="#D13C3C" stroke-width="1.6"/></svg>`;
+    svg += `<path d="M${mx - 3.5} ${my - 3.5}L${mx + 3.5} ${my + 3.5}M${mx + 3.5} ${my - 3.5}L${mx - 3.5} ${my + 3.5}" style="stroke:var(--board-mark)" stroke-width="1.6"/></svg>`;
     return `<div class="rule-fig">${svg}${label}</div>`;
   }
   function renderRuleFigs() {
@@ -3638,9 +3955,9 @@
       const acc = typeof r.accuracy === 'number' ? String(r.accuracy) : '–';
       const cols = full
         ? `<td>${dateTimeLabel(r.ts)}</td><td>${who}</td><td>${COLOR_NAME_KO[r.myColor] || ''}</td><td>${resultBadgeHtml(r.result)}</td><td class="num">${r.total}수</td><td class="num">${acc}</td><td class="num">${typeof r.blunders === 'number' ? r.blunders : '–'}</td>`
-        : `<td>${dateTimeLabel(r.ts)}</td><td>${who}</td><td>${resultBadgeHtml(r.result)}</td><td class="num">${r.total}수</td><td class="num">${acc}</td>`;
-      return `<tr data-id="${escapeHtml(r.id)}">${cols}<td class="act"><button type="button" class="btn btn-sm btn-primary" data-rec-open="${escapeHtml(r.id)}">복기</button>`
-        + (full ? ` <button type="button" class="btn btn-sm" data-rec-del="${escapeHtml(r.id)}" aria-label="삭제">삭제</button>` : '') + '</td></tr>';
+        : `<td>${dateLabel(r.ts)}</td><td>${who}</td><td>${resultBadgeHtml(r.result)}</td><td>${r.total}수</td><td>${acc}</td>`;
+      return `<tr data-id="${escapeHtml(r.id)}">${cols}<td class="act"><button type="button" class="link-btn" data-rec-open="${escapeHtml(r.id)}">복기하기</button>`
+        + (full ? ` <button type="button" class="btn btn-sm btn-danger" data-rec-del="${escapeHtml(r.id)}">지우기</button>` : '') + '</td></tr>';
     }).join('');
   }
 
@@ -3651,10 +3968,10 @@
     if (!records.length) {
       body.innerHTML = '<div class="empty">아직 둔 대국이 없어요. 첫 판을 두면 여기에서 다시 볼 수 있어요.</div>';
     } else {
-      body.innerHTML = '<table class="rec"><thead><tr><th>날짜</th><th>상대</th><th>결과</th><th class="num">수</th><th class="num">정확도</th><th></th></tr></thead><tbody>'
+      body.innerHTML = '<table class="rec"><thead><tr><th>날짜</th><th>상대</th><th>결과</th><th>수</th><th>정확도</th><th>복기</th></tr></thead><tbody>'
         + recordRowsHtml(records.slice(0, 5), false) + '</tbody></table>';
     }
-    $('btnHomeAllRecords').classList.toggle('hidden', records.length <= 5);
+    $('btnHomeAllRecords').classList.toggle('hidden', !records.length);
     if (!$('ruleFigs').firstChild) renderRuleFigs();
   }
 
@@ -3751,12 +4068,12 @@
   // Game screen
   // ------------------------------------------------------------------
   function resultReasonText(game, oc) {
-    const total = game.total_moves || (game.moves || []).length;
+    const total = moveCount(game);
     const winKo = oc.winnerColor === 'BLACK' ? '흑' : (oc.winnerColor === 'WHITE' ? '백' : '');
     if (oc.reason === 'FIVE_IN_A_ROW') return `${winKo} 5목 완성 · ${total}수`;
     if (oc.reason === 'FORBIDDEN_BLACK') return `${localizeDetail(oc.reason, game.detail) || '흑 금수'} · ${total}수`;
     if (oc.reason === 'DRAW') return `판이 가득 찼어요 · ${total}수`;
-    return `${localizeReason(oc.reason)} · ${total}수`;
+    return `${localizeDetail(oc.reason, game.detail) || localizeReason(oc.reason)} · ${total}수`;
   }
 
   function overlayKey() {
@@ -3769,6 +4086,10 @@
     const show = oc.finished && state.overlayDismissed !== key && state.view === 'play';
     overlay.classList.toggle('hidden', !show);
     if (!oc.finished) return;
+    if (!show && overlay.parentElement !== $('boardStage')) {
+      $('boardStage').appendChild(overlay);
+      overlay.classList.remove('result-in-side');
+    }
     $('resultTitle').textContent = oc.reason === 'RESIGN' ? '기권했어요' : (oc.result === 'draw' ? '비겼어요' : (oc.result === 'win' ? '이겼어요!' : '아쉽게 졌어요'));
     $('resultReason').textContent = resultReasonText(game, oc);
     const status = reviewStatus(game);
@@ -3776,30 +4097,32 @@
     const mineSide = mineSideOf(game);
     const missed = ((job && job.moves) || []).filter((m) => m.side === mineSide && ['mistake', 'blunder', 'forced_blunder', 'miss'].includes(m.classification)).length;
     const pct = Math.round(((job && job.progress) || 0) * 100);
-    $('btnOverlayReview').textContent = status === 'running' ? `복기하기 · 분석 중 ${pct}%`
-      : status === 'queued' ? '복기하기 · 분석 대기 중'
-      : status === 'done' ? (missed ? `복기하기 · 실수 ${missed}개 발견` : '복기하기 · 큰 실수가 없었어요')
-      : '복기하기';
+    const analysis = status === 'running' ? `분석 중 ${pct}%`
+      : status === 'queued' ? '분석 대기 중'
+      : status === 'done' ? (missed ? `실수 ${missed}개 발견` : '큰 실수가 없었어요') : '';
     const ad = state.adaptiveState;
-    $('resultNextOpp').textContent = r.config.adaptive && ad
+    const next = r.config.adaptive && ad
       ? `지금까지 ${ad.wins}승 ${ad.losses}패 · 다음 상대는 결과에 맞춰 자동으로 골라요.` : '';
+    $('resultNextOpp').textContent = [analysis, next].filter(Boolean).join(' · ');
   }
 
-  function moveCellHtml(m, ply, sel) {
-    return `<div class="mv${sel ? ' sel' : ''}" data-ply="${ply}" role="button">${m ? coord(m.row, m.col) : ''}</div>`;
+  const MOVE_HEADING = '<div class="move-heading"><span>#</span><span>흑</span><span>백</span></div>';
+  function moveCellHtml(m, ply, sel, mark = '') {
+    if (!m) return '<div></div>';
+    return `<button type="button" class="mv${sel ? ' sel' : ''}" data-ply="${ply}"${sel ? ' aria-current="true"' : ''}>${mark}${coord(m.row, m.col)}</button>`;
   }
   function renderGameMoves(game, ply) {
     const moves = game.moves || [];
     const host = $('gameMoves');
-    let html = '<div class="mv-grid">';
-    for (let i = 0; i < moves.length; i += 2) {
-      html += `<div class="no">${i / 2 + 1}</div>${moveCellHtml(moves[i], i + 1, ply === i + 1)}`
-        + (moves[i + 1] ? moveCellHtml(moves[i + 1], i + 2, ply === i + 2) : '<div></div>');
+    const total = moveCount(game);
+    let html = '<div class="mv-grid">' + MOVE_HEADING;
+    for (let i = 0; i < total; i += 2) {
+      html += `<div class="move-row"><div class="no">${i / 2 + 1}</div>${moveCellHtml(moves[i], i + 1, ply === i + 1)}`
+        + moveCellHtml(i + 1 < total ? moves[i + 1] : null, i + 2, ply === i + 2) + '</div>';
     }
     host.innerHTML = html + '</div>';
-    const sel = host.querySelector('.mv.sel');
-    if (sel) scrollWithin(host, sel);
-    else if (ply === 0) host.scrollTop = 0;
+    revealMove(host, host.querySelector('.mv.sel'));
+    if (ply === 0) host.scrollTop = 0;
   }
   $('gameMoves').addEventListener('click', (ev) => {
     const cell = ev.target.closest('.mv');
@@ -3812,7 +4135,7 @@
     if (!game || !r || r.mode !== 'human_vs_bot') return;
     const oc = outcomeOf(game, r, state.roomCode);
     const key = `${state.roomCode}:${game.game_index}`;
-    const total = (game.moves || []).length;
+    const total = moveCount(game);
     const ply = getDisplayedPly(game);
     const hc = r.config.human_color;
     const oppColor = hc === 'BLACK' ? 'WHITE' : 'BLACK';
@@ -3823,18 +4146,17 @@
     $('oppSub').textContent = stoneKo(oppColor);
     $('meName').textContent = '나';
     $('meSub').textContent = stoneKo(hc);
-    $('thinkingBadge').classList.toggle('hidden', oc.finished || !(state.humanBusy || r.bot_thinking));
 
     const nextColor = game.next_stone || (total % 2 === 0 ? 'BLACK' : 'WHITE');
     const banner = $('turnBanner');
     let text = '', cls = '';
     if (oc.finished) {
-      text = state.overlayDismissed === key ? `${$('resultTitle').textContent} ${resultReasonText(game, oc)}` : '';
+      text = `${oc.result === 'win' ? '승리' : oc.result === 'draw' ? '무승부' : '패배'} · ${resultReasonText(game, oc)}`;
     } else {
       const myTurn = nextColor === hc;
-      text = total === 0 && myTurn ? '흑이 먼저 둬요. 가운데 근처에 둬 보세요.'
-        : (myTurn ? `내 차례예요 · ${stoneKo(nextColor)}` : `상대 차례 · ${stoneKo(nextColor)}`);
-      cls = myTurn ? 'mine' : 'wait';
+      text = myTurn ? `내 차례예요 · ${stoneKo(nextColor)}` :
+        (r.bot_thinking || state.humanBusy ? `상대가 생각 중이에요 · ${stoneKo(nextColor)}` : `상대 차례 · ${stoneKo(nextColor)}`);
+      cls = myTurn ? '' : 'wait';
     }
     banner.textContent = text;
     banner.className = 'turn-banner ' + cls;
@@ -3934,7 +4256,7 @@
       games, current_game: null, summary: { total_games: 0, reason_counts: {}, markdown: '' },
     };
     state.selectedGameIndex = games[0].game_index;
-    state.viewPly = games[0].moves.length;
+    state.viewPly = moveCount(games[0]);
     state.reviewFilter = 'all';
     state.showBest = false;
     setView('review');
@@ -3950,10 +4272,10 @@
     if (!job || job.status === 'error') startReview(g, Boolean(job));
     if (job && job.status === 'done') {
       const first = keyRows(job, g)[0];
-      state.viewPly = first ? first.ply + 1 : (g.moves || []).length;
+      state.viewPly = first ? first.ply + 1 : moveCount(g);
       state.reviewAutoJump = null;
     } else {
-      state.viewPly = (g.moves || []).length;
+      state.viewPly = moveCount(g);
       state.reviewAutoJump = reviewKey(g);
     }
     ensureReplayForbidden(g, getDisplayedPly(g));
@@ -3983,17 +4305,15 @@
       const payload = {
         mode: 'human_vs_bot', games: 1, swap_colors: false, opening_mode: 'none',
         human_color: ply % 2 === 0 ? 'BLACK' : 'WHITE',
-        initial_moves: game.moves.slice(0, ply).map((m) => [m.row, m.col]),
+        initial_moves: gameMoves2(game, ply),
+        auto_analyze: settings.autoAnalyze,
         time_limit_ms: settings.timeMs, warn_ms: 1800, delay_ms: 0, bot_b: bot,
       };
       const created = await api('POST', '/api/rooms', payload);
       if (created.owner_token) sessionStorage.setItem(`omok_room_owner:${created.code}`, created.owner_token);
       state.botLabels[created.code] = botLabelFor(payload);
       adoptRoom(created.code, created.room);
-      state.room = await api('POST', `/api/rooms/${created.code}/start`);
-      state.playShowGame = true;
-      setView('play');
-      startPolling();
+      await startHumanRoom(created.code);
       showToast(`${ply}수까지 둔 자리에서 다시 시작했어요.`);
     } catch (err) {
       showToast('다시 둬 보지 못했어요: ' + localizeError(err.message), true);
@@ -4001,12 +4321,8 @@
   }
 
   function sumCellHtml(side, game, job) {
-    const done = job && job.status === 'done';
-    const acc = done ? Math.round(job.summary[side].accuracy) : '–';
-    const counts = groupCounts(job, side);
-    return `<span class="who"><span class="stone-dot ${side === 'B' ? 'stone-black' : 'stone-white'}"></span>${escapeHtml(sideName(side, game))}</span>`
-      + `<span><span class="acc">${acc}</span><span class="acc-l" title="엔진이 고른 수와 얼마나 가깝게 뒀는지 0~100으로 나타낸 값이에요.">정확도 ⓘ</span></span>`
-      + `<span class="cls-counts">${GROUPS.map((g) => `<span class="${counts[g] ? '' : 'zero'}" style="color:${cssVar(GROUP_INFO[g].css)}" title="${GROUP_INFO[g].name}">${GROUP_INFO[g].sym}<b style="color:var(--text)">${counts[g]}</b></span>`).join('')}</span>`;
+    const acc = Math.round(job.summary[side].accuracy);
+    return `<span>${escapeHtml(sideName(side, game))} 정확도</span><b>${acc}</b>`;
   }
 
   function renderLegend() {
@@ -4029,12 +4345,11 @@
     const st = reviewStatus(game);
     const row = reviewRowAt(ply);
     if (!row) {
-      let msg = '수를 고르면 설명이 나와요.';
+      let msg = moveCount(game) ? '수를 고르면 설명이 나와요.' : '놓인 돌이 없어요.';
       if (st === 'running' || st === 'queued') msg = '분석된 수부터 설명이 나와요. 분석하는 동안에도 보드를 볼 수 있어요.';
-      else if (st === 'idle') msg = '복기를 시작하면 설명이 나와요.';
       else if (st === 'error') msg = '분석하지 못했어요. 다시 시도해 주세요.';
-      else if (ply === 0) msg = '왼쪽 표에서 수를 고르거나 [다음 핵심 장면]을 눌러 보세요.';
-      return `<div class="muted">${msg}</div><div class="coach-actions"><button type="button" class="btn btn-sm" data-act="next"${job && job.moves && job.moves.length ? '' : ' disabled'}>다음 핵심 장면 →</button></div>`;
+      const retry = ply > 0 ? '<button type="button" class="btn btn-primary btn-sm" data-act="retry">여기서 다시 둬 보기</button>' : '';
+      return `<div class="muted">${msg}</div><div class="coach-actions">${retry}</div>`;
     }
     const g = grpOf(row.classification);
     const info = GROUP_INFO[g];
@@ -4044,20 +4359,20 @@
     const same = row.played[0] === row.best[0] && row.played[1] === row.best[1];
     const concl = CONCL[row.classification] || row.explanation;
     const sentence = row.explanation && row.explanation !== concl ? `<p class="sm muted">${escapeHtml(row.explanation)}</p>` : '';
-    let html = `<div class="head"><span class="cls" style="color:${col}">${info.sym} ${escapeHtml(name)}</span><span class="muted sm">${ply}수 · ${stoneKo(m.color)} ${coord(m.row, m.col)}</span>`
+    let html = `<div class="coach-body"><div class="head"><span class="cls" style="color:${col}">${info.sym} ${escapeHtml(name)}</span><span class="muted cap">${ply}수 · ${stoneKo(m.color)} ${coord(m.row, m.col)}</span>`
       + `<span class="rate">${escapeHtml(rateWord(blackEpPrev(job, ply)))} → ${escapeHtml(rateShort(blackEpAfter(row)))}</span></div>`
-      + `<div class="concl">${escapeHtml(concl)}</div>${sentence}`;
+      + `<div class="concl">${escapeHtml(concl)}</div>`;
     if (!same && row.forced !== 'no_alternative') {
-      html += `<div class="compare"><div style="border-color:${col}">실제로 둔 수<b>${coord(row.played[0], row.played[1])}</b><span class="sm muted">${escapeHtml(rateWord(blackEpAfter(row)))}</span></div>`
-        + `<div style="border-color:var(--cls-best)">추천 수<b>${coord(row.best[0], row.best[1])}</b><span class="sm muted">${escapeHtml(rateWord(blackEpBest(row)))}</span></div></div>`;
+      html += `<div class="compare"><div>실제로 둔 수<div class="compare-value"><b>${coord(row.played[0], row.played[1])}</b><span>${escapeHtml(rateWord(blackEpAfter(row)))}</span></div></div>`
+        + `<div class="recommended">추천 수<div class="compare-value"><b>${coord(row.best[0], row.best[1])}</b><span>${escapeHtml(rateWord(blackEpBest(row)))}</span></div></div></div>`;
       if (row.pv && row.pv.length > 1) {
         html += `<details><summary class="sm muted" style="cursor:pointer;">수순을 글로 보기</summary><div class="sm mono" style="margin-top:4px;">${row.pv.map((p) => coord(p[0], p[1])).join(' → ')}</div></details>`;
       }
     }
-    html += '<div class="coach-actions">';
-    if (!same && row.forced !== 'no_alternative') html += `<button type="button" class="btn btn-sm" data-act="best" aria-pressed="${state.showBest}">${state.showBest ? '추천 수 숨기기' : '추천 수 보기'}</button>`;
-    html += '<button type="button" class="btn btn-sm" data-act="next">다음 핵심 장면 →</button>'
-      + '<button type="button" class="btn btn-sm" data-act="retry" title="이 수를 두기 전 모습에서 직접 다시 둬 볼 수 있어요.">여기서 다시 둬 보기</button></div>';
+    html += sentence + '</div><div class="coach-actions">';
+    if (!same && row.forced !== 'no_alternative') html += `<button type="button" class="link-btn" data-act="best" aria-pressed="${state.showBest}">${state.showBest ? '추천 수 숨기기' : '추천 수 보기'}</button>`;
+    html += '<button type="button" class="link-btn" data-act="next">다음 핵심 장면</button>'
+      + '<button type="button" class="btn btn-primary btn-sm" data-act="retry">여기서 다시 둬 보기</button></div>';
     return html;
   }
   $('coachCard').addEventListener('click', (ev) => {
@@ -4069,28 +4384,27 @@
   });
 
   function reviewTableHtml(game, job, ply) {
-    const moves = game.moves || [];
+    const total = moveCount(game);
     const mine = mineSideOf(game);
     const filter = state.reviewFilter;
     const cell = (i) => {
-      const m = moves[i];
-      if (!m) return '<div></div>';
+      if (i >= total) return '<div></div>';
       const row = job && job.moves ? job.moves[i] : null;
       const g = row ? grpOf(row.classification) : null;
       let show = true;
       if (filter === 'mine') show = Boolean(row) && row.side === mine && BAD_GROUPS.includes(g);
       else if (filter === 'key') show = Boolean(row) && KEY_CLASSES.includes(row.classification);
       if (!show) return '<div></div>';
-      const sym = row ? `<span style="color:var(${GROUP_INFO[g].css});margin-right:4px;" title="${GROUP_INFO[g].name}">${GROUP_INFO[g].sym}</span>` : '';
-      return `<div class="mv${ply === i + 1 ? ' sel' : ''}" data-ply="${i + 1}" role="button">${sym}${coord(m.row, m.col)}</div>`;
+      const sym = row ? `<span style="color:var(${GROUP_INFO[g].css});" role="img" aria-label="${GROUP_INFO[g].name}" title="${GROUP_INFO[g].name}">${GROUP_INFO[g].sym}</span>` : '';
+      return moveCellHtml(game.moves[i], i + 1, ply === i + 1, sym);
     };
     let html = '';
-    for (let i = 0; i < moves.length; i += 2) {
+    for (let i = 0; i < total; i += 2) {
       const a = cell(i), b = cell(i + 1);
       if (filter !== 'all' && a === '<div></div>' && b === '<div></div>') continue;
-      html += `<div class="no">${i / 2 + 1}</div>${a}${b}`;
+      html += `<div class="move-row"><div class="no">${i / 2 + 1}</div>${a}${b}</div>`;
     }
-    return html || '<div style="grid-column:1 / -1;padding:8px;" class="muted sm">해당하는 수가 없어요.</div>';
+    return MOVE_HEADING + (html || '<div style="grid-column:1 / -1;padding:var(--s2);" class="muted sm">해당하는 수가 없어요.</div>');
   }
   $('reviewGrid').addEventListener('click', (ev) => {
     const cell = ev.target.closest('.mv');
@@ -4105,7 +4419,7 @@
   $('reviewGameSelect').addEventListener('change', (ev) => {
     state.selectedGameIndex = parseInt(ev.target.value, 10);
     const g = getActiveGameObj();
-    state.viewPly = g ? g.moves.length : 0;
+    state.viewPly = moveCount(g);
     prepareReviewEntry();
     renderAll();
   });
@@ -4115,14 +4429,18 @@
     if (!game) return;
     const job = activeReview();
     const st = reviewStatus(game);
-    const total = (game.moves || []).length;
+    const total = moveCount(game);
     const ply = getDisplayedPly(game);
     const mine = mineSideOf(game);
     const meta = game.meta;
     $('resultOverlay').classList.add('hidden');
 
-    $('reviewTitle').textContent = meta && meta.ts ? recordTitle(meta)
-      : (state.room.fileName ? `불러온 기보 · ${state.room.fileName}` : `${game.black} vs ${game.white}`);
+    $('reviewTitle').textContent = meta?.ts ? recordTitle(meta) : '복기';
+    const context = meta?.ts ? `${dateLabel(meta.ts)} · ${RESULT_KO[meta.result] || '결과 정보 없음'}` :
+      (state.room.fileName ? `불러온 기보 · ${state.room.fileName}` : `${game.black} · ${game.white}`);
+    const detail = game.reason === 'FIVE_IN_A_ROW' ? '' : localizeDetail(game.reason, game.detail);
+    $('reviewDetail').textContent = [context, localizeReason(game.reason), detail, `${total}수`]
+      .filter((text, i, all) => text && all.indexOf(text) === i).join(' · ');
     const badge = $('reviewResultBadge');
     badge.className = 'badge';
     if (meta && meta.result) {
@@ -4138,14 +4456,14 @@
     const sel = $('reviewGameSelect');
     sel.classList.toggle('hidden', games.length < 2);
     if (games.length > 1) {
-      sel.innerHTML = games.map((g) => `<option value="${g.game_index}">${g.game_index}번째 판 · ${g.moves.length}수</option>`).join('');
+      sel.innerHTML = games.map((g) => `<option value="${g.game_index}">${g.game_index}번째 판 · ${moveCount(g)}수</option>`).join('');
       sel.value = String(game.game_index);
     }
 
     // One progress indicator: it takes the summary bar's place while analysing.
     const showSummary = st === 'done';
     $('summaryBar').classList.toggle('hidden', !showSummary);
-    $('reviewProgress').classList.toggle('hidden', showSummary);
+    $('reviewProgress').classList.toggle('hidden', showSummary || !total);
     const pct = Math.round(((job && job.progress) || 0) * 100);
     $('reviewProgressFill').style.width = `${st === 'running' ? pct : 0}%`;
     $('btnReviewStart').classList.toggle('hidden', !(st === 'idle' || st === 'error'));
@@ -4169,9 +4487,9 @@
 
     $('reviewGrid').innerHTML = reviewTableHtml(game, job, ply);
     const selCell = $('reviewGrid').querySelector('.mv.sel');
-    if (selCell) scrollWithin($('reviewMoves'), selCell);
+    revealMove($('reviewMoves'), selCell);
     $('coachCard').innerHTML = coachHtml(game, job, ply);
-    $('btnRvReanalyze').disabled = st === 'running' || st === 'queued';
+    $('btnRvReanalyze').disabled = !total || st === 'running' || st === 'queued';
     renderBoardArea();
     drawEvalGraph();
   }
@@ -4463,7 +4781,7 @@
       const winKo = g.winner_color === 'BLACK' ? '흑' : (g.winner_color === 'WHITE' ? '백' : '');
       const winLbl = g.winner_name ? `${escapeHtml(g.winner_name)}${winKo ? ` (${winKo})` : ''}` : '무승부';
       return `<div class="game-item${sel}" data-gi="${g.game_index}"><div><b>${g.game_index}</b> ${escapeHtml(g.black)} vs ${escapeHtml(g.white)}`
-        + `<div class="muted cap">${g.total_moves}수 · ${escapeHtml(localizeReason(g.reason))}${g.opening_name ? ' · ' + escapeHtml(g.opening_name) : ''}</div></div>`
+        + `<div class="muted cap">${moveCount(g)}수 · ${escapeHtml(localizeReason(g.reason))}${g.opening_name ? ' · ' + escapeHtml(g.opening_name) : ''}</div></div>`
         + `<div class="row"><span class="badge">${winLbl}</span><button type="button" class="btn btn-sm" data-review-gi="${g.game_index}">복기</button></div></div>`;
     }).join('');
   }
@@ -4480,7 +4798,7 @@
     if (!item) return;
     state.selectedGameIndex = parseInt(item.dataset.gi, 10);
     const g = getActiveGameObj();
-    state.viewPly = g ? (g.moves || []).length : 0;
+    state.viewPly = moveCount(g);
     if (g) ensureReplayForbidden(g, state.viewPly);
     renderAll();
   });
@@ -4507,6 +4825,19 @@
       renderSettings();
     }
   }
+
+  const icons = {
+    help: '<circle cx="10" cy="10" r="7.5"/><path d="M8 7.75a2 2 0 1 1 3.15 1.64c-.75.54-1.15 1-1.15 1.86m0 2.5h.01"/>',
+    settings: '<circle cx="10" cy="10" r="4"/><path d="M10 1.75v2m0 12.5v2m8.25-8.25h-2m-12.5 0h-2m14.1-5.85-1.4 1.4m-8.9 8.9-1.4 1.4m11.7 0-1.4-1.4m-8.9-8.9-1.4-1.4"/>',
+    more: '<path d="M5 10h.01m5 0h.01m5 0h.01" stroke-width="2.6"/>',
+    first: '<path d="M6 5v10m8-10-5 5 5 5"/>', prev: '<path d="m12 5-5 5 5 5"/>',
+    next: '<path d="m8 5 5 5-5 5"/>', last: '<path d="M14 5v10m-8-10 5 5-5 5"/>',
+  };
+  document.querySelectorAll('[data-icon]').forEach(button => {
+    button.insertAdjacentHTML('afterbegin', `<svg class="icon" viewBox="0 0 20 20" aria-hidden="true">${icons[button.dataset.icon]}</svg>`);
+  });
+  dropDuration = Number(cssVar('--drop-duration'));
+  document.fonts.ready.then(layoutBoard);
 
   applyAppearance();
   syncSettingControls();

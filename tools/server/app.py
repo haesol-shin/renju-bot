@@ -55,6 +55,11 @@ BRIDGE_PY_PATH = _TOOLS_DIR / "bridge.py"
 EXPERIMENTS_HTML_PATH = _SERVER_DIR / "static" / "experiments.html"
 ICON_SVG_PATH = _SERVER_DIR / "static" / "omok.svg"
 LICENSE_PATH = _REPO_ROOT / "LICENSE"
+FONT_CONTENT_TYPES = {
+    "/fonts/Pretendard-Regular.woff2": "font/woff2",
+    "/fonts/Pretendard-SemiBold.woff2": "font/woff2",
+    "/fonts/LICENSE": "text/plain; charset=utf-8",
+}
 
 
 def build_launcher_bat(origin: str, code: str) -> str:
@@ -677,6 +682,14 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/license":
             self._send_static_file(LICENSE_PATH, "text/plain; charset=utf-8")
+            return
+
+        if path in FONT_CONTENT_TYPES:
+            self._send_static_file(
+                INDEX_HTML_PATH.parent / path[1:],
+                FONT_CONTENT_TYPES[path],
+                extra_headers={"Cache-Control": "max-age=86400"},
+            )
             return
 
         if path.startswith("/api/review/"):

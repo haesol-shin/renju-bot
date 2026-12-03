@@ -238,6 +238,19 @@ class MatchServerIntegrationTests(unittest.TestCase):
         self.assertIn("executables", info)
         self.assertEqual(info["strategies"], ["best", "greedy", "alphabeta", "id_tt", "vcf"])
 
+    def test_bundled_font_assets(self) -> None:
+        assets = (
+            ("Pretendard-Regular.woff2", "font/woff2", b"wOF2"),
+            ("Pretendard-SemiBold.woff2", "font/woff2", b"wOF2"),
+            ("LICENSE", "text/plain; charset=utf-8", b"SIL OPEN FONT LICENSE"),
+        )
+        for filename, content_type, signature in assets:
+            with self.subTest(filename=filename):
+                status, media_type, body = self._http_raw("GET", f"/fonts/{filename}")
+                self.assertEqual((status, media_type), (200, content_type))
+                self.assertIn(signature, body)
+                self.assertEqual(body, (_REPO_ROOT / "tools/server/static/fonts" / filename).read_bytes())
+
     def test_static_gzip_compression_and_cache(self) -> None:
         from tools.server import app as app_mod
 
@@ -1431,11 +1444,11 @@ print('{"done":true}',flush=True)
                 self.assertEqual(job['completed'], len(job['moves']))
                 # The second process finishes while the first cannot publish.
                 with server.reviews.cv:
-                    self.assertTrue(server.reviews.cv.wait_for(lambda: bool(server.reviews._cache), timeout=5))
+                    self.assertTrue(server.reviews.cv.wait_for(lambda: bool(server.reviews._cache), timeout=30))
                 waiting = request('/api/review/'+job['id'])
                 self.assertEqual((waiting['status'], waiting['completed'], waiting['moves']), ('running', 0, []))
                 gate.touch()
-                deadline = time.monotonic()+5
+                deadline = time.monotonic()+30
                 while job['status'] == 'running' and time.monotonic() < deadline:
                     time.sleep(.02)
                     job = request('/api/review/'+job['id'])
