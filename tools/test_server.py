@@ -217,7 +217,7 @@ class MatchServerIntegrationTests(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertIn("text/html", ct)
         html = body.decode("utf-8")
-        self.assertIn("Renju Bot", html)
+        self.assertIn("15x15 렌주 규칙", html)
         self.assertIn("boardCanvas", html)
         self.assertIn("evalCanvas", html)
         self.assertIn('href="/license"', html)
@@ -265,7 +265,7 @@ class MatchServerIntegrationTests(unittest.TestCase):
         st_q0, hdr_q0, body_q0 = fetch("/", {"Accept-Encoding": "gzip;q=0"})
         self.assertEqual(st_q0, 200)
         self.assertNotIn("content-encoding", hdr_q0)
-        self.assertIn(b"Renju Bot", body_q0)
+        self.assertIn("15x15 렌주 규칙".encode(), body_q0)
 
         # 3) Cache returns the exact same compressed bytes object on repeat calls
         raw1, gz1 = app_mod._load_static_cached(app_mod.INDEX_HTML_PATH, inject_heartbeat=False)
@@ -1430,6 +1430,62 @@ print('{"done":true}',flush=True)
                 with self.assertRaises(urllib.error.HTTPError) as cm:
                     request('/api/review', {'moves':[[7,7],[7,7]]})
                 self.assertEqual(cm.exception.code, 400)
+            finally:
+                server.shutdown_rooms()
+                server.shutdown()
+                server.server_close()
+                th.join(timeout=2)
+
+    def test_review_runs_single_threaded_on_a_node_budget_and_is_repeatable(self):
+        from tools.review import ReviewJobs
+        # The stub is time-dependent (random) unless it is given the node budget, like the real analyzer.
+        source = '''
+import json, random, sys, time
+args = sys.argv[1:]
+with open(args[0], "a", encoding="utf-8") as log:
+    log.write(" ".join(args[1:]) + "\\n")
+deterministic = "--nodes" in args and args[args.index("--threads") + 1] == "1" if "--threads" in args else False
+rng = random.Random(0) if deterministic else random.Random(time.time_ns())
+moves = json.loads(sys.stdin.readline())["moves"]
+for i, m in enumerate(moves):
+    score = rng.randint(-300, 300)
+    print(json.dumps(dict(ply=i, side="B" if i % 2 == 0 else "W", played=m, best=m, top=[dict(move=m, score=score)], score_before=score, score_played=score - rng.randint(0, 900), forced="none", forced_len=0, played_allows_forced_loss=False, played_missed_forced_win=False, book=False)), flush=True)
+print('{"done":true}', flush=True)
+'''
+        moves = [[7, 7], [7, 8], [8, 8], [6, 6], [9, 9], [5, 5]]
+        with tempfile.TemporaryDirectory() as td:
+            stub, log = Path(td) / "analyze.py", Path(td) / "args.log"
+            stub.write_text(source, encoding="utf-8")
+            results = []
+            for _ in range(2):
+                jobs = ReviewJobs([sys.executable, str(stub), str(log)])
+                job = jobs.start(moves)
+                deadline = time.monotonic() + 10
+                while job["status"] == "running" and time.monotonic() < deadline:
+                    time.sleep(.02)
+                    job = jobs.get(job["id"])
+                self.assertEqual(job["status"], "done", job)
+                results.append((job["moves"], job["summary"]))
+            self.assertEqual(results[0], results[1])
+            logged = log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(logged), 2)
+            for line in logged:
+                self.assertIn(f"--nodes {ReviewJobs.ANALYZE_NODES}", line)
+                self.assertIn("--threads 1", line)
+                self.assertIn("--analyze-ms 30000", line)
+
+    def test_app_icon_is_served_for_the_window_and_favicon(self):
+        with tempfile.TemporaryDirectory() as td:
+            server = create_server(port=0, quiet=True, bots_upload_dir=Path(td)/'bots', extra_bot_dirs=[])
+            th = threading.Thread(target=server.serve_forever, daemon=True)
+            th.start()
+            try:
+                url = 'http://127.0.0.1:' + str(server.server_address[1])
+                with urllib.request.urlopen(url + '/omok.svg', timeout=3) as response:
+                    self.assertEqual(response.headers['Content-Type'], 'image/svg+xml')
+                    self.assertIn(b'<svg', response.read())
+                with urllib.request.urlopen(url + '/', timeout=3) as response:
+                    self.assertIn(b'href="/omok.svg"', response.read())
             finally:
                 server.shutdown_rooms()
                 server.shutdown()

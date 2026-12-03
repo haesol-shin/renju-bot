@@ -3,10 +3,11 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>오목 대전 — Renju Bot (15×15 렌주룰)</title>
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23d9a86c' stroke='%238c5e2a' stroke-width='4'/%3E%3Cpath d='M16 16v32M32 16v32M48 16v32M16 16h32M16 32h32M16 48h32' stroke='%235c3d1e' stroke-width='2.5'/%3E%3Ccircle cx='24' cy='24' r='9' fill='%23111827' stroke='%23475569' stroke-width='1.5'/%3E%3Ccircle cx='40' cy='40' r='9' fill='%23f8fafc' stroke='%2394a3b8' stroke-width='1.5'/%3E%3Ccircle cx='40' cy='24' r='9' fill='%23111827' stroke='%23475569' stroke-width='1.5'/%3E%3Ccircle cx='24' cy='40' r='9' fill='%23f8fafc' stroke='%2394a3b8' stroke-width='1.5'/%3E%3C/svg%3E" />
+<title>오목</title>
+<link rel="icon" type="image/svg+xml" href="/omok.svg" />
 <style>
   :root {
+    color-scheme: dark;
     --bg: #0f141d;
     --panel: #161d2b;
     --panel-2: #1d2638;
@@ -28,12 +29,17 @@
   * { box-sizing: border-box; }
   html, body {
     margin: 0; padding: 0;
+    height: 100%;
+    overflow: hidden;
     background: var(--bg);
     color: var(--text);
     font-family: var(--font);
     font-size: 13px;
     line-height: 1.5;
+    word-break: keep-all;
   }
+  body { display: flex; flex-direction: column; }
+  :focus-visible { outline: 2px solid #8ab4ff; outline-offset: 2px; }
 
   header {
     display: flex;
@@ -44,8 +50,7 @@
     padding: 10px 18px;
     background: var(--panel);
     border-bottom: 1px solid var(--border);
-    position: sticky;
-    top: 0;
+    flex: 0 0 auto;
     z-index: 50;
   }
   .brand {
@@ -126,10 +131,16 @@
 
   /* HOME VIEW */
   .home-container {
+    width: 100%;
     max-width: 1040px;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
     margin: 0 auto;
     padding: 26px 18px 40px;
   }
+  .home-foot { text-align: center; margin: 18px 0 0; font-size: 12px; }
+  .home-foot a { color: #93c5fd; text-decoration: underline; }
   .home-hero {
     text-align: center;
     margin-bottom: 22px;
@@ -221,7 +232,11 @@
 
   /* MY BOT VIEW */
   .page-container {
+    width: 100%;
     max-width: 860px;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
     margin: 0 auto;
     padding: 20px 18px 40px;
   }
@@ -255,14 +270,25 @@
   .layout {
     display: grid;
     grid-template-columns: 320px minmax(420px, 600px) minmax(330px, 1fr);
+    grid-template-rows: minmax(0, 1fr);
     gap: 14px;
     padding: 14px;
+    width: 100%;
     max-width: 1680px;
     margin: 0 auto;
-    align-items: start;
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+  /* The page never scrolls: each column scrolls on its own, so the board cannot move. */
+  .layout > section {
+    min-height: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+    scrollbar-gutter: stable;
   }
   @media (max-width: 1240px) {
-    .layout { grid-template-columns: 300px 1fr; }
+    .layout { grid-template-columns: 300px 1fr; grid-template-rows: none; overflow-y: auto; align-items: start; }
+    .layout > section { overflow: visible; }
     .col-right { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
   }
   @media (max-width: 820px) {
@@ -372,11 +398,13 @@
     transition: background 0.15s, border-color 0.15s, opacity 0.15s;
   }
   .btn:hover:not(:disabled) { border-color: var(--accent); background: #243046; }
-  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn:disabled { background: transparent; border-style: dashed; color: var(--muted); opacity: 0.7; cursor: not-allowed; }
   .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
   .btn-primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
   .btn-danger { background: rgba(239, 68, 68, 0.18); border-color: rgba(239, 68, 68, 0.55); color: #fecaca; }
   .btn-danger:hover:not(:disabled) { background: rgba(239, 68, 68, 0.32); }
+  .btn-danger:disabled { background: transparent; border-color: var(--border); color: var(--muted); }
+  .btn-xl { width: 100%; height: 46px; font-size: 15px; }
   .btn-sm { padding: 4px 8px; font-size: 11px; }
 
   .badge {
@@ -456,9 +484,20 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    margin-bottom: 10px;
+    margin-bottom: 8px;
     flex-wrap: wrap;
+    min-height: 28px;
   }
+  .turn-banner {
+    flex: 1 0 100%;
+    min-height: 24px;
+    font-size: 14px;
+    font-weight: 700;
+    padding-left: 8px;
+    border-left: 4px solid transparent;
+  }
+  .turn-banner.mine { border-left-color: var(--accent); color: #fff; }
+  .turn-banner.wait { color: var(--muted); }
   .player-pill {
     display: inline-flex;
     align-items: center;
@@ -485,6 +524,13 @@
     gap: 10px;
     position: relative;
   }
+  .board-stage {
+    position: relative;
+    flex: 0 1 auto;
+    width: min(100%, 530px, calc(100vh - 284px));
+    min-width: 300px;
+  }
+  .eval-bar.invisible { visibility: hidden; }
   .eval-bar {
     width: 28px;
     flex-shrink: 0;
@@ -544,10 +590,12 @@
   .adv-body { margin-top: 8px; }
 
   .invite-banner {
+    position: absolute;
+    left: 8px; right: 8px; top: 8px;
+    z-index: 5;
     padding: 9px 12px;
     border-radius: 8px;
-    margin-bottom: 10px;
-    background: linear-gradient(135deg, rgba(79,140,255,0.16), rgba(34,197,94,0.12));
+    background: rgba(15, 20, 29, 0.95);
     border: 1px solid rgba(79,140,255,0.5);
     display: flex;
     flex-wrap: wrap;
@@ -557,7 +605,6 @@
   }
   canvas#boardCanvas {
     width: 100%;
-    max-width: 530px;
     aspect-ratio: 1 / 1;
     border-radius: 8px;
     box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
@@ -694,80 +741,77 @@
 
   .toast {
     position: fixed;
-    right: 18px;
-    bottom: 18px;
-    background: #1e293b;
+    left: 50%;
+    bottom: 22px;
+    background: #0b1220;
     color: #fff;
     border: 1px solid var(--accent);
-    border-radius: 8px;
-    padding: 10px 14px;
+    border-radius: 10px;
+    padding: 11px 16px;
     font-weight: 600;
-    font-size: 12px;
-    box-shadow: 0 8px 24px rgba(0,0,0,0.45);
+    font-size: 14px;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.55);
     opacity: 0;
     pointer-events: none;
-    transform: translateY(8px);
+    transform: translate(-50%, 8px);
     transition: opacity 0.18s, transform 0.18s;
     z-index: 999;
-    max-width: 420px;
+    max-width: min(560px, 92vw);
   }
-  .toast.show { opacity: 1; transform: translateY(0); }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
   .toast.toast-error { border-color: var(--red); background: #2b161b; color: #fecaca; }
 
   .hidden { display: none !important; }
   .muted { color: var(--muted); }
   .mono { font-family: var(--mono); }
-  .result-banner {
-    padding: 8px 11px;
-    border-radius: 7px;
-    margin-bottom: 8px;
-    font-weight: 700;
-    font-size: 12px;
-    background: rgba(79, 140, 255, 0.15);
-    border: 1px solid rgba(79, 140, 255, 0.45);
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 8px;
+  .result-overlay {
+    position: absolute;
+    left: 50%; top: 50%;
+    transform: translate(-50%, -50%);
+    width: min(400px, 92%);
+    z-index: 6;
+    padding: 22px 22px 14px;
+    text-align: center;
+    background: rgba(15, 20, 29, 0.95);
+    border: 1px solid rgba(79, 140, 255, 0.55);
+    border-radius: 16px;
+    box-shadow: 0 16px 48px rgba(0, 0, 0, 0.6);
   }
-  .result-banner.result-error {
-    background: rgba(239, 68, 68, 0.15);
-    border-color: rgba(239, 68, 68, 0.5);
-  }
+  .result-overlay.result-error { border-color: rgba(239, 68, 68, 0.6); }
+  .result-overlay h2 { margin: 0 0 6px; font-size: 28px; line-height: 1.25; }
+  .result-overlay .reason { color: var(--muted); font-size: 14px; margin-bottom: 16px; }
+  .overlay-row { display: flex; gap: 8px; margin-top: 8px; }
+  .overlay-row .btn { flex: 1; padding: 9px 8px; font-size: 13px; }
+  .overlay-links { display: flex; justify-content: center; gap: 18px; margin-top: 10px; }
+  .link-btn { background: none; border: none; color: #93c5fd; font-size: 13px; cursor: pointer; text-decoration: underline; padding: 4px; }
 </style>
 </head>
 <body>
 <header>
-  <div class="brand" id="brandHomeBtn" title="첫 화면 메뉴로 이동">
-    <svg width="24" height="24" viewBox="0 0 64 64" aria-hidden="true" style="border-radius:6px;flex-shrink:0;">
-      <rect width="64" height="64" rx="12" fill="#d9a86c" stroke="#8c5e2a" stroke-width="4"/>
-      <path d="M16 16v32M32 16v32M48 16v32M16 16h32M16 32h32M16 48h32" stroke="#5c3d1e" stroke-width="2.5"/>
-      <circle cx="24" cy="24" r="9" fill="#111827" stroke="#475569" stroke-width="1.5"/>
-      <circle cx="40" cy="40" r="9" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5"/>
-      <circle cx="40" cy="24" r="9" fill="#111827" stroke="#475569" stroke-width="1.5"/>
-      <circle cx="24" cy="40" r="9" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5"/>
-    </svg>
-    <span>오목 대전</span>
-    <span class="badge badge-neutral" title="Renju Bot">15×15 렌주룰</span>
+  <div class="brand" id="brandHomeBtn" title="홈으로 이동">
+    <img src="/omok.svg" width="24" height="24" alt="" style="border-radius:6px;flex-shrink:0;" />
+    <span>오목</span>
+    <span class="badge badge-neutral">15x15 렌주 규칙</span>
   </div>
 
   <nav class="nav-bar" id="topNav">
     <button type="button" class="nav-btn active" data-view="home">홈</button>
     <button type="button" class="nav-btn" data-view="play">봇과 대국</button>
-    <button type="button" class="nav-btn" data-view="watch">봇끼리 관전</button>
+    <button type="button" class="nav-btn" data-view="watch">봇끼리 대국</button>
     <button type="button" class="nav-btn" data-view="online">온라인 대전</button>
     <button type="button" class="nav-btn" data-view="mybot">내 봇 연결</button>
-    <button type="button" class="nav-btn" data-view="replay">기보 복기·분석</button>
+    <button type="button" class="nav-btn" data-view="replay">내 기보</button>
   </nav>
 
   <div class="header-right">
-    <span id="hdrRoomBadge" class="badge badge-neutral">방 없음</span>
-    <span id="hdrStatusBadge" class="badge badge-neutral">대기</span>
+    <span id="hdrLabBadges" class="row-flex hidden">
+      <span id="hdrRoomBadge" class="badge badge-neutral">방 없음</span>
+      <span id="hdrStatusBadge" class="badge badge-neutral">대기</span>
+    </span>
     <div class="adv-dropdown-wrap">
       <button type="button" id="btnAdvMenu" class="btn btn-sm">고급 ▾</button>
       <div id="advDropdown" class="adv-dropdown hidden">
-        <a href="/experiments" class="adv-menu-item">
+        <a href="/experiments" target="_blank" rel="noopener" class="adv-menu-item">
           <span>실시간 실험 대시보드</span>
           <span class="muted">↗</span>
         </a>
@@ -790,8 +834,8 @@
 <!-- 1. HOME MENU VIEW -->
 <section id="homeView" class="home-container">
   <div class="home-hero">
-    <h1>오목 대전 — Renju Bot</h1>
-    <p>15×15 표준 렌주룰 오목 AI 대국, 봇 관전, 온라인 대전 및 기보 복기를 한 곳에서 이용하세요.</p>
+    <h1>오목</h1>
+    <p>15x15 렌주 규칙으로 AI와 한 판 두고, 끝난 판은 복기로 되짚어 보세요.</p>
   </div>
 
   <!-- First-run guide banner -->
@@ -817,8 +861,8 @@
 
     <button type="button" class="menu-card" id="menuWatch" data-go="watch">
       <div class="menu-card-icon">🤖</div>
-      <div class="menu-card-title">봇끼리 관전</div>
-      <div class="menu-card-desc">내장 AI 또는 내가 만든 봇끼리 자동으로 대국을 진행하고 승률과 수순을 실시간으로 관전합니다.</div>
+      <div class="menu-card-title">봇끼리 대국</div>
+      <div class="menu-card-desc">내장 AI 또는 내가 만든 봇끼리 자동으로 대국을 진행하고 승률과 수순을 실시간으로 볼 수 있어요.</div>
       <div class="menu-card-tag">관전 설정하기 →</div>
     </button>
 
@@ -838,8 +882,8 @@
 
     <button type="button" class="menu-card" id="menuReplay" data-go="replay">
       <div class="menu-card-icon">📊</div>
-      <div class="menu-card-title">기보 복기 · 분석</div>
-      <div class="menu-card-desc">저장된 JSON/JSONL 기보를 불러오거나 드래그&amp;드롭해 수순을 되짚고 형세 그래프와 PNG 보드를 저장합니다.</div>
+      <div class="menu-card-title">내 기보</div>
+      <div class="menu-card-desc">저장한 JSON/JSONL 기보를 불러오거나 끌어다 놓아 수순을 되짚고 형세 그래프와 보드 이미지를 저장해요.</div>
       <div class="menu-card-tag">기보 불러오기 · 복기 →</div>
     </button>
   </div>
@@ -852,12 +896,13 @@
           탐색 깊이/노드/PV X-Ray 분석, C++ 단위 테스트 스니펫 복사, 실시간 아레나 실험 대시보드는 고급 기능으로 분리되어 있습니다.
         </div>
         <div class="row-flex">
-          <a href="/experiments" class="btn btn-sm">실시간 실험 대시보드 (/experiments) ↗</a>
+          <a href="/experiments" target="_blank" rel="noopener" class="btn btn-sm">실시간 실험 대시보드 (/experiments) ↗</a>
           <button type="button" id="btnHomeToggleDev" class="btn btn-sm">개발자 분석 도구 켜기</button>
         </div>
       </div>
     </details>
   </div>
+  <p class="home-foot"><a href="/license" target="_blank" rel="noopener">MIT 라이선스</a></p>
 </section>
 
 <!-- 2. MY BOT CONNECT VIEW -->
@@ -925,29 +970,29 @@
         <div class="sub-box">
           <h4>상대 봇 설정</h4>
           <label class="field">
-            <span class="lbl">난이도 (레벨 1 ~ 5 · 봇 레이팅)</span>
+            <span class="lbl">상대</span>
             <div class="level-slider-row">
-              <input id="hBotLevel" type="range" min="1" max="5" step="1" value="3" />
-              <span id="hBotLevelVal" class="level-pill">Lv.3 · 봇 레이팅 706</span>
+              <input id="hBotLevel" type="range" min="1" max="5" step="1" value="3" aria-label="상대 레벨" />
+              <span id="hBotLevelVal" class="level-pill">Lv.3</span>
             </div>
-            <div id="hBotLevelDesc" class="muted" style="font-size:11px; margin-top:3px;">Lv.3 — 중급 · 봇 레이팅 706 (균형 잡힌 탐색)</div>
-            <div id="hBotRatingNote" class="muted" style="font-size:10px; margin-top:2px;">※ 우리 엔진 기준 상대 Elo (s=0 기준 0, 사람 레이팅과 다를 수 있음)</div>
+            <div id="hBotLevelDesc" class="muted" style="font-size:12px; margin-top:3px;">Lv.3 — 중급 (균형 잡힌 탐색)</div>
+            <div id="hBotRatingNote" class="muted dev-only hidden" style="font-size:10px; margin-top:2px;">※ 우리 엔진 기준 상대 Elo (s=0 기준 0, 사람 레이팅과 다를 수 있음)</div>
           </label>
           <div class="field" style="margin-top:6px;">
             <div class="row-flex" style="justify-content:space-between; align-items:center;">
-              <label class="chk"><input id="hBotAdaptive" type="checkbox" /> 적응형 모드 (결과에 따라 자동 조정)</label>
+              <label class="chk"><input id="hBotAdaptive" type="checkbox" /> 내 실력에 맞춰 자동으로 고르기</label>
               <button type="button" class="btn btn-sm" id="hBotAdaptiveReset" title="적응형 레이팅 초기화">초기화</button>
             </div>
             <div id="hBotAdaptiveInfo" class="muted" style="font-size:11px; margin-top:3px;">적응형 현재: 봇 레이팅 706 (S51) · 0승 0패</div>
           </div>
-          <label class="field">
+          <label class="field dev-only hidden">
             <span class="lbl">상대 봇 선택</span>
             <div class="row-flex" style="flex-wrap:nowrap;">
               <select id="hBotSelect" style="flex:1;"></select>
               <button type="button" class="btn btn-sm" data-upload-target="hBot" title="내 PC에서 .exe 봇 업로드">업로드</button>
             </div>
           </label>
-          <details class="adv-details">
+          <details class="adv-details dev-only hidden">
             <summary>고급 설정 (세부 레이팅 · 전략 · 직접 경로 · CLI 인자)</summary>
             <div class="adv-body">
               <div class="field">
@@ -970,7 +1015,7 @@
                 <input id="hBotArgs" type="text" placeholder="--tt-mb 32" />
               </label>
               <div class="row-flex">
-                <label class="chk"><input id="hBotDebug" type="checkbox" checked /> --debug</label>
+                <label class="chk"><input id="hBotDebug" type="checkbox" /> --debug</label>
                 <label class="chk"><input id="hBotNoBook" type="checkbox" /> --no-book</label>
               </div>
             </div>
@@ -1018,7 +1063,7 @@
                 </label>
               </div>
               <div class="row-flex">
-                <label class="chk"><input id="aDebug" type="checkbox" checked /> --debug</label>
+                <label class="chk"><input id="aDebug" type="checkbox" /> --debug</label>
                 <label class="chk"><input id="aNoBook" type="checkbox" /> --no-book</label>
               </div>
             </div>
@@ -1063,7 +1108,7 @@
                 </label>
               </div>
               <div class="row-flex">
-                <label class="chk"><input id="bDebug" type="checkbox" checked /> --debug</label>
+                <label class="chk"><input id="bDebug" type="checkbox" /> --debug</label>
                 <label class="chk"><input id="bNoBook" type="checkbox" /> --no-book</label>
               </div>
             </div>
@@ -1180,7 +1225,7 @@
           <b style="color:var(--text);">복기 단축키 &amp; 기능</b><br/>
           • 키보드 <code>←</code> / <code>→</code> 또는 하단 슬라이더로 수순 이동<br/>
           • 오른쪽 <b>형세 그래프</b>를 클릭하면 해당 수순으로 바로 이동<br/>
-          • 원하는 장면에서 <b>[이 장면부터 사람으로 이어 두기]</b> 가능
+          • 원하는 장면에서 <b>[여기서 다시 둬 보기]</b>를 누르면 그 장면부터 직접 둘 수 있어요
         </div>
       </div>
 
@@ -1245,20 +1290,20 @@
         <a href="/bridge.py" download="bridge.py" class="btn btn-sm">bridge.py 받기</a>
       </div>
       <div class="remote-code-box">
-        <div class="muted" style="font-size: 11px;">ROOM CODE</div>
+        <div class="muted" style="font-size: 11px;">방 코드</div>
         <div id="remoteRoomCode" class="remote-code">----</div>
       </div>
-      <a id="linkLauncher" class="btn btn-primary btn-sm" style="display:block; text-align:center; margin-bottom:6px;" href="#">친구용 실행파일(.bat) 받기</a>
+      <a id="linkLauncher" class="btn btn-primary btn-sm" style="display:block; text-align:center; margin-bottom:6px;" href="#" data-save>친구용 실행파일(.bat) 받기</a>
       <button type="button" id="btnCopyInvite" class="btn btn-sm" style="width:100%; margin-bottom:10px;">초대 링크 복사</button>
 
       <div class="sub-box" style="margin-bottom: 10px;">
         <h4>참가자 연결 상태</h4>
         <div class="row-flex" style="justify-content: space-between; margin-bottom: 6px;">
-          <span><b>Slot A</b></span>
+          <span><b>참가자 1</b></span>
           <span id="slotABadge" class="badge badge-neutral">대기 중</span>
         </div>
         <div class="row-flex" style="justify-content: space-between;">
-          <span><b>Slot B</b></span>
+          <span><b>참가자 2</b></span>
           <span id="slotBBadge" class="badge badge-neutral">대기 중</span>
         </div>
       </div>
@@ -1286,52 +1331,61 @@
     <div class="card">
       <div class="board-header">
         <div class="row-flex">
-          <div id="blackPill" class="player-pill"><span class="stone-dot stone-black"></span> <span id="blackNameLbl">흑 (Black)</span></div>
+            <div id="blackPill" class="player-pill"><span class="stone-dot stone-black"></span> <span id="blackNameLbl">흑</span></div>
           <span class="muted">vs</span>
-          <div id="whitePill" class="player-pill"><span class="stone-dot stone-white"></span> <span id="whiteNameLbl">백 (White)</span></div>
+            <div id="whitePill" class="player-pill"><span class="stone-dot stone-white"></span> <span id="whiteNameLbl">백</span></div>
         </div>
         <div class="row-flex">
-          <span id="gameMetaBadge" class="badge badge-neutral">Game 0/0</span>
-          <span id="thinkingBadge" class="badge badge-purple hidden">봇 생각 중...</span>
+          <span id="resultBadge" class="badge badge-neutral hidden"></span>
+          <button type="button" id="btnShowResult" class="btn btn-sm hidden">결과 보기</button>
+          <span id="gameMetaBadge" class="badge badge-neutral hidden"></span>
+          <span id="thinkingBadge" class="badge badge-purple hidden">봇 생각 중…</span>
         </div>
-      </div>
-
-      <div id="inviteGuideBanner" class="invite-banner hidden">
-        <div>
-          <div id="inviteBannerTitle" style="font-weight:700; font-size:12px;">온라인 대전에 초대되었습니다 (<span id="inviteBannerCode" class="mono">----</span>)</div>
-          <div id="inviteBannerDesc" class="muted" style="font-size:11px;">런처(.bat)를 받은 뒤 내 봇(.exe)을 드래그하거나 더블클릭하세요. Windows 'PC 보호' 창이 뜨면 [추가 정보 → 실행]을 누르세요.</div>
-        </div>
-        <div class="row-flex">
-          <a id="inviteBannerBat" class="btn btn-primary btn-sm" href="#">런처(.bat) 받기</a>
-          <button id="btnDismissInvite" class="btn btn-sm" type="button">닫기</button>
-        </div>
-      </div>
-
-      <div id="resultBanner" class="result-banner hidden">
-        <span id="resultBannerText"></span>
-        <div class="row-flex">
-          <span id="resultBannerReason" class="badge badge-neutral"></span>
-          <button id="btnRematch" class="btn btn-primary btn-sm hidden" type="button">다시 두기</button>
-          <button id="btnRematchSwap" class="btn btn-sm hidden" type="button">흑/백 바꿔서 한 판 더</button>
-        </div>
+        <div id="turnBanner" class="turn-banner" role="status" aria-live="polite"></div>
       </div>
 
       <div class="board-wrap">
-        <div id="evalBar" class="eval-bar" title="형세 바 (위: 흑 유리 / 아래: 백 유리)">
+        <div id="evalBar" class="eval-bar invisible" title="형세 막대 (위: 흑 유리 / 아래: 백 유리)">
           <div id="evalBarBlack" class="eval-bar-black"></div>
           <div class="eval-bar-mid"></div>
           <span id="evalBarTopLbl" class="eval-bar-label top"></span>
           <span id="evalBarBotLbl" class="eval-bar-label bottom">0</span>
         </div>
-        <canvas id="boardCanvas" width="600" height="600"></canvas>
+        <div class="board-stage" id="boardStage">
+          <canvas id="boardCanvas" width="600" height="600"></canvas>
+          <div id="inviteGuideBanner" class="invite-banner hidden">
+            <div>
+              <div id="inviteBannerTitle" style="font-weight:700; font-size:12px;">온라인 대전에 초대되었습니다 (<span id="inviteBannerCode" class="mono">----</span>)</div>
+              <div id="inviteBannerDesc" class="muted" style="font-size:11px;">런처(.bat)를 받은 뒤 내 봇(.exe)을 드래그하거나 더블클릭하세요. Windows 'PC 보호' 창이 뜨면 [추가 정보 → 실행]을 누르세요.</div>
+            </div>
+            <div class="row-flex">
+              <a id="inviteBannerBat" class="btn btn-primary btn-sm" href="#" data-save>런처(.bat) 받기</a>
+              <button id="btnDismissInvite" class="btn btn-sm" type="button">닫기</button>
+            </div>
+          </div>
+          <div id="resultOverlay" class="result-overlay hidden" role="dialog" aria-modal="false" aria-labelledby="resultTitle">
+            <h2 id="resultTitle"></h2>
+            <div id="resultReason" class="reason"></div>
+            <button type="button" id="btnOverlayReview" class="btn btn-primary btn-xl">복기하기</button>
+            <div class="overlay-row">
+              <button id="btnRematch" class="btn hidden" type="button">다시 두기</button>
+              <button id="btnRematchSwap" class="btn hidden" type="button">흑/백 바꿔 두기</button>
+            </div>
+            <div id="resultNextOpp" class="muted" style="font-size:12px; margin-top:8px;"></div>
+            <div class="overlay-links">
+              <button type="button" id="btnOverlayClose" class="link-btn">보드 보기</button>
+              <button type="button" id="btnOverlayHome" class="link-btn">홈으로</button>
+            </div>
+          </div>
+        </div>
       </div>
 
       <div class="board-toggles">
         <div class="row-flex">
-          <label class="chk"><input id="chkNumbers" type="checkbox" checked /> 수순</label>
-          <label class="chk"><input id="chkForbidden" type="checkbox" checked /> 흑 금수(×)</label>
+          <label class="chk"><input id="chkNumbers" type="checkbox" checked /> 수 번호</label>
+          <label class="chk"><input id="chkForbidden" type="checkbox" checked /> 금수 자리 표시</label>
           <label class="chk dev-only hidden"><input id="chkXray" type="checkbox" /> X-Ray Top-5/PV</label>
-          <label class="chk"><input id="chkLiveEval" type="checkbox" /> 대국 중 평가 보기</label>
+          <label class="chk"><input id="chkLiveEval" type="checkbox" /> 형세 막대</label>
         </div>
         <span id="hoverCoord" class="mono muted" style="font-size: 11px;">좌표: -</span>
       </div>
@@ -1348,8 +1402,8 @@
       <div class="row-flex" style="margin-top: 10px; justify-content: space-between;">
         <div class="row-flex">
           <button type="button" id="btnUndo" class="btn btn-sm hidden">무르기</button>
-          <button type="button" id="btnReview" class="btn btn-primary btn-sm" disabled>복기</button>
-          <button type="button" id="btnBranchHuman" class="btn btn-sm" disabled>이 장면부터 사람으로 이어 두기</button>
+          <button type="button" id="btnReview" class="btn btn-primary btn-sm" disabled>복기하기</button>
+          <button type="button" id="btnBranchHuman" class="btn btn-sm" disabled>여기서 다시 둬 보기</button>
         </div>
         <div class="row-flex">
           <button type="button" id="btnSavePng" class="btn btn-sm">PNG 저장</button>
@@ -1361,30 +1415,34 @@
 
   <!-- RIGHT COLUMN: EVAL GRAPH, RESULTS, DEV X-RAY -->
   <section class="col-right">
-    <div class="card" id="reviewCard">
-      <div class="card-title">Game Review · 복기 <span id="reviewProgress" role="status"></span></div>
-      <div id="reviewSummary" style="font-size:12px;">대국 종료 후 복기를 시작하세요.</div>
-      <div class="row-flex" style="margin-top:8px;">
-        <button id="btnReviewKey" class="btn btn-sm" disabled>다음 핵심 장면</button>
-        <button id="btnReviewRetry" class="btn btn-sm" disabled>다시 두기</button>
+    <div class="card hidden" id="reviewCard">
+      <div class="card-title">복기 <span id="reviewProgress" role="status"></span></div>
+      <div id="reviewStart" class="row-flex" style="margin-bottom:8px;">
+        <button type="button" id="btnReviewStart" class="btn btn-primary">복기 시작</button>
+        <span id="reviewHint" class="muted" style="font-size:12px;"></span>
       </div>
-      <p id="reviewExplanation" style="font-size:12px;"></p>
+      <div id="reviewSummary" style="font-size:13px; white-space:pre-line;"></div>
+      <div class="row-flex" style="margin-top:8px;">
+        <button id="btnReviewKey" class="btn btn-sm" disabled>다음 핵심 장면 →</button>
+        <button id="btnReviewRetry" class="btn btn-sm" disabled>이 수 직전부터 다시 둬 보기</button>
+      </div>
+      <p id="reviewExplanation" style="font-size:13px;"></p>
       <div id="reviewPv" class="mono muted" style="font-size:11px;"></div>
       <div id="reviewMoves" style="max-height:240px;overflow:auto;display:flex;flex-wrap:wrap;gap:4px;"></div>
-      <p class="muted" style="font-size:10px;">기대 승점은 엔진 추정치입니다. 정확도 = 100 × exp(−5 × 평균 EP 손실). 강제승 이외에는 승률 보장이 아닙니다.</p>
+      <p class="muted" style="font-size:11px;">정확도는 엔진이 고른 수와 얼마나 가깝게 뒀는지 0~100으로 나타낸 값이에요. 강제승이 아니라면 승리를 보장하는 값은 아니에요.</p>
     </div>
     <div class="card" id="evalGraphCard">
       <div class="card-title">
-        <span>형세 그래프 (클릭 이동 · 마우스 오버 수치)</span>
+        <span>형세</span>
         <div class="row-flex">
           <span id="evalScoreBadge" class="badge badge-neutral">점수 -</span>
-          <span id="blunderBadge" class="badge badge-neutral">급락 0</span>
+          <span id="blunderBadge" class="badge badge-neutral hidden">패착 0</span>
         </div>
       </div>
       <canvas id="evalCanvas" width="440" height="150"></canvas>
-      <div class="muted" style="font-size: 10px; margin-top: 4px; display:flex; justify-content:space-between;">
+      <div class="muted" style="font-size: 11px; margin-top: 4px; display:flex; justify-content:space-between;">
         <span>▲ 흑 유리 / ▼ 백 유리</span>
-        <span>빨간 점 = 급락(Blunder) 턴</span>
+        <span>점 색 = 수 분류 (빨강 = 패착)</span>
       </div>
     </div>
 
@@ -1404,8 +1462,8 @@
             <th>참가자</th>
             <th class="num">승-패-무 (승률)</th>
             <th class="num">흑 / 백</th>
-            <th class="num">평균 / 최대</th>
-            <th class="num">&ge;1.8s</th>
+            <th class="num dev-only hidden">평균 / 최대</th>
+            <th class="num dev-only hidden">&ge;1.8s</th>
           </tr>
         </thead>
         <tbody id="summaryBody">
@@ -1452,9 +1510,6 @@
   </section>
 </main>
 
-<footer class="muted" style="text-align:center; padding:12px;">
-  <a href="/license" target="_blank" rel="noopener">MIT 라이선스</a>
-</footer>
 
 <div id="toast" class="toast"></div>
 
@@ -1505,6 +1560,10 @@
     onlineReady: null,       // null = unknown, false = 404 (준비 중), true = available
     tunnel: null,
     tunnelPollTimer: null,
+    stash: {},               // per-mode room state of views that are not on screen
+    overlayDismissed: null,  // "code:game" whose result card was folded away
+    botLabels: {},           // room code -> label of the bot opponent ("봇 Lv.3")
+    reviewedKeys: {},        // game keys whose review was already started automatically
   };
 
   const $ = (id) => document.getElementById(id);
@@ -1519,7 +1578,7 @@
     el.classList.toggle('toast-error', Boolean(isError));
     el.classList.add('show');
     clearTimeout(showToast._t);
-    showToast._t = setTimeout(() => el.classList.remove('show'), isError ? 3600 : 2500);
+    showToast._t = setTimeout(() => el.classList.remove('show'), isError ? 7000 : 4500);
   }
 
   function localizeError(raw) {
@@ -1636,6 +1695,9 @@
       drawBoard();
     }
     try { localStorage.setItem('omok_dev_mode', state.devMode ? '1' : '0'); } catch (_) {}
+    syncLevelUi('hBot');
+    syncAdaptiveUi();
+    renderSummaryAndGames();
   }
 
   $('btnAdvMenu').addEventListener('click', (ev) => {
@@ -1673,16 +1735,42 @@
     }
   }
 
+  const VIEW_MODES = { play: 'human_vs_bot', watch: 'local_bot_vs_bot', online: 'remote_bot_vs_bot', replay: 'imported' };
+
+  // Each workspace view shows only its own kind of room: a finished game from "봇과 대국"
+  // must not leak into the other views (and comes back when returning).
+  function swapRoomForView(view) {
+    const want = VIEW_MODES[view];
+    if (!want) return;
+    if (state.room && state.room.mode === want) return;
+    if (state.room) {
+      state.stash[state.room.mode] = {
+        roomCode: state.roomCode, room: state.room,
+        selectedGameIndex: state.selectedGameIndex, viewPly: state.viewPly,
+      };
+    }
+    const back = state.stash[want] || { roomCode: null, room: null, selectedGameIndex: null, viewPly: null };
+    delete state.stash[want];
+    state.roomCode = back.roomCode;
+    state.room = back.room;
+    state.selectedGameIndex = back.selectedGameIndex;
+    state.viewPly = back.viewPly;
+    if (state.roomCode && state.room && state.room.mode !== 'imported') startPolling();
+  }
+
   function setView(view) {
     state.view = view;
     document.querySelectorAll('#topNav .nav-btn').forEach(b => {
       b.classList.toggle('active', b.dataset.view === view);
     });
 
+    swapRoomForView(view);
     $('homeView').classList.toggle('hidden', view !== 'home');
     $('myBotView').classList.toggle('hidden', view !== 'mybot');
     const isWorkspace = (view === 'play' || view === 'watch' || view === 'online' || view === 'replay');
     $('workspaceView').classList.toggle('hidden', !isWorkspace);
+    const labView = view === 'watch' || view === 'online';
+    $('hdrLabBadges').classList.toggle('hidden', !labView);
 
     if (view === 'mybot') {
       loadLocalBots();
@@ -1692,9 +1780,9 @@
 
     const titles = {
       play: '봇과 대국',
-      watch: '봇끼리 관전',
+      watch: '봇끼리 대국',
       online: '온라인 대전',
-      replay: '기보 복기 · 분석',
+      replay: '내 기보',
     };
     $('controlCardTitle').textContent = titles[view] || '오목 대전';
 
@@ -2022,13 +2110,13 @@
       payload.executable = executable;
       if (isBuiltinBot(executable)) {
         payload.level = parseInt($('onlineBotLevel').value, 10) || 3;
-        payload.debug = true;
+        payload.debug = state.devMode;
       } else {
         payload.debug = false;
       }
     } else {
       payload.level = parseInt($('onlineBotLevel').value, 10) || 3;
-      payload.debug = true;
+      payload.debug = state.devMode;
     }
 
     $('onlineErrorBox').classList.add('hidden');
@@ -2136,8 +2224,9 @@
     const adaptive = state.adaptiveState || (state.localBots && state.localBots.adaptive);
     const infoEl = $('hBotAdaptiveInfo');
     if (infoEl && adaptive) {
-      infoEl.textContent = `적응형 현재: 봇 레이팅 ${adaptive.elo} (S${adaptive.strength}) · ${adaptive.wins}승 ${adaptive.losses}패` +
-        (adaptive.draws ? ` ${adaptive.draws}무` : '');
+      infoEl.textContent = state.devMode
+        ? `적응형 현재: 봇 레이팅 ${adaptive.elo} (S${adaptive.strength}) · ${adaptive.wins}승 ${adaptive.losses}패` + (adaptive.draws ? ` ${adaptive.draws}무` : '')
+        : `지금까지 ${adaptive.wins}승 ${adaptive.losses}패` + (adaptive.draws ? ` ${adaptive.draws}무` : '');
     }
   }
 
@@ -2192,7 +2281,7 @@
       const rVal = Number(ratingSlider.value || 0);
       badge.textContent = `봇 레이팅 ${rVal}`;
     } else {
-      badge.textContent = `Lv.${slider.value} · 봇 레이팅 ${rating}`;
+      badge.textContent = state.devMode ? `Lv.${slider.value} · 봇 레이팅 ${rating}` : `Lv.${slider.value}`;
     }
 
     if ((prefix === 'hBot' || prefix === 'onlineBot') && $(prefix + 'LevelDesc')) {
@@ -2209,7 +2298,7 @@
         $(prefix + 'LevelDesc').textContent = `세부 지정 — 봇 레이팅 ${rVal} (보간 세기 S${sVal})`;
       } else {
         const baseDesc = LEVEL_DESCRIPTIONS[slider.value] || `Lv.${slider.value}`;
-        $(prefix + 'LevelDesc').textContent = `${baseDesc} · 봇 레이팅 ${rating}`;
+        $(prefix + 'LevelDesc').textContent = state.devMode ? `${baseDesc} · 봇 레이팅 ${rating}` : baseDesc;
       }
     }
     if (isHBot && $('hBotRatingNote')) {
@@ -2523,7 +2612,8 @@
     if (noBookEl && noBookEl.checked && !args.includes('--no-book')) {
       args = (args ? args + ' ' : '') + '--no-book';
     }
-    const debug = $(prefix + 'Debug').checked;
+    // The search trace behind the live evaluation bar and X-Ray only exists with --debug.
+    const debug = $(prefix + 'Debug').checked || state.devMode || (prefix === 'hBot' && $('chkLiveEval').checked);
     const nameEl = $(prefix + 'Name');
     const name = nameEl ? nameEl.value.trim() : fallbackName;
     return { executable, strategy, args, debug, name };
@@ -2561,6 +2651,14 @@
     return payload;
   }
 
+  function botLabelFor(payload) {
+    const bot = payload.bot_b || {};
+    if (payload.adaptive) return '봇 (자동)';
+    const m = /^level:(\d)$/.exec(bot.strategy || '');
+    if (m) return `봇 Lv.${m[1]}`;
+    return bot.name || '봇';
+  }
+
   $('btnCreateStart').addEventListener('click', async () => {
     try {
       const payload = buildRoomPayload();
@@ -2573,9 +2671,10 @@
       state.selectedGameIndex = null;
       state.viewPly = null;
       state.room = created.room;
+      state.overlayDismissed = null;
+      state.botLabels[created.code] = botLabelFor(payload);
       if (state.mode !== 'remote_bot_vs_bot') {
         state.room = await api('POST', `/api/rooms/${created.code}/start`);
-        showToast(`방 ${created.code} 대국을 시작했습니다.`);
       } else {
         showToast(`온라인 방 ${created.code} 생성 완료! 두 봇의 접속을 기다립니다.`);
       }
@@ -2624,16 +2723,16 @@
     if (!code) return;
     try {
       const room = await api('GET', `/api/rooms/${code}`);
-      state.roomCode = room.code;
-      state.room = room;
-      state.selectedGameIndex = null;
-      state.viewPly = null;
       if (room.mode === 'human_vs_bot') setView('play');
       else if (room.mode === 'local_bot_vs_bot') setView('watch');
       else {
         state.onlineSubTab = 'host';
         setView('online');
       }
+      state.roomCode = room.code;
+      state.room = room;
+      state.selectedGameIndex = null;
+      state.viewPly = null;
       renderAll();
       startPolling();
       showToast(`방 ${room.code}에 입장했습니다.`);
@@ -2668,25 +2767,81 @@
   let reviewPending = false;
   const reviewColors = {best:'#22c55e', excellent:'#86efac', good:'#60a5fa', inaccuracy:'#facc15', mistake:'#fb923c', blunder:'#ef4444', forced_blunder:'#dc2626', miss:'#f97316', great:'#22d3ee', book:'#a78bfa', unverified:'var(--muted)'};
   const reviewIcons = {best:'★', excellent:'✓', good:'•', inaccuracy:'?!', mistake:'?', blunder:'??', forced_blunder:'??', miss:'×', great:'!', book:'▣', unverified:'–'};
+  const BLUNDER_CLASSES = ['blunder', 'forced_blunder'];
+  const MISTAKE_CLASSES = ['mistake', 'blunder', 'forced_blunder', 'miss'];
+  const KEY_CLASSES = ['inaccuracy', 'mistake', 'blunder', 'forced_blunder', 'miss', 'great'];
   function reviewKey(game) {
     return JSON.stringify((game?.moves || []).map(m => [m.row,m.col]));
   }
   function activeReview() { return reviewCache.get(reviewKey(getActiveGameObj())); }
+  // One classification feeds the move labels, the summary, the graph dots and the "패착" count.
+  function reviewBlunders(job) {
+    return (job?.moves || []).filter(r => BLUNDER_CLASSES.includes(r.classification));
+  }
+  function isFinishedGame(game) {
+    return Boolean(game) && (game.status === 'finished' || Boolean(game.reason));
+  }
+  function humanSide(game) {
+    if (state.room?.mode !== 'human_vs_bot' || !game) return null;
+    return game.black_side === 'A' ? 'B' : 'W';
+  }
+  function sideLabel(side, game) {
+    const mine = humanSide(game);
+    const color = side === 'B' ? '흑' : '백';
+    return mine ? (side === mine ? `나(${color})` : `상대(${color})`) : color;
+  }
   function hideLiveEvaluation() {
     return state.room?.mode === 'human_vs_bot' && state.room.current_game?.status === 'ongoing' && !$('chkLiveEval').checked;
+  }
+  function reviewStatus(game) {
+    const job = activeReview();
+    if (reviewPending && (!job || job.status === 'running')) return 'running';
+    if (!job) return 'idle';
+    return job.status;  // 'running' | 'done' | 'error'
   }
   function renderReview() {
     const game = getActiveGameObj(), job = activeReview();
     const hidden = hideLiveEvaluation();
-    $('evalBar').classList.toggle('hidden', hidden);
-    $('evalGraphCard').classList.toggle('hidden', hidden);
+    const finished = isFinishedGame(game);
+    const play = state.room?.mode === 'human_vs_bot';
+    const status = reviewStatus(game);
+    const reviewable = finished && Boolean(game?.moves?.length);
+    const pct = Math.round((job?.progress || 0) * 100);
+
+    // Panels appear only when they have something to show; the board column never changes size.
+    $('evalBar').classList.toggle('invisible', hidden || !game);
+    $('evalGraphCard').classList.toggle('hidden', hidden || !game);
+    $('reviewCard').classList.toggle('hidden', !(reviewable || job));
+    $('gamesCard').classList.toggle('hidden', state.view === 'play' && !(state.room?.games?.length));
     $('xrayCard').style.display = hidden ? 'none' : '';
     $('chkXray').disabled = hidden;
-    $('btnReview').disabled = reviewPending || !game?.moves?.length || game.status === 'ongoing' || hidden;
-    $('reviewProgress').textContent = job ? `${Math.round(job.progress * 100)}% · ${job.status === 'done' ? '완료' : job.status === 'error' ? '오류' : '분석 중'}` : '';
-    $('reviewSummary').textContent = job?.error || '대국 종료 후 복기를 시작하세요.';
-    $('reviewSummary').style.whiteSpace = 'pre-line';
-    if (job?.summary?.B) $('reviewSummary').textContent = ['B','W'].map(s => `${s === 'B' ? '흑' : '백'} 정확도 ${job.summary[s].accuracy} · ${Object.entries(job.summary[s].counts).map(([k,v]) => `${reviewIcons[k]} ${job.moves.find(r => r.classification === k)?.label || k} ${v}`).join(' / ')}`).join('\n');
+
+    $('btnReview').classList.toggle('hidden', !game || (play && !finished));
+    $('btnReview').disabled = !reviewable || status === 'running' || status === 'done';
+    $('btnReview').textContent = status === 'running' ? `복기 준비 중 ${pct}%` : status === 'done' ? '복기 완료' : '복기하기';
+
+    $('reviewProgress').textContent = status === 'running' ? `분석 중 · ${job?.completed || 0} / ${job?.total || game?.moves?.length || 0}수`
+      : status === 'done' ? '완료' : status === 'error' ? '분석하지 못했어요' : '';
+    $('reviewStart').classList.toggle('hidden', status === 'done');
+    $('btnReviewStart').classList.toggle('hidden', status === 'running' || status === 'done');
+    $('btnReviewStart').textContent = status === 'error' ? '다시 시도' : '복기 시작';
+    $('reviewHint').textContent = status === 'running' ? '분석하는 동안에도 보드를 볼 수 있어요.'
+      : status === 'error' ? (job?.error || '다시 시도해 주세요.')
+      : '이 대국을 분석해서 잘 둔 수와 아쉬운 수를 알려 드려요.';
+
+    $('reviewSummary').textContent = '';
+    if (job?.summary?.B) {
+      const countsText = (side) => {
+        const merged = new Map();  // classes that share a label ("패착", "좋은 수") are one count
+        for (const [k, v] of Object.entries(job.summary[side].counts)) {
+          const label = job.moves.find(r => r.classification === k)?.label || k;
+          const prev = merged.get(label) || { icon: reviewIcons[k], n: 0 };
+          merged.set(label, { icon: prev.icon, n: prev.n + v });
+        }
+        return [...merged].map(([label, x]) => `${x.icon} ${label} ${x.n}`).join(' / ');
+      };
+      $('reviewSummary').textContent = ['B','W'].map(s => `${sideLabel(s, game)} 정확도 ${job.summary[s].accuracy} · ${countsText(s)}`).join('\n');
+    }
     const rows = hidden ? [] : (job?.moves || []);
     const selected = rows[Math.max(0, getDisplayedPly(game) - 1)];
     $('reviewExplanation').textContent = selected ? `${selected.ply+1}수 · ${selected.label}: ${selected.explanation}` : '';
@@ -2710,11 +2865,13 @@
     localStorage.setItem('omok_live_eval', $('chkLiveEval').checked ? '1' : '0');
     renderGameView();
   });
-  $('btnReview').addEventListener('click', async () => {
-    const game = getActiveGameObj(), key = reviewKey(game);
-    if (!game || reviewPending) return;
+  async function startReview(game) {
+    const key = reviewKey(game);
+    if (!game || reviewPending || !game.moves?.length) return;
+    if (reviewCache.get(key)?.status === 'done') return;
     reviewPending = true;
-    renderReview();
+    reviewCache.delete(key);
+    renderGameView();
     try {
       let job = await api('POST', '/api/review', {moves: game.moves.map(m => [m.row,m.col])});
       reviewCache.set(key, job);
@@ -2725,12 +2882,45 @@
         reviewCache.set(key, job);
       }
       if (job.status === 'error') showToast(job.error, true);
-    } catch (err) { showToast('복기 실패: ' + err.message, true); }
-    finally { reviewPending = false; renderGameView(); }
-  });
+    } catch (err) {
+      reviewCache.set(key, {status: 'error', error: err.message, progress: 0, moves: [], summary: {}});
+      showToast('복기하지 못했어요: ' + err.message, true);
+    } finally { reviewPending = false; renderGameView(); }
+  }
+  // A finished game against the bot is analysed right away, so the review is usually ready by the time it is opened.
+  function maybeAutoReview(game) {
+    if (state.room?.mode !== 'human_vs_bot' || !isFinishedGame(game) || !game.moves?.length) return;
+    if (state.selectedGameIndex !== null) return;
+    const key = `${state.roomCode}:${game.game_index}`;
+    if (state.reviewedKeys[key]) return;
+    state.reviewedKeys[key] = true;
+    startReview(game);
+  }
+  function keyRows(job, game) {
+    const rows = (job?.moves || []).filter(r => KEY_CLASSES.includes(r.classification));
+    const mine = humanSide(game);
+    return mine ? [...rows.filter(r => r.side === mine), ...rows.filter(r => r.side !== mine)] : rows;
+  }
+  function enterReview() {
+    const game = getActiveGameObj();
+    if (!game) return;
+    state.overlayDismissed = `${state.roomCode}:${game.game_index}`;
+    const job = activeReview();
+    if (!job || job.status === 'error') startReview(game);
+    else if (job.status === 'done') {
+      const first = keyRows(job, game)[0];
+      jumpToPly(first ? first.ply + 1 : 1);
+      return;
+    }
+    renderGameView();
+  }
+  $('btnReview').addEventListener('click', () => startReview(getActiveGameObj()));
+  $('btnReviewStart').addEventListener('click', () => startReview(getActiveGameObj()));
+  $('btnOverlayReview').addEventListener('click', enterReview);
   $('btnReviewKey').addEventListener('click', () => {
-    const rows = (activeReview()?.moves || []).filter(r => ['inaccuracy','mistake','blunder','forced_blunder','miss','great'].includes(r.classification));
-    const ply = getDisplayedPly(getActiveGameObj());
+    const game = getActiveGameObj();
+    const rows = keyRows(activeReview(), game).sort((a, b) => a.ply - b.ply);
+    const ply = getDisplayedPly(game);
     const next = rows.find(r => r.ply+1 > ply) || rows[0];
     if (next) jumpToPly(next.ply+1);
   });
@@ -3244,7 +3434,6 @@
     }
 
     const moves = game.moves;
-    const blunderSet = new Set((game.blunder_turns || []).map(b => b.turn));
     const total = moves.length;
     const pts = [];
 
@@ -3254,7 +3443,8 @@
       if (reviewed) {
         const blackScore = reviewed.side === 'B' ? reviewed.score_played : -reviewed.score_played;
         pts.push({ply:i+1, turn:m.turn, x:padL+(total===1 ? plotW/2 : i/(total-1)*plotW),
-          y:padT+(1-reviewed.black_ep)*plotH, blackScore, color:reviewColors[reviewed.classification]});
+          y:padT+(1-reviewed.black_ep)*plotH, blackScore, color:reviewColors[reviewed.classification],
+          isBlunder: BLUNDER_CLASSES.includes(reviewed.classification)});
         continue;
       }
       const raw = m.metrics && typeof m.metrics.score === 'number' ? m.metrics.score : null;
@@ -3262,7 +3452,7 @@
       const blackScore = m.color === 'BLACK' ? raw : -raw;
       const x = padL + (total === 1 ? plotW / 2 : (i / (total - 1)) * plotW);
       const y = midY - normScore(blackScore) * (plotH / 2 - 4);
-      pts.push({ ply: i + 1, turn: m.turn, x, y, raw, blackScore, isBlunder: blunderSet.has(m.turn) });
+      pts.push({ ply: i + 1, turn: m.turn, x, y, raw, blackScore, isBlunder: false });
     }
     lastEvalPoints = pts;
 
@@ -3369,6 +3559,7 @@
     const total = (game.moves || []).length;
     const clamped = Math.max(0, Math.min(total, ply));
     state.viewPly = (clamped === total && state.selectedGameIndex === null) ? null : clamped;
+    if (isFinishedGame(game) && state.room?.mode === 'human_vs_bot') state.overlayDismissed = `${state.roomCode}:${game.game_index}`;
     ensureReplayForbidden(game, clamped);
     renderGameView();
   }
@@ -3402,6 +3593,9 @@
       ev.preventDefault();
       const g = getActiveGameObj();
       if (g) jumpToPly(getDisplayedPly(g) + 1);
+    } else if (ev.key === 'Escape' && !$('resultOverlay').classList.contains('hidden')) {
+      state.overlayDismissed = overlayKey();
+      renderGameView();
     }
   });
 
@@ -3436,14 +3630,15 @@
           game_index: game.game_index, ply,
         });
       }
+      setView('play');
       state.roomCode = res.code;
       state.room = res.room;
       state.selectedGameIndex = null;
       state.viewPly = null;
-      setView('play');
+      state.overlayDismissed = null;
       renderAll();
       startPolling();
-      showToast(`${ply}수 장면부터 사람으로 이어 두기를 시작했습니다.`);
+      showToast(`${ply}수 장면부터 다시 두기를 시작했어요.`);
     } catch (err) {
       showToast('이어 두기 실패: ' + localizeError(err.message), true);
     }
@@ -3473,6 +3668,63 @@
     copyText(md, 'Markdown 결과 표를 클립보드에 복사했습니다.');
   });
 
+  function overlayKey() {
+    const g = getActiveGameObj();
+    return g ? `${state.roomCode}:${g.game_index}` : null;
+  }
+  $('btnOverlayClose').addEventListener('click', () => { state.overlayDismissed = overlayKey(); renderGameView(); });
+  $('btnShowResult').addEventListener('click', () => { state.overlayDismissed = null; state.viewPly = null; renderGameView(); });
+  $('btnOverlayHome').addEventListener('click', () => setView('home'));
+
+  // Native window: a save dialog through the pywebview bridge; in a browser: a normal download.
+  function blobToBase64(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result).split(',')[1] || '');
+      reader.onerror = () => reject(reader.error);
+      reader.readAsDataURL(blob);
+    });
+  }
+  async function saveFile(name, blob, okMessage) {
+    const bridge = window.pywebview && window.pywebview.api && window.pywebview.api.save_file;
+    if (!bridge) {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = name;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      showToast(okMessage);
+      return;
+    }
+    try {
+      const res = await window.pywebview.api.save_file(name, await blobToBase64(blob));
+      if (res && res.ok) showToast(`${okMessage} (${res.path})`);
+      else if (res && res.cancelled) showToast('저장을 취소했어요.');
+      else showToast((res && res.error) || '저장하지 못했어요.', true);
+    } catch (err) {
+      showToast('저장하지 못했어요: ' + ((err && err.message) || err), true);
+    }
+  }
+  // Same-origin download links (bridge.py, the .bat launcher) go through the save dialog in the app window.
+  document.addEventListener('click', async (ev) => {
+    const link = ev.target.closest && ev.target.closest('a[download], a[data-save]');
+    if (!link || !(window.pywebview && window.pywebview.api)) return;
+    const href = link.getAttribute('href');
+    if (!href || href === '#') { ev.preventDefault(); return; }
+    const url = new URL(href, window.location.href);
+    if (url.origin !== window.location.origin) return;  // remote links keep the window's own download dialog
+    ev.preventDefault();
+    try {
+      const resp = await fetch(url.pathname + url.search);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const cd = /filename="?([^";]+)"?/i.exec(resp.headers.get('Content-Disposition') || '');
+      const name = cd ? cd[1] : (link.getAttribute('download') || url.pathname.split('/').pop());
+      await saveFile(name, await resp.blob(), '파일을 저장했어요.');
+    } catch (err) {
+      showToast('저장하지 못했어요: ' + ((err && err.message) || err), true);
+    }
+  });
+
   $('btnExportJson').addEventListener('click', () => {
     const r = state.room;
     if (!r || !r.games || !r.games.length) return;
@@ -3495,12 +3747,7 @@
       })),
     }));
     const blob = new Blob([JSON.stringify({ room: r.code, games: cleanGames }, null, 2)], { type: 'application/json' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `omok-games-${r.code || 'match'}.json`;
-    a.click();
-    URL.revokeObjectURL(a.href);
-    showToast('기보 JSON 파일을 저장했습니다.');
+    saveFile(`omok-games-${r.code || 'match'}.json`, blob, '기보를 저장했어요.');
   });
 
   $('chkLossesOnly').addEventListener('change', renderSummaryAndGames);
@@ -3593,7 +3840,7 @@
           $('inviteBannerDesc').textContent = '방장이 [온라인 대전 시작]을 누르면 이 화면에서 바로 관전이 시작됩니다.';
           $('inviteBannerBat').classList.add('hidden');
         } else {
-          const connectedList = [sA.connected ? `Slot A(${sA.name})` : null, sB.connected ? `Slot B(${sB.name})` : null].filter(Boolean);
+          const connectedList = [sA.connected ? `참가자 1(${sA.name})` : null, sB.connected ? `참가자 2(${sB.name})` : null].filter(Boolean);
           const statusNote = connectedList.length ? ` · 현재 연결: ${connectedList.join(', ')}` : '';
           $('inviteBannerTitle').textContent = `온라인 대전에 초대되었습니다 (${r.code}${statusNote})`;
           $('inviteBannerDesc').textContent = "런처(.bat)를 받은 뒤 내 봇(.exe)을 드래그하거나 더블클릭하세요. Windows 'PC 보호' 창이 뜨면 [추가 정보 → 실행]을 누르세요.";
@@ -3650,6 +3897,68 @@
     $('pvBox').textContent = pv.length ? pv.map(p => `(${p[0]},${p[1]})`).join(' → ') : '-';
   }
 
+  function resultReasonText(game) {
+    const total = game.total_moves || (game.moves || []).length;
+    const winKo = game.winner_color === 'BLACK' ? '흑' : (game.winner_color === 'WHITE' ? '백' : '');
+    if (game.reason === 'FIVE_IN_A_ROW') return `${winKo} 5목 완성 · ${total}수`;
+    if (game.reason === 'FORBIDDEN_BLACK') return `${localizeDetail(game.reason, game.detail) || '흑 금수 위반'} · ${total}수`;
+    if (game.reason === 'DRAW') return `판이 가득 찼어요 · ${total}수`;
+    return `${localizeReason(game.reason)} · ${total}수`;
+  }
+
+  function renderResult(game, r, finished, key) {
+    const play = Boolean(r && r.mode === 'human_vs_bot');
+    const overlay = $('resultOverlay');
+    const showOverlay = play && finished && state.overlayDismissed !== key;
+    overlay.classList.toggle('hidden', !showOverlay);
+    $('btnShowResult').classList.toggle('hidden', !(play && finished && state.overlayDismissed === key));
+    $('btnRematch').classList.toggle('hidden', !play);
+    $('btnRematchSwap').classList.toggle('hidden', !play);
+    const badge = $('resultBadge');
+    badge.classList.toggle('hidden', play || !finished);
+    if (!finished) return;
+    const isErrReason = ['CRASH', 'TIMEOUT', 'FORBIDDEN_BLACK', 'INVALID_MOVE'].includes(game.reason);
+    if (play) {
+      const humanWon = game.winner_color && game.winner_color === r.config.human_color;
+      $('resultTitle').textContent = !game.winner_color ? '비겼어요' : (humanWon ? '이겼어요!' : '아쉽게 졌어요');
+      $('resultReason').textContent = resultReasonText(game);
+      overlay.classList.toggle('result-error', Boolean(game.winner_color) && !humanWon && isErrReason);
+      const job = activeReview(), status = reviewStatus(game);
+      const mine = humanSide(game);
+      const missed = (job?.moves || []).filter(m => m.side === mine && MISTAKE_CLASSES.includes(m.classification)).length;
+      $('btnOverlayReview').textContent = status === 'running' ? `복기 준비 중 ${Math.round((job?.progress || 0) * 100)}%`
+        : status === 'done' ? (missed ? `복기하기 · 실수 ${missed}개 발견` : '복기하기 · 큰 실수가 없었어요')
+        : '복기하기';
+      const ad = state.adaptiveState;
+      $('resultNextOpp').textContent = r.config.adaptive && ad
+        ? `지금까지 ${ad.wins}승 ${ad.losses}패 · 다음 상대는 결과에 맞춰 자동으로 골라요.` : '';
+    } else {
+      const winKo = game.winner_color === 'BLACK' ? '흑' : (game.winner_color === 'WHITE' ? '백' : '');
+      badge.className = 'badge ' + (isErrReason ? 'badge-red' : 'badge-blue');
+      badge.textContent = game.winner_name
+        ? `${game.winner_name}${winKo ? `(${winKo})` : ''} 승리 · ${resultReasonText(game)}`
+        : '무승부';
+    }
+  }
+
+  function renderTurnBanner(game, r, finished, total, nextColor) {
+    const banner = $('turnBanner');
+    const mine = humanSide(game);
+    const stoneKo = nextColor === 'BLACK' ? '흑' : '백';
+    let text = '', cls = '';
+    if (finished) {
+      text = mine ? '대국이 끝났어요' : '';
+    } else if (mine) {
+      const myTurn = (mine === 'B') === (nextColor === 'BLACK');
+      text = total === 0 && myTurn ? '흑이 먼저 둬요. 가운데 근처에 둬 보세요.' : (myTurn ? `내 차례예요 · ${stoneKo}` : `상대 차례 · ${stoneKo}`);
+      cls = myTurn ? 'mine' : 'wait';
+    } else {
+      text = `${stoneKo} 차례`;
+    }
+    banner.textContent = text;
+    banner.className = 'turn-banner ' + cls;
+  }
+
   function renderGameView() {
     const r = state.room;
     const game = getActiveGameObj();
@@ -3657,20 +3966,24 @@
 
     $('thinkingBadge').classList.toggle('hidden', !(state.humanBusy || (r && r.bot_thinking)));
     $('btnUndo').classList.toggle('hidden', !(r && r.mode === 'human_vs_bot'));
+    $('gameMetaBadge').classList.toggle('hidden', !(game && r && (r.mode === 'local_bot_vs_bot' || r.mode === 'remote_bot_vs_bot')));
 
     if (!game) {
-      $('blackNameLbl').textContent = '흑 (Black)';
-      $('whiteNameLbl').textContent = '백 (White)';
+      $('blackNameLbl').textContent = '흑';
+      $('whiteNameLbl').textContent = '백';
       $('blackPill').classList.remove('active-turn');
       $('whitePill').classList.remove('active-turn');
-      $('gameMetaBadge').textContent = r ? `Game 0/${r.total_games}` : 'Game 0/0';
-      $('resultBanner').classList.add('hidden');
+      $('resultOverlay').classList.add('hidden');
+      $('resultBadge').classList.add('hidden');
+      $('btnShowResult').classList.add('hidden');
+      $('turnBanner').textContent = '';
+      $('turnBanner').className = 'turn-banner';
       $('plySlider').max = 0;
       $('plySlider').value = 0;
       $('plyLabel').textContent = '0 / 0';
       $('btnBranchHuman').disabled = true;
       $('btnCopyCpp').disabled = true;
-      $('blunderBadge').textContent = '급락 0';
+      $('blunderBadge').classList.add('hidden');
       renderXray(null, 0);
       drawBoard();
       drawEvalGraph();
@@ -3679,10 +3992,18 @@
 
     const total = (game.moves || []).length;
     const ply = getDisplayedPly(game);
+    const finished = isFinishedGame(game);
+    const mine = humanSide(game);
     const bName = game.black_name || game.black || '흑';
     const wName = game.white_name || game.white || '백';
-    $('blackNameLbl').textContent = `${bName} (${game.black_side || '흑'})`;
-    $('whiteNameLbl').textContent = `${wName} (${game.white_side || '백'})`;
+    if (mine) {
+      const botName = state.botLabels[state.roomCode] || '봇';
+      $('blackNameLbl').textContent = `${mine === 'B' ? '나' : botName} · 흑`;
+      $('whiteNameLbl').textContent = `${mine === 'W' ? '나' : botName} · 백`;
+    } else {
+      $('blackNameLbl').textContent = `${bName} · 흑`;
+      $('whiteNameLbl').textContent = `${wName} · 백`;
+    }
 
     const isOngoing = game.status === 'ongoing';
     const nextColor = game.next_stone || (ply % 2 === 0 ? 'BLACK' : 'WHITE');
@@ -3690,32 +4011,16 @@
     $('whitePill').classList.toggle('active-turn', isOngoing && nextColor === 'WHITE');
 
     const opText = game.opening_name ? ` · ${game.opening_name}` : '';
-    $('gameMetaBadge').textContent = `Game ${game.game_index}/${(r && r.total_games) || 1}${opText}`;
+    $('gameMetaBadge').textContent = `${(r && r.total_games) || 1}판 중 ${game.game_index}번째${opText}`;
 
-    if (game.status === 'finished' || game.reason) {
-      const isErrReason = ['CRASH', 'TIMEOUT', 'FORBIDDEN_BLACK', 'INVALID_MOVE'].includes(game.reason);
-      $('resultBanner').classList.remove('hidden');
-      $('resultBanner').classList.toggle('result-error', isErrReason);
-      const winColorKo = game.winner_color === 'BLACK' ? '흑' : (game.winner_color === 'WHITE' ? '백' : '');
-      const winTxt = game.winner_name
-        ? `승자: ${game.winner_name}${winColorKo ? ` (${winColorKo})` : ''}`
-        : '무승부';
-      const detailKo = localizeDetail(game.reason, game.detail);
-      $('resultBannerText').textContent = winTxt + (detailKo ? ` — ${detailKo}` : '');
-      $('resultBannerReason').textContent = localizeReason(game.reason);
-      $('btnRematch').classList.toggle('hidden', !(r && r.mode === 'human_vs_bot'));
-      $('btnRematchSwap').classList.toggle('hidden', !(r && r.mode === 'human_vs_bot'));
-      if (r && r.config && r.config.adaptive) {
-        const doneKey = `${r.code}:${game.game_index}`;
-        if (state._lastAdaptiveRefresh !== doneKey) {
-          state._lastAdaptiveRefresh = doneKey;
-          refreshAdaptiveState();
-        }
+    const key = `${state.roomCode}:${game.game_index}`;
+    renderResult(game, r, finished, key);
+    renderTurnBanner(game, r, finished, total, nextColor);
+    if (finished && r && r.config && r.config.adaptive) {
+      if (state._lastAdaptiveRefresh !== key) {
+        state._lastAdaptiveRefresh = key;
+        refreshAdaptiveState();
       }
-    } else {
-      $('resultBanner').classList.add('hidden');
-      $('btnRematch').classList.add('hidden');
-      $('btnRematchSwap').classList.add('hidden');
     }
 
     $('plySlider').max = total;
@@ -3724,13 +4029,16 @@
     $('btnBranchHuman').disabled = false;
     $('btnCopyCpp').disabled = false;
 
-    const blunders = (game.blunder_turns || []).length;
-    $('blunderBadge').textContent = `급락 ${blunders}`;
-    $('blunderBadge').className = 'badge ' + (blunders > 0 ? 'badge-red' : 'badge-neutral');
+    const job = activeReview();
+    const blunders = reviewBlunders(job).length;
+    $('blunderBadge').classList.toggle('hidden', !(job && job.status === 'done'));
+    $('blunderBadge').textContent = `패착 ${blunders}`;
+    $('blunderBadge').className = 'badge ' + (job && job.status === 'done' ? '' : 'hidden ') + (blunders > 0 ? 'badge-red' : 'badge-neutral');
 
     renderXray(game, ply);
     drawBoard();
     drawEvalGraph();
+    maybeAutoReview(game);
   }
 
   function renderSummaryAndGames() {
@@ -3752,13 +4060,14 @@
         const warnCls = b.warn_turns > 0 ? 'style="color:#fcd34d;font-weight:700;"' : '';
         const maxCls = (r.config.time_limit_ms > 0 && b.max_time_ms > r.config.time_limit_ms)
           ? 'style="color:#fca5a5;font-weight:700;"' : '';
+        const devHide = state.devMode ? '' : ' hidden';
         return `
           <tr>
-            <td><b>${escapeHtml(b.name)}</b> <span class="muted">(${b.side})</span></td>
+            <td><b>${escapeHtml(displayName(b.name))}</b></td>
             <td class="num">${b.wins}-${b.losses}-${b.draws} (${b.win_rate.toFixed(1)}%)</td>
             <td class="num">${b.black_win_rate.toFixed(0)}% / ${b.white_win_rate.toFixed(0)}%</td>
-            <td class="num">${b.avg_time_ms.toFixed(0)} / <span ${maxCls}>${b.max_time_ms.toFixed(0)}</span>ms</td>
-            <td class="num" ${warnCls}>${b.warn_turns}</td>
+            <td class="num dev-only${devHide}">${b.avg_time_ms.toFixed(0)} / <span ${maxCls}>${b.max_time_ms.toFixed(0)}</span>ms</td>
+            <td class="num dev-only${devHide}" ${warnCls}>${b.warn_turns}</td>
           </tr>
         `;
       }).join('');
@@ -3783,14 +4092,15 @@
     listBox.innerHTML = filtered.map(g => {
       const sel = activeObj && state.selectedGameIndex === g.game_index ? ' selected' : '';
       const winColorKo = g.winner_color === 'BLACK' ? '흑' : (g.winner_color === 'WHITE' ? '백' : '');
-      const winLbl = g.winner_name ? `${escapeHtml(g.winner_name)}${winColorKo ? ` (${winColorKo})` : ''}` : '무승부';
+      const winLbl = g.winner_name ? `${escapeHtml(displayName(g.winner_name))}${winColorKo ? ` (${winColorKo})` : ''}` : '무승부';
       const winCls = g.winner === 'A' ? 'badge-green' : (g.winner === 'B' ? 'badge-red' : 'badge-neutral');
-      const blCount = (g.blunder_turns || []).length;
+      const rv = reviewCache.get(JSON.stringify((g.moves || []).map(m => [m.row, m.col])));
+      const blCount = rv && rv.status === 'done' ? reviewBlunders(rv).length : 0;
       return `
         <div class="game-item${sel}" data-gi="${g.game_index}">
           <div>
-            <b>#${g.game_index}</b> ${escapeHtml(g.black)} vs ${escapeHtml(g.white)}
-            <div class="muted" style="font-size:10px;">${g.total_moves}수 · ${escapeHtml(localizeReason(g.reason))}${g.opening_name ? ' · ' + escapeHtml(g.opening_name) : ''}${blCount ? ` · 급락 ${blCount}` : ''}</div>
+            <b>#${g.game_index}</b> ${escapeHtml(displayName(g.black))} vs ${escapeHtml(displayName(g.white))}
+            <div class="muted" style="font-size:11px;">${g.total_moves}수 · ${escapeHtml(localizeReason(g.reason))}${g.opening_name ? ' · ' + escapeHtml(g.opening_name) : ''}${blCount ? ` · 패착 ${blCount}` : ''}</div>
           </div>
           <span class="badge ${winCls}">${winLbl}</span>
         </div>
@@ -3808,6 +4118,13 @@
         renderSummaryAndGames();
       });
     });
+  }
+
+  // Against the bot the human slot is simply "나"; the engine's internal names stay out of the UI.
+  function displayName(name) {
+    if (state.room?.mode !== 'human_vs_bot') return name;
+    if (name === 'Human') return '나';
+    return name === 'AI 봇' ? (state.botLabels[state.roomCode] || '봇') : name;
   }
 
   function escapeHtml(s) {
@@ -3846,8 +4163,8 @@
       state.selectedGameIndex = null;
       state.viewPly = null;
       state.room = await api('POST', `/api/rooms/${state.roomCode}/start`);
+      state.overlayDismissed = null;
       renderAll();
-      showToast('새 판을 시작했습니다.');
     } catch (err) {
       showToast('다시 두기 실패: ' + localizeError(err.message), true);
     }
@@ -3866,10 +4183,12 @@
       state.roomCode = created.code;
       state.selectedGameIndex = null;
       state.viewPly = null;
+      state.overlayDismissed = null;
+      state.botLabels[created.code] = botLabelFor(payload);
       state.room = await api('POST', `/api/rooms/${created.code}/start`);
       renderAll();
       startPolling();
-      showToast(`선후공 교대(${state.humanColor === 'BLACK' ? '흑' : '백'})로 새 판을 시작했습니다.`);
+      showToast(`내 돌을 바꿔서(${state.humanColor === 'BLACK' ? '흑' : '백'}) 새 판을 시작했어요.`);
     } catch (err) {
       showToast('교대 재대국 실패: ' + localizeError(err.message), true);
     }
@@ -3877,13 +4196,11 @@
 
   // PNG Save
   $('btnSavePng').addEventListener('click', () => {
-    const a = document.createElement('a');
-    a.href = boardCanvas.toDataURL('image/png');
     const g = getActiveGameObj();
     const ply = g ? getDisplayedPly(g) : 0;
-    a.download = `omok-board-${state.roomCode || 'view'}-ply${ply}.png`;
-    a.click();
-    showToast('보드 PNG 이미지를 저장했습니다.');
+    boardCanvas.toBlob((blob) => {
+      if (blob) saveFile(`omok-board-${state.roomCode || 'view'}-ply${ply}.png`, blob, '보드 이미지를 저장했어요.');
+    }, 'image/png');
   });
 
   // Record Import (JSON / JSONL) & Drag-and-Drop
@@ -3942,6 +4259,7 @@
       clearInterval(state.pollTimer);
       state.pollTimer = null;
     }
+    if (state.view !== 'replay') setView('replay');
     state.roomCode = fileName.replace(/\.(jsonl|json)$/i, '').slice(0, 16) || 'LOCAL';
     state.room = {
       code: state.roomCode,
@@ -3954,7 +4272,6 @@
     };
     state.selectedGameIndex = normalized[0].game_index;
     state.viewPly = normalized[0].moves.length;
-    if (state.view === 'home' || state.view === 'mybot') setView('replay');
     renderAll();
     showToast(`기보 ${normalized.length}판을 불러왔습니다. (←/→ 키로 복기 가능)`);
   }

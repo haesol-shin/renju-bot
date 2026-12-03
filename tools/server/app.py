@@ -50,6 +50,7 @@ from tools.review import ReviewJobs
 INDEX_HTML_PATH = _SERVER_DIR / "static" / "index.html"
 BRIDGE_PY_PATH = _TOOLS_DIR / "bridge.py"
 EXPERIMENTS_HTML_PATH = _SERVER_DIR / "static" / "experiments.html"
+ICON_SVG_PATH = _SERVER_DIR / "static" / "omok.svg"
 LICENSE_PATH = _REPO_ROOT / "LICENSE"
 
 
@@ -691,6 +692,10 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, exp)
             return
 
+        if path == "/omok.svg" and ICON_SVG_PATH.is_file():
+            self._send_static_file(ICON_SVG_PATH, "image/svg+xml", extra_headers={"Cache-Control": "max-age=86400"})
+            return
+
         if path == "/" or path == "/index.html" or path.startswith("/join/"):
             if not INDEX_HTML_PATH.is_file():
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "index.html not found"})
@@ -988,8 +993,7 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.FORBIDDEN, {"error": "복기는 로컬 요청만 허용됩니다."})
                 return
             try:
-                job = self.omok_server.reviews.start(
-                    body.get("moves"), body.get("analyze_ms", self.omok_server.reviews.DEFAULT_ANALYZE_MS))
+                job = self.omok_server.reviews.start(body.get("moves"))
             except ValueError as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return

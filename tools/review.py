@@ -17,7 +17,7 @@ DEFAULT_SCALE = 2000.0
 CALIBRATION_PATH = Path(__file__).with_name("review_calibration.json")
 # The desktop launcher has no console; keep the analyzer from opening one.
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-LABELS = {"best": "최선", "excellent": "우수", "good": "좋음", "inaccuracy": "부정확", "mistake": "실수", "blunder": "블런더", "forced_blunder": "블런더 확정", "miss": "놓침", "great": "묘수", "book": "정석", "unverified": "판정 보류"}
+LABELS = {"best": "최선", "excellent": "좋은 수", "good": "좋은 수", "inaccuracy": "아쉬운 수", "mistake": "실수", "blunder": "패착", "forced_blunder": "패착", "miss": "놓친 승리", "great": "묘수", "book": "정석", "unverified": "판단 보류"}
 
 
 def score_to_ep(score: float, scale: float = DEFAULT_SCALE) -> float:
@@ -54,7 +54,7 @@ def review_move(row: dict, scale: float = DEFAULT_SCALE) -> dict:
         loss = 0.0  # a lost position or the engine's own choice cannot lose expected points
         played = before
     kind = classify_loss(loss)
-    explanation = "최선수 대비 기대 승점 손실 {:.1f}%".format(loss * 100)
+    explanation = "형세가 {:.1f}%p 나빠졌어요".format(loss * 100)
     if already_lost:
         explanation = "이미 상대의 강제승이 성립한 국면"
     if is_forbidden:
@@ -63,9 +63,9 @@ def review_move(row: dict, scale: float = DEFAULT_SCALE) -> dict:
         kind, explanation = "unverified", "확인한 후보에서 상대의 강제승을 피할 수를 찾지 못함"
         loss = None
     elif row.get("played_allows_forced_loss") and not already_lost and row["played"] != row["best"]:
-        kind, explanation = "forced_blunder", "상대의 VCF/VCT 필승을 허용"
+        kind, explanation = "forced_blunder", "이 수 다음에 상대가 막을 수 없는 공격을 시작할 수 있었어요"
     elif row.get("played_missed_forced_win"):
-        kind, explanation = "miss", "내 VCF/VCT 필승을 놓침"
+        kind, explanation = "miss", "여기서 바로 이길 수 있었어요"
     elif row.get("book"):
         kind, explanation = "book", "검증된 정석 수순"
     elif row["played"] == row["best"] and len(row.get("top", [])) >= 2 and before - score_to_ep(row["top"][1]["score"], scale) >= .2:
@@ -141,13 +141,13 @@ class ReviewJobs:
         self.process: subprocess.Popen | None = None
         self.closed = False
 
-    # Per-phase budget: long enough for the multi-step VCT proofs that decide blunders.
-    DEFAULT_ANALYZE_MS = 500
+    # Fixed node budget, one thread: the same game always yields the same review.
+    # 100k nodes keeps a 40-move review near 25 s on the dev machine.
+    ANALYZE_NODES = 100_000
+    ANALYZE_ARGS = ("--analyze", "--analyze-ms", "30000", "--nodes", str(ANALYZE_NODES), "--threads", "1", "--multipv", "3")
 
-    def start(self, moves: object, analyze_ms: int = DEFAULT_ANALYZE_MS) -> dict:
+    def start(self, moves: object) -> dict:
         moves = validate_moves(moves)
-        if type(analyze_ms) is not int or not 10 <= analyze_ms <= 1650:
-            raise ValueError("analyze_ms는 10~1650 정수여야 합니다.")
         with self.lock:
             if self.closed or any(j["status"] == "running" for j in self.jobs.values()):
                 raise RuntimeError("다른 복기가 진행 중입니다.")
@@ -156,7 +156,7 @@ class ReviewJobs:
             ident = uuid.uuid4().hex
             job = {"id": ident, "status": "running", "completed": 0, "total": len(moves), "progress": 0, "moves": [], "summary": {}}
             self.jobs[ident] = job
-        threading.Thread(target=self._run, args=(ident, moves, analyze_ms), daemon=True).start()
+        threading.Thread(target=self._run, args=(ident, moves), daemon=True).start()
         return self.get(ident)
 
     def get(self, ident: str) -> dict | None:
@@ -164,7 +164,7 @@ class ReviewJobs:
             job = self.jobs.get(ident)
             return json.loads(json.dumps(job)) if job else None
 
-    def _run(self, ident: str, moves: list, ms: int) -> None:
+    def _run(self, ident: str, moves: list) -> None:
         proc = None
         timer = None
         try:
@@ -172,9 +172,9 @@ class ReviewJobs:
             with self.lock:
                 if self.closed:
                     raise RuntimeError("서버가 종료되었습니다.")
-                proc = subprocess.Popen([*self.command, "--analyze", "--analyze-ms", str(ms), "--multipv", "3"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8", creationflags=NO_WINDOW)
+                proc = subprocess.Popen([*self.command, *self.ANALYZE_ARGS], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8", creationflags=NO_WINDOW)
                 self.process = proc
-            timeout_s = max(30.0, 20.0 + len(moves) * (ms / 1000.0 * 7.0 + 2.0))
+            timeout_s = max(60.0, 30.0 + len(moves) * 5.0)
             timer = threading.Timer(timeout_s, proc.kill)
             timer.daemon = True
             timer.start()
