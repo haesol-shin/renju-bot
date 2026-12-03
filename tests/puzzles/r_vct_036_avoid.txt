@@ -1,0 +1,7 @@
+# Mined from rapfi-1000-1.jsonl, game 4, ply 21 (allowed_vct).
+# Verified vct in 15 ply; unrefuted alternative: 2,11.
+name: r_vct_036_avoid
+type: avoid
+expect: known-fail
+moves: 7,7 6,7 9,8 4,9 4,8 3,8 7,6 5,10 6,11 3,10 6,5 8,7 7,8 7,9 7,5 7,4 9,5 8,5 8,6 6,8 10,8
+bad: 9,7
