@@ -213,12 +213,10 @@ void fillReports(MoveAnalysis& result, const RootTrace& trace, const Board& posi
 }  // namespace
 
 GameAnalyzer::GameAnalyzer(const BotConfig& config)
-    : config_(config), win_(config.ruleConfig), renju_(config.ruleConfig),
-      tactics_(win_, renju_),
-      strategy_(StrategyFactory::create("vcf", EngineDeps{win_, renju_}, config_)) {}
+    : config_(config), win_(config.ruleConfig), renju_(config.ruleConfig) {}
 
-SearchResult GameAnalyzer::search(const Board& board, Stone side, int milliseconds,
-                                  RootTrace* trace, int nodeDivisor) {
+SearchResult GameAnalyzer::search(IMoveStrategy& strategy, const Board& board, Stone side,
+                                  int milliseconds, RootTrace* trace, int nodeDivisor) {
     SearchContext context{};
     context.turnStart = Clock::now();
     context.hardTimeMs = milliseconds;
@@ -237,12 +235,12 @@ SearchResult GameAnalyzer::search(const Board& board, Stone side, int millisecon
     context.enableBook = false;  // Book scores are not evaluations.
     context.enableVcf = true;
     context.rootTrace = trace;
-    return strategy_->chooseMove(board, side, context);
+    return strategy.chooseMove(board, side, context);
 }
 
-VcfResult GameAnalyzer::prove(Board& board, Stone attacker, bool* viaVct) {
+VcfResult GameAnalyzer::prove(VcfSearcher& tactics, Board& board, Stone attacker, bool* viaVct) {
     if (viaVct) *viaVct = false;
-    tactics_.newTurn();
+    tactics.newTurn();
     VcfLimits limits{};
     const auto start = Clock::now();
     limits.maxPlies = VcfSearcher::kMaxVcfPlies;
@@ -252,19 +250,19 @@ VcfResult GameAnalyzer::prove(Board& board, Stone attacker, bool* viaVct) {
         // No deadline: the node caps below bound both proofs (VCT gets the larger share).
         limits.deadline = TimePoint{};
         limits.maxNodes = std::max<std::uint64_t>(1ULL, config_.maxNodes / 5);
-        auto proof = tactics_.findWinningVcf(board, attacker, limits);
+        auto proof = tactics.findWinningVcf(board, attacker, limits);
         if (proof.found) return proof;
         if (viaVct) *viaVct = true;
         limits.maxNodes = config_.maxNodes;
-        return tactics_.findWinningVctInPlace(board, attacker, {}, limits);
+        return tactics.findWinningVctInPlace(board, attacker, {}, limits);
     }
     // Leave most of the proof allowance for multi-step threats, not VCF alone.
     limits.deadline = start + std::chrono::milliseconds(std::max(1, config_.analyzeMs / 5));
-    auto proof = tactics_.findWinningVcf(board, attacker, limits);
+    auto proof = tactics.findWinningVcf(board, attacker, limits);
     if (proof.found) return proof;
     if (viaVct) *viaVct = true;
     limits.deadline = start + std::chrono::milliseconds(config_.analyzeMs);
-    return tactics_.findWinningVctInPlace(board, attacker, {}, limits);
+    return tactics.findWinningVctInPlace(board, attacker, {}, limits);
 }
 
 MoveAnalysis GameAnalyzer::analyze(const Board& position, Stone side, Move played,
@@ -279,7 +277,10 @@ MoveAnalysis GameAnalyzer::analyze(const Board& position, Stone side, Move playe
     result.book = book_.choose(position, side, renju_) == played;
     Board board = position;
     RootTrace trace;
-    const auto before = search(board, side, config_.analyzeMs, &trace);
+    // Keep the same order and allowances within a ply, without warming the next ply.
+    auto strategy = StrategyFactory::create("vcf", EngineDeps{win_, renju_}, config_);
+    VcfSearcher tactics(win_, renju_);
+    const auto before = search(*strategy, board, side, config_.analyzeMs, &trace);
     result.rawBest = before.move;
     result.rawBestScore = before.stats.score;
     result.searchDepth = before.stats.depth;
@@ -290,7 +291,7 @@ MoveAnalysis GameAnalyzer::analyze(const Board& position, Stone side, Move playe
     if (result.top.empty() && result.best.isValid()) {
         result.top.push_back({result.best, result.scoreBefore});
     }
-    const auto winning = prove(board, side);
+    const auto winning = prove(tactics, board, side);
     if (winning.found) {
         result.forced = "win";
         result.forcedLen = std::max(1, static_cast<int>(winning.pv.size()));
@@ -307,12 +308,12 @@ MoveAnalysis GameAnalyzer::analyze(const Board& position, Stone side, Move playe
         // the only possible defense. If even that defense fails, the loss is proved.
         const Stone opp = opposite(side);
         Move block, ownWin, secondWin;
-        if (tactics_.hasImmediateWin(board, opp, block) &&
-            !tactics_.hasImmediateWin(board, side, ownWin)) {
+        if (tactics.hasImmediateWin(board, opp, block) &&
+            !tactics.hasImmediateWin(board, side, ownWin)) {
             bool forcedLoss = renju_.isForbidden(board, block, side);
             if (!forcedLoss) {
                 board.makeMove(block, side);
-                forcedLoss = tactics_.hasImmediateWin(board, opp, secondWin);
+                forcedLoss = tactics.hasImmediateWin(board, opp, secondWin);
                 board.unmakeMove();
             }
             if (forcedLoss) {
@@ -338,10 +339,10 @@ MoveAnalysis GameAnalyzer::analyze(const Board& position, Stone side, Move playe
         result.scorePlayed = 0;
     } else {
         const Stone opp = opposite(side);
-        const auto after = search(board, opp, std::max(1, config_.analyzeMs / 4), nullptr, 4);
+        const auto after = search(*strategy, board, opp, std::max(1, config_.analyzeMs / 4), nullptr, 4);
         result.scorePlayed = -after.stats.score;
         bool replyViaVct = false;
-        const auto reply = prove(board, opp, &replyViaVct);
+        const auto reply = prove(tactics, board, opp, &replyViaVct);
         result.playedAllowsForcedLoss = reply.found;
         if (reply.found) {
             result.replyKind = replyViaVct ? "vct" : "vcf";
@@ -360,7 +361,7 @@ MoveAnalysis GameAnalyzer::analyze(const Board& position, Stone side, Move playe
                 if (win_.checkWin(afterOpp, after.move, opp)) {
                     result.playedMissedForcedWin = true;
                 } else {
-                    const auto stillWinning = prove(afterOpp, side);
+                    const auto stillWinning = prove(tactics, afterOpp, side);
                     result.playedMissedForcedWin = !stillWinning.found;
                     if (stillWinning.found) {
                         result.scorePlayed = std::max(result.scorePlayed, mateScore(stillWinning));
@@ -385,7 +386,7 @@ MoveAnalysis GameAnalyzer::analyze(const Board& position, Stone side, Move playe
                 Board alternative = position;
                 alternative.makeMove(m, side);
                 if (win_.checkWin(alternative, m, side) ||
-                    !prove(alternative, opp).found) {
+                    !prove(tactics, alternative, opp).found) {
                     safeAlternative = m;
                     safeAlternativeScore = candidate.score;
                     break;
@@ -446,7 +447,9 @@ bool parseAnalysisRequest(std::string_view json, std::vector<Move>& moves,
         do {
             Move move{};
             if (!reader.take('[') || !reader.number(move.r) || !reader.take(',') ||
-                !reader.number(move.c) || !reader.take(']') || !move.isValid()) return false;
+                !reader.number(move.c) || !reader.take(']')) return false;
+            if (sequential && move == Move{-1, -1}) return reader.take(']');
+            if (!move.isValid()) return false;
             if (sequential) {
                 if (!validation.makeMove(move, side)) return false;
                 side = opposite(side);

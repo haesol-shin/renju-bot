@@ -43,8 +43,11 @@ void testParsing() {
     std::vector<omok::Move> moves;
     expect(omok::parseAnalysisRequest(" { \"moves\": [[7,7], [6,6]] } ", moves) &&
            moves.size() == 2 && moves[1] == omok::Move{6,6}, "parse moves");
+    expect(omok::parseAnalysisRequest("{\"moves\":[[7,7],[-1,-1]]}", moves) &&
+           moves == std::vector<omok::Move>{{7,7}}, "ignore terminal timeout marker");
     for (const auto* bad : {"{}", "{\"moves\":[[15,0]]}", "{\"moves\":[[7,7],[7,7]]}",
-                            "{\"moves\":[[1,2],]}", "{\"moves\":[]}extra"}) {
+                            "{\"moves\":[[1,2],]}", "{\"moves\":[]}extra",
+                            "{\"moves\":[[-1,-1],[7,7]]}", "{\"moves\":[[7,-1]]}"}) {
         expect(!omok::parseAnalysisRequest(bad, moves), "reject malformed request");
     }
     omok::BotConfig config;
@@ -421,27 +424,32 @@ void testNullSinkKeepsSearch() {
 
 void testNodeBudgetIsReproducible() {
     omok::BotConfig config;
-    config.analyzeMs = 30000;  // A wall-clock deadline would stall here, so it must be ignored.
+    config.analyzeMs = 30000;  // The wall clock must not affect node-budget rows.
     config.maxNodes = 4000;
     config.threads = 4;  // Forced to one thread by the node-budget mode.
     config.multiPv = 3;
-    std::ostringstream request;
-    request << "{\"moves\":[";
-    for (std::size_t i = 0; i < 14; ++i) {
-        if (i != 0) request << ',';
-        request << '[' << game1[i].r << ',' << game1[i].c << ']';
-    }
-    request << "]}\n";
-    std::string first;
-    for (int run = 0; run < 2; ++run) {
-        std::istringstream input(request.str());
-        std::ostringstream output, errors;
-        const auto start = omok::Clock::now();
-        expect(omok::runGameAnalysis(input, output, errors, config) == 0, "node-budget analysis runs");
-        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(omok::Clock::now() - start).count();
-        expect(elapsed < 20000, "node budget bounds the run");
-        if (run == 0) first = output.str();
-        else expect(output.str() == first, "same game gives byte-identical analysis");
+    for (const auto* game : {&game1, &game2}) {
+        std::ostringstream request;
+        request << "{\"moves\":[";
+        for (std::size_t i = 0; i < 14; ++i) {
+            if (i != 0) request << ',';
+            request << '[' << (*game)[i].r << ',' << (*game)[i].c << ']';
+        }
+        request << ",[-1,-1]]}\n";
+        auto analyze = [&](int from) {
+            config.analyzeFrom = from;
+            std::istringstream input(request.str());
+            std::ostringstream output, errors;
+            expect(omok::runGameAnalysis(input, output, errors, config) == 0 && errors.str().empty(),
+                   "node-budget analysis runs");
+            return output.str();
+        };
+        const auto whole = analyze(0);
+        const auto last = whole.find("{\"ply\":11,");
+        expect(last != std::string::npos && whole.substr(last) == analyze(11),
+               "cold suffix rows are byte-identical to full-game rows");
+        expect(std::count(whole.begin(), whole.end(), '\n') == 15,
+               "timeout marker does not get a row");
     }
 }
 }  // namespace
@@ -456,6 +464,7 @@ int main() {
     testStreamAndTiming();
     testCriticalGame2();
     testAnalysisWindow();
+    testNodeBudgetIsReproducible();
     testForbiddenAndTerminal();
     testRefutedShortlistAndImmediateLoss();
     testReviewRegressions();

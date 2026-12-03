@@ -1,7 +1,6 @@
 #pragma once
 
 #include <iosfwd>
-#include <memory>
 #include <string_view>
 #include <vector>
 
@@ -73,20 +72,19 @@ public:
 private:
     // With --nodes N the analysis is reproducible: one thread, node caps, no wall clock.
     bool deterministic() const noexcept { return config_.maxNodes > 0ULL; }
-    SearchResult search(const Board& board, Stone side, int milliseconds,
+    SearchResult search(IMoveStrategy& strategy, const Board& board, Stone side, int milliseconds,
                         RootTrace* trace = nullptr, int nodeDivisor = 1);
-    VcfResult prove(Board& board, Stone attacker, bool* viaVct = nullptr);
+    VcfResult prove(VcfSearcher& tactics, Board& board, Stone attacker, bool* viaVct = nullptr);
 
     BotConfig config_;
     WinChecker win_;
     RenjuRuleChecker renju_;
-    VcfSearcher tactics_;
     OpeningBook book_;
-    std::unique_ptr<IMoveStrategy> strategy_;
 };
 
 // Accepts {"moves":[[r,c],...]} with an optional "probe":[[r,c],...] in either key order.
 // Probe cells are diagnosed at every analyzed ply; occupied ones are reported as such.
+// A final [-1,-1] timeout marker is not included in moves or ply numbering.
 bool parseAnalysisRequest(std::string_view json, std::vector<Move>& moves,
                           std::vector<Move>* probes = nullptr);
 void writeMoveAnalysis(std::ostream& out, const MoveAnalysis& analysis);
