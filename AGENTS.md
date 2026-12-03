@@ -61,6 +61,7 @@ renju-bot/
     ├── bridge.py
     ├── ladder.py
     ├── mine_losses.py
+    ├── oracle_diff.py
     ├── pbrain.py
     ├── renju_referee.py
     ├── rapfi_report.py

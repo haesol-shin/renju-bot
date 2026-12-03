@@ -163,6 +163,23 @@ The Rapfi workflow runs this per level and uploads `loss-mining-<ms>` artifacts.
 `tests/puzzles/` only after a manual review. Mined games are for regression puzzles and diagnosis, never for
 fitting engine parameters.
 
+### Diagnosing a disagreement
+
+`--analyze` rows also describe how the root search treated the played move, its raw choice (`raw_best`,
+before any proof or safe-alternative substitution), and cells listed in an optional request field,
+`{"moves":[...],"probe":[[r,c],...]}`. `multipv` reports how many moves were requested, returned and
+actually scored (`scored` = scored at the final depth, `scored_any` = scored at some depth); the search keeps
+at most 5 ranked moves, so `returned` can be below `--multipv`. Each entry of `moves` has a `status`
+(`not_generated`, `cut_cap` for the 28-move root cap, `filtered`, `unsearched`, `shallow`, `full`,
+`shortcut`, `occupied`), `rank`, `score`, `depth`, and `features`: own threats created and opponent threats
+removed per direction (five, flex4, block4, flex3, block3, flex2), 4-3 / 3-3 / 4-4 flags, Black forbidden type,
+and distance to the last two stones. A `full` score at a fail-low is an upper bound.
+
+`tools/oracle_diff.py` asks a local Rapfi for its move (`--rapfi-ms`, one thread) at mined positions, probes it
+through `--analyze`, and writes `diag.md` and `diag.jsonl` with each disagreement classed as not generated or
+cut (a), searched shallow (b), searched fully but ranked low (c), or the same move (d). Run it with an output
+directory outside the repository. It states hypotheses about features only; it never produces engine weights.
+
 ## License
 
 MIT License. See [LICENSE](LICENSE) for details.
