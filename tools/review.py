@@ -15,6 +15,8 @@ from collections import Counter
 
 DEFAULT_SCALE = 2000.0
 CALIBRATION_PATH = Path(__file__).with_name("review_calibration.json")
+# The desktop launcher has no console; keep the analyzer from opening one.
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 LABELS = {"best": "최선", "excellent": "우수", "good": "좋음", "inaccuracy": "부정확", "mistake": "실수", "blunder": "블런더", "forced_blunder": "블런더 확정", "miss": "놓침", "great": "묘수", "book": "정석", "unverified": "판정 보류"}
 
 
@@ -170,7 +172,7 @@ class ReviewJobs:
             with self.lock:
                 if self.closed:
                     raise RuntimeError("서버가 종료되었습니다.")
-                proc = subprocess.Popen([*self.command, "--analyze", "--analyze-ms", str(ms), "--multipv", "3"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8")
+                proc = subprocess.Popen([*self.command, "--analyze", "--analyze-ms", str(ms), "--multipv", "3"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8", creationflags=NO_WINDOW)
                 self.process = proc
             timeout_s = max(30.0, 20.0 + len(moves) * (ms / 1000.0 * 7.0 + 2.0))
             timer = threading.Timer(timeout_s, proc.kill)

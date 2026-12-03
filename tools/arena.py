@@ -78,6 +78,9 @@ DEFAULT_BLUNDER_THRESHOLD = 300.0
 DEFAULT_OPENINGS_FILE: str = str(
     Path(__file__).resolve().parent / "openings" / "balanced.txt"
 )
+# The desktop launcher has no console, so each console child (bots, taskkill)
+# would otherwise open its own window.
+NO_WINDOW: int = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 
 
 def load_openings_file(path: str | Path) -> list[Opening]:
@@ -207,6 +210,7 @@ class BotProcess:
             encoding="utf-8",
             errors="replace",
             bufsize=1,
+            creationflags=NO_WINDOW,
         )
 
         self._stdout_thread = threading.Thread(
@@ -417,6 +421,7 @@ class BotProcess:
                     stderr=subprocess.DEVNULL,
                     timeout=3.0,
                     check=False,
+                    creationflags=NO_WINDOW,
                 )
             except (OSError, subprocess.SubprocessError):
                 pass
@@ -1664,7 +1669,8 @@ def _bot_supports(executable: str, option: tuple[str, ...]) -> bool:
     if key not in _FLAG_SUPPORT:
         try:
             proc = subprocess.run(
-                [executable, *option], input="", capture_output=True, text=True, timeout=10
+                [executable, *option], input="", capture_output=True, text=True, timeout=10,
+                creationflags=NO_WINDOW,
             )
             combined = (proc.stdout + proc.stderr).lower()
             _FLAG_SUPPORT[key] = proc.returncode == 0 and "unknown option" not in combined

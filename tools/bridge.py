@@ -302,6 +302,7 @@ class LocalBotProcess:
                     stderr=subprocess.DEVNULL,
                     timeout=3.0,
                     check=False,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
             except (OSError, subprocess.SubprocessError):
                 pass
