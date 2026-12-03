@@ -24,6 +24,9 @@ static constexpr bool kEnableLeafVcf = false;
 static constexpr bool kEnablePassThreatGating = false;
 static constexpr bool kEnableRootSafetyFilter = false;
 static constexpr bool kEnablePostVerification = false;
+static constexpr bool kEnableDecisionDefense = true;
+static constexpr bool kDefenseGuardOnVct = true;
+static constexpr bool kDefenseCheckVct = true;
 
 namespace {
 
@@ -2540,6 +2543,103 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
     std::array<int, kBoardCells> prevRootEstimate{};
     std::array<bool, kBoardCells> hasPrevRootEstimate{};
 
+    // Decision-time defence: zero work unless the pass probe flagged an opponent VCF/VCT. Only
+    // proven losses are overruled; an aborted or unaffordable check leaves the move in.
+    enum : std::uint8_t { kVerdictUnknown = 0, kVerdictSafe = 1, kVerdictLost = 2 };
+    const bool defenseGuard = kEnableDecisionDefense && mainWorker_.enableVcf &&
+                              totalVcfBudgetMs > 0 &&
+                              (opponentHadVcf || (kDefenseGuardOnVct && opponentHadVct));
+    std::array<std::uint8_t, kBoardCells> defenseVerdict{};
+    std::uint64_t defenseNodesLeft = capStageNodes(kDefensePoolNodes);
+    std::int64_t defensePoolUs = -1;  // Sized from the time left at the first check.
+    std::int64_t defenseSpentUs = 0;
+    auto microsBetween = [](TimePoint a, TimePoint b) noexcept {
+        return std::chrono::duration_cast<std::chrono::microseconds>(b - a).count();
+    };
+    auto defenseCheck = [&](Move m, TimePoint limit) -> std::uint8_t {
+        std::uint8_t& verdict = defenseVerdict[cellIndex(m)];
+        if (verdict != kVerdictUnknown) {
+            return verdict;
+        }
+        const TimePoint now = Clock::now();
+        TimePoint deadline = limit;
+        if (ctx.useTimeLimit) {
+            if (defensePoolUs < 0) {
+                defensePoolUs = std::clamp<std::int64_t>(
+                    microsBetween(now, limit) / kDefensePoolShare, 0,
+                    static_cast<std::int64_t>(kDefensePoolCapMs) * 1000);
+            }
+            // One unresolved check must not drain the pool: later candidates may be lost at once.
+            const std::int64_t poolLeftUs = std::max<std::int64_t>(0, defensePoolUs - defenseSpentUs);
+            const std::int64_t checkUs =
+                std::min(poolLeftUs, std::max<std::int64_t>(defensePoolUs / kDefenseCheckShare, 5000));
+            deadline = std::min(limit, now + std::chrono::microseconds(checkUs));
+        }
+        if (defenseNodesLeft == 0ULL || now >= deadline) {
+            return kVerdictUnknown;
+        }
+        if constexpr (kDefenseCheckVct) {
+            buildOppVctHints();
+        }
+        const OpponentProofResult proof = proveOpponentWinAfterMove(
+            work, sideToMove, m, /*checkVcf=*/true, /*checkVct=*/kDefenseCheckVct,
+            kDefenseVcfMaxPlies, std::min(defenseNodesLeft, kDefenseVcfMaxNodes), 12,
+            kPostVerifyVctDepth, std::min(defenseNodesLeft, kDefenseVctMaxNodes), deadline,
+            oppVctHints);
+        mainWorker_.nodes += proof.nodes;
+        defenseNodesLeft -= std::min(defenseNodesLeft, proof.nodes);
+        defenseSpentUs += microsBetween(now, Clock::now());
+        verdict = proof.provenLoss ? kVerdictLost : kVerdictSafe;
+        return verdict;
+    };
+    auto settleDefense = [&](TimePoint limit) {
+        if (!defenseGuard || completedScore >= kMateThreshold ||
+            !isLegalMove(work, completedMove, sideToMove) ||
+            defenseCheck(completedMove, limit) != kVerdictLost) {
+            return;
+        }
+        Move replacement = kInvalidMove;
+        int tried = 0;
+        auto consider = [&](Move m) {
+            if (replacement.isValid() || m == completedMove || tried >= kDefenseMaxReplacements ||
+                defenseVerdict[cellIndex(m)] == kVerdictLost || !isLegalMove(work, m, sideToMove)) {
+                return;
+            }
+            ++tried;
+            if (defenseCheck(m, limit) != kVerdictLost) {
+                replacement = m;
+            }
+        };
+        for (const ScoredMove& sm : completedTopMoves) {
+            consider(sm.move);
+        }
+        for (const Move m : rootOrder) {
+            consider(m);
+        }
+        if (!replacement.isValid()) {
+            return;
+        }
+        const std::size_t ci = cellIndex(replacement);
+        completedMove = replacement;
+        completedPv = {replacement};
+        if (hasPrevRootEstimate[ci]) {
+            completedScore = prevRootEstimate[ci];
+        }
+        const auto topIt = std::find_if(completedTopMoves.begin(), completedTopMoves.end(),
+                                        [&](const ScoredMove& sm) { return sm.move == replacement; });
+        if (topIt != completedTopMoves.end()) {
+            std::rotate(completedTopMoves.begin(), topIt, topIt + 1);
+        } else {
+            completedTopMoves.insert(completedTopMoves.begin(), ScoredMove{replacement, completedScore});
+        }
+        // Later iterations skip proven losses (a replacement exists, so some move remains).
+        std::erase_if(rootOrder, [&](Move m) { return defenseVerdict[cellIndex(m)] == kVerdictLost; });
+        const auto rootIt = std::find(rootOrder.begin(), rootOrder.end(), replacement);
+        if (rootIt != rootOrder.end()) {
+            std::rotate(rootOrder.begin(), rootIt, rootIt + 1);
+        }
+    };
+
     if (skipIterativeDeepening) {
         const Move m = completedMove;
         if (work.makeMove(m, sideToMove)) {
@@ -2755,6 +2855,10 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
                 }
                 rootOrder = std::move(nextOrder);
             }
+        }
+
+        if (depth >= kDefenseMinDepth) {
+            settleDefense(idHardDeadline);
         }
 
         if (completedScore >= kMateThreshold ||
@@ -2975,6 +3079,13 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
 
     if (!isLegalMove(work, completedMove, sideToMove)) {
         completedMove = candidates.front();
+    }
+
+    // Settle the final move too: partial iterations and the helper vote can change it after the
+    // last in-search check. Whatever the pool has left is all it may use.
+    if (defenseGuard) {
+        const TimePoint finalLimit = turnHardDeadline - std::chrono::milliseconds(kHardSafetyGuardMs);
+        settleDefense(finalLimit);
     }
 
     // 5. Final-Move Post-Verification (reserved budget <= postVerifyDeadline).
