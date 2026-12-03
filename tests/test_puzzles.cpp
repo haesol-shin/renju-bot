@@ -10,6 +10,7 @@
 //   moves:  r,c r,c ...            (alternating, Black first; side to move follows parity)
 //   good:   r,c ...                (win)
 //   bad:    r,c ...                (avoid)
+//   refute-vcf: true               (avoid; every bad move must allow VCF, the chosen move must not)
 //
 // Usage: test_puzzles [--nodes N | --production-clock [--hard MS] [--soft MS]]
 //                     [--dir D] [--filter SUBSTR] [--tt MB] [--threads N]
@@ -33,6 +34,7 @@
 #include "omok/board.hpp"
 #include "omok/renju_rule_checker.hpp"
 #include "omok/strategy_factory.hpp"
+#include "omok/vcf_search.hpp"
 #include "omok/win_checker.hpp"
 
 #ifndef PUZZLE_DIR
@@ -49,6 +51,7 @@ struct Puzzle {
     std::string name;
     std::string type;
     bool knownFail = false;
+    bool refuteVcf = false;
     std::vector<Move> moves;
     std::vector<Move> good;
     std::vector<Move> bad;
@@ -116,6 +119,8 @@ bool loadPuzzle(const std::filesystem::path& path, Puzzle& p) {
             ok = parseMoves(val, p.good) && ok;
         } else if (key == "bad") {
             ok = parseMoves(val, p.bad) && ok;
+        } else if (key == "refute-vcf" && val == "true") {
+            p.refuteVcf = true;
         } else {
             ok = false;
         }
@@ -123,6 +128,7 @@ bool loadPuzzle(const std::filesystem::path& path, Puzzle& p) {
     const bool typeOk = p.type == "win" || p.type == "avoid" || p.type == "forbidden";
     if (p.type == "win" && p.good.empty()) ok = false;
     if (p.type == "avoid" && p.bad.empty()) ok = false;
+    if (p.refuteVcf && p.type != "avoid") ok = false;
     return ok && typeOk;
 }
 
@@ -269,6 +275,23 @@ int main(int argc, char** argv) {
                            !renju.isForbidden(board, res.move, side);
         bool ok = legal && (p.type != "win" || contains(p.good, res.move)) &&
                   (p.type != "avoid" || !contains(p.bad, res.move));
+        if (ok && p.refuteVcf) {
+            omok::VcfSearcher solver(win, renju);
+            const omok::VcfLimits limits{omok::VcfSearcher::kMaxVcfPlies, {}, 1000000ULL};
+            auto opponentProofAfter = [&](Move m) {
+                solver.newTurn();
+                board.makeMove(m, side);
+                const auto proof = solver.findWinningVcfInPlace(board, omok::opposite(side), limits);
+                board.unmakeMove();
+                return proof;
+            };
+            const auto chosenProof = opponentProofAfter(res.move);
+            ok = !chosenProof.found && !chosenProof.nodeLimitHit;
+            for (const Move m : p.bad) {
+                ok = ok && board.isEmpty(m) && !renju.isForbidden(board, m, side) &&
+                     opponentProofAfter(m).found;
+            }
+        }
         const bool overTime = productionClock && ms > hardMs + 150;
         if (overTime) ok = false;
 
