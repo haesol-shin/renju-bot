@@ -847,8 +847,8 @@ class MatchServerIntegrationTests(unittest.TestCase):
     # ------------------------------------------------------------------
     # 8. Embedded Bridge API: Two Local Servers + Built-in C++ Engine
     # ------------------------------------------------------------------
+    @staticmethod
     def _http_json_url(
-        self,
         base_url: str,
         method: str,
         path: str,
@@ -1396,16 +1396,28 @@ class ReviewIntegrationTests(unittest.TestCase):
         from tools.review import ReviewJobs
         source = '''
 import json, sys
+from pathlib import Path
+import time
+first = int(sys.argv[sys.argv.index("--analyze-from") + 1])
+assert sys.argv[sys.argv.index("--nodes") + 1] == "100000"
+assert sys.argv[sys.argv.index("--threads") + 1] == "1"
 moves=json.loads(sys.stdin.readline())['moves']
-for i,m in enumerate(moves):
+if first == 0:
+    gate = Path(sys.argv[1])
+    while not gate.exists():
+        time.sleep(.01)
+for i in range(first, len(moves)):
+ m = moves[i]
  print(json.dumps(dict(ply=i,side='B' if i%2==0 else 'W',played=m,best=m,top=[dict(move=m,score=0)],score_before=0,score_played=0,forced='none',forced_len=0,played_allows_forced_loss=False,played_missed_forced_win=False,book=i==0)),flush=True)
 print('{"done":true}',flush=True)
 '''
         with tempfile.TemporaryDirectory() as td:
             stub = Path(td)/'analyze.py'
             stub.write_text(source, encoding='utf-8')
+            gate = Path(td) / "release-first-ply"
             server = create_server(port=0, quiet=True, bots_upload_dir=Path(td)/'bots', extra_bot_dirs=[])
-            server.reviews = ReviewJobs([sys.executable, str(stub)])
+            with mock.patch("tools.review.available_cores", return_value=3):
+                server.reviews = ReviewJobs([sys.executable, str(stub), str(gate)])
             th = threading.Thread(target=server.serve_forever, daemon=True)
             th.start()
             base = 'http://127.0.0.1:' + str(server.server_address[1])
@@ -1414,11 +1426,20 @@ print('{"done":true}',flush=True)
                 with urllib.request.urlopen(req, timeout=3) as response:
                     return json.load(response)
             try:
-                job = request('/api/review', {'moves':[[7,7],[7,8]]})
+                job = request('/api/review', {'moves':[[7,7],[7,8],[-1,-1]]})
+                self.assertEqual(job['total'], 2)
+                self.assertEqual(job['completed'], len(job['moves']))
+                # The second process finishes while the first cannot publish.
+                with server.reviews.cv:
+                    self.assertTrue(server.reviews.cv.wait_for(lambda: bool(server.reviews._cache), timeout=5))
+                waiting = request('/api/review/'+job['id'])
+                self.assertEqual((waiting['status'], waiting['completed'], waiting['moves']), ('running', 0, []))
+                gate.touch()
                 deadline = time.monotonic()+5
                 while job['status'] == 'running' and time.monotonic() < deadline:
                     time.sleep(.02)
                     job = request('/api/review/'+job['id'])
+                    self.assertEqual([row['ply'] for row in job['moves']], list(range(job['completed'])))
                 self.assertEqual(job['status'], 'done', job)
                 self.assertEqual(job['progress'], 1)
                 self.assertEqual(job['summary']['B']['accuracy'], 100)
@@ -1436,43 +1457,93 @@ print('{"done":true}',flush=True)
                 server.server_close()
                 th.join(timeout=2)
 
-    def test_review_runs_single_threaded_on_a_node_budget_and_is_repeatable(self):
-        from tools.review import ReviewJobs
-        # The stub is time-dependent (random) unless it is given the node budget, like the real analyzer.
-        source = '''
-import json, random, sys, time
-args = sys.argv[1:]
-with open(args[0], "a", encoding="utf-8") as log:
-    log.write(" ".join(args[1:]) + "\\n")
-deterministic = "--nodes" in args and args[args.index("--threads") + 1] == "1" if "--threads" in args else False
-rng = random.Random(0) if deterministic else random.Random(time.time_ns())
-moves = json.loads(sys.stdin.readline())["moves"]
-for i, m in enumerate(moves):
-    score = rng.randint(-300, 300)
-    print(json.dumps(dict(ply=i, side="B" if i % 2 == 0 else "W", played=m, best=m, top=[dict(move=m, score=score)], score_before=score, score_played=score - rng.randint(0, 900), forced="none", forced_len=0, played_allows_forced_loss=False, played_missed_forced_win=False, book=False)), flush=True)
-print('{"done":true}', flush=True)
-'''
-        moves = [[7, 7], [7, 8], [8, 8], [6, 6], [9, 9], [5, 5]]
+    def test_timeout_reason_survives_and_preanalysis_is_opt_in(self):
         with tempfile.TemporaryDirectory() as td:
-            stub, log = Path(td) / "analyze.py", Path(td) / "args.log"
-            stub.write_text(source, encoding="utf-8")
-            results = []
-            for _ in range(2):
-                jobs = ReviewJobs([sys.executable, str(stub), str(log)])
-                job = jobs.start(moves)
-                deadline = time.monotonic() + 10
-                while job["status"] == "running" and time.monotonic() < deadline:
-                    time.sleep(.02)
-                    job = jobs.get(job["id"])
-                self.assertEqual(job["status"], "done", job)
-                results.append((job["moves"], job["summary"]))
-            self.assertEqual(results[0], results[1])
-            logged = log.read_text(encoding="utf-8").splitlines()
-            self.assertEqual(len(logged), 2)
-            for line in logged:
-                self.assertIn(f"--nodes {ReviewJobs.ANALYZE_NODES}", line)
-                self.assertIn("--threads 1", line)
-                self.assertIn("--analyze-ms 30000", line)
+            folder = Path(td)
+            bot = folder / "timeout.py"
+            bot.write_text("import sys, time\nsys.stdin.readline()\ntime.sleep(60)\n", encoding="utf-8")
+            server = create_server(port=0, quiet=True, bots_upload_dir=folder / "bots",
+                                   trusted_executables=[sys.executable])
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            base = f"http://127.0.0.1:{server.server_port}"
+            req = MatchServerIntegrationTests._http_json_url
+            try:
+                st, created = req(base, "POST", "/api/rooms", {
+                    "mode": "human_vs_bot", "human_color": "BLACK", "time_limit_ms": 50,
+                    "bot_b": {"executable": sys.executable, "args": [str(bot)]}, "auto_analyze": True,
+                })
+                self.assertEqual(st, 201, created)
+                room = f"/api/rooms/{created['code']}"
+                with mock.patch.object(server.reviews, "preanalyze") as pre:
+                    st, result = req(base, "POST", room + "/auto-analysis", {"enabled": True})
+                    self.assertEqual((st, result), (200, {"enabled": False}))
+                    st, started = req(base, "POST", room + "/start", {})
+                    self.assertEqual(st, 200, started)
+                    st, finished = req(base, "POST", room + "/human-move", {"row": 7, "col": 7})
+                    self.assertEqual(st, 200, finished)
+                    pre.assert_not_called()
+                game = finished["current_game"]
+                self.assertEqual(game["reason"], "TIMEOUT")
+                self.assertEqual([[m["row"], m["col"]] for m in game["moves"]], [[7, 7], [-1, -1]])
+            finally:
+                server.shutdown_rooms()
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
+
+    def test_live_review_cancels_on_toggle_undo_resign_and_rematch(self):
+        with tempfile.TemporaryDirectory() as td:
+            folder = Path(td)
+            bot = folder / "play.py"
+            bot.write_text(MOCK_BOT_SOURCE, encoding="utf-8")
+            server = create_server(port=0, quiet=True, bots_upload_dir=folder / "bots",
+                                   trusted_executables=[sys.executable], pre_analyze=True)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            base = f"http://127.0.0.1:{server.server_port}"
+            req = MatchServerIntegrationTests._http_json_url
+            try:
+                with (mock.patch.object(server.reviews, "preanalyze") as pre,
+                      mock.patch.object(server.reviews, "cancel_live") as cancel):
+                    st, created = req(base, "POST", "/api/rooms", {
+                        "mode": "human_vs_bot", "human_color": "BLACK", "auto_analyze": False,
+                        "bot_b": {"executable": sys.executable, "args": [str(bot)]},
+                    })
+                    self.assertEqual(st, 201, created)
+                    code = created["code"]
+                    room = f"/api/rooms/{code}"
+                    self.assertEqual(req(base, "POST", room + "/start", {})[0], 200)
+                    self.assertEqual(req(base, "POST", room + "/human-move", {"row": 7, "col": 7})[0], 200)
+                    pre.assert_not_called()
+                    self.assertEqual(req(base, "POST", room + "/auto-analysis", {"enabled": True}),
+                                     (200, {"enabled": True}))
+                    pre.assert_called_once_with(code, [[7, 7], [8, 3]])
+                    pre.reset_mock()
+                    cancel.reset_mock()
+                    self.assertEqual(req(base, "POST", room + "/undo", {})[0], 200)
+                    cancel.assert_called_once_with(code)
+                    pre.assert_not_called()
+                    self.assertEqual(req(base, "POST", room + "/human-move", {"row": 6, "col": 7})[0], 200)
+                    pre.assert_called_once_with(code, [[6, 7], [8, 3]])
+                    cancel.reset_mock()
+                    self.assertEqual(req(base, "POST", room + "/stop", {})[0], 200)
+                    cancel.assert_called_once_with(code)
+                    cancel.reset_mock()
+                    self.assertEqual(req(base, "POST", room + "/start", {})[0], 200)
+                    cancel.assert_called_once_with(code)
+                    pre.reset_mock()
+                    cancel.reset_mock()
+                    self.assertEqual(req(base, "POST", room + "/auto-analysis", {"enabled": False}),
+                                     (200, {"enabled": False}))
+                    cancel.assert_called_once_with(code)
+                    self.assertEqual(req(base, "POST", room + "/human-move", {"row": 5, "col": 7})[0], 200)
+                    pre.assert_not_called()
+            finally:
+                server.shutdown_rooms()
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
 
     def test_app_icon_is_served_for_the_window_and_favicon(self):
         with tempfile.TemporaryDirectory() as td:

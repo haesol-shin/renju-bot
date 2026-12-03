@@ -246,7 +246,18 @@ Engine exe (static CRT, /MT /GL /LTCG)  <-  Launcher exe (Nuitka)
 ```
 
 - The launcher lives in `tools/launcher/` and stores user settings in `%APPDATA%`. It serves on a stable port so the page origin (and its localStorage) is the same on every run; the WebView2 profile is kept in `%APPDATA%/Omok/webview`.
-- Post-game review runs `omok_bot --analyze --nodes N --threads 1`: a node budget instead of the wall clock makes the same game give the same review. A dedicated relay server is deferred.
+- Post-game review runs `omok_bot --analyze --nodes N --threads 1`. Each
+  analyzed ply starts with fresh search and tactical state. Before/after
+  searches and tactical proofs retain their separate node allowances and
+  order. A game prefix can therefore be analyzed independently and reused
+  for the same engine build and review options.
+- Foreground review and opt-in local human-vs-bot pre-analysis share at
+  most `max(1, min(cores - 1, 6))` below-normal-priority worker processes.
+  Workers can finish out of order, but polling exposes only the contiguous
+  ply-ordered prefix. A terminal timeout marker is not a move; the game
+  result still carries its timeout reason. Enable pre-analysis with the
+  server's `--pre-analyze` flag; it is off by default.
 - Online rooms enforce access tokens, rate limiting, and room expiration.
+  A dedicated relay server is deferred.
 - Rejected: UPX (antivirus false-positive risk), ngrok (external account dependency), default port forwarding, P2P.
 - The core engine (`include/`, `src/`) contains zero networking code.

@@ -12,6 +12,7 @@ Runs a multi-threaded HTTP server (`ThreadingHTTPServer`) providing:
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
 import gzip
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -27,6 +28,7 @@ import threading
 import time
 from typing import Any, Iterable, Optional
 import urllib.parse
+from weakref import WeakKeyDictionary
 
 _SERVER_DIR = Path(__file__).resolve().parent
 _TOOLS_DIR = _SERVER_DIR.parent
@@ -39,6 +41,7 @@ from tools.renju_referee import MoveOutcome, RenjuBoard, in_bounds
 from tools.server.engine import (
     DEFAULT_ROOM_IDLE_TIMEOUT_S,
     EmbeddedBridgeManager,
+    MatchRoom,
     RoomManager,
     discover_local_bots,
     parse_strict_int,
@@ -261,6 +264,13 @@ def resolve_review_engine(repo_root: Path) -> Path:
     return repo_root / "build" / "release" / "omok_bot.exe"
 
 
+@dataclass
+class _LiveReviewPreference:
+    enabled: bool = False
+    generation: int = 0
+    seq: int = -1
+
+
 class OmokHTTPServer(ThreadingHTTPServer):
     """ThreadingHTTPServer holding shared RoomManager state."""
 
@@ -284,6 +294,7 @@ class OmokHTTPServer(ThreadingHTTPServer):
         rate_limit_capacity: float = DEFAULT_RATE_LIMIT_CAPACITY,
         rate_limit_refill: float = DEFAULT_RATE_LIMIT_REFILL,
         tunnel_manager: Optional[CloudflareTunnelManager] = None,
+        pre_analyze: bool = False,
     ) -> None:
         self.repo_root = repo_root or _REPO_ROOT
         self.remote_only = bool(remote_only)
@@ -326,6 +337,9 @@ class OmokHTTPServer(ThreadingHTTPServer):
         self.heartbeat_hook: Optional[Any] = None
         self.experiments = ExperimentRegistry()
         self.reviews = ReviewJobs([str(resolve_review_engine(self.repo_root))])
+        self.pre_analyze = pre_analyze and not self.remote_only
+        self._live_review_lock = threading.Lock()
+        self._live_review_prefs: WeakKeyDictionary[MatchRoom, _LiveReviewPreference] = WeakKeyDictionary()
         if not self.remote_only:
             self.sync_extra_local_bots()
         super().__init__(server_address, OmokRequestHandler)
@@ -343,6 +357,44 @@ class OmokHTTPServer(ThreadingHTTPServer):
                         self.room_manager.register_local_executable(str(p))
             except OSError:
                 continue
+
+    def configure_live_review(self, room: MatchRoom, enabled: bool) -> int | None:
+        if not self.pre_analyze or room.mode != "human_vs_bot":
+            return None
+        with self._live_review_lock:
+            pref = self._live_review_prefs.setdefault(room, _LiveReviewPreference())
+            if pref.enabled == enabled:
+                return pref.generation
+            pref.enabled = enabled
+            return self._reset_live_review(room, pref)
+
+    def _reset_live_review(self, room: MatchRoom, pref: _LiveReviewPreference) -> int:
+        # Reject late snapshots from a move in flight when the user changes games.
+        pref.generation += 1
+        pref.seq = -1
+        self.reviews.cancel_live(room.code)
+        return pref.generation
+
+    def begin_live_review_change(self, room: MatchRoom, *, reset: bool = False) -> int | None:
+        if not self.pre_analyze or room.mode != "human_vs_bot":
+            return None
+        with self._live_review_lock:
+            pref = self._live_review_prefs.get(room)
+            if pref is None or not pref.enabled:
+                return None
+            return self._reset_live_review(room, pref) if reset else pref.generation
+
+    def update_live_review(self, room: MatchRoom, generation: int | None, snapshot: dict) -> None:
+        if generation is None:
+            return
+        with self._live_review_lock:
+            pref = self._live_review_prefs[room]
+            if not pref.enabled or generation != pref.generation or snapshot["seq"] <= pref.seq:
+                return
+            pref.seq = snapshot["seq"]
+            game = snapshot["current_game"]
+            if game is not None and snapshot["status"] != "stopped":
+                self.reviews.preanalyze(room.code, [[m["row"], m["col"]] for m in game["moves"]])
 
     def shutdown_rooms(self) -> None:
         self.reviews.shutdown()
@@ -1091,6 +1143,7 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
                 body,
                 is_local_client=is_local,
             )
+            self._configure_new_room_review(status, payload, body)
             self._send_json(status, payload)
             return
 
@@ -1141,6 +1194,7 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
                     body,
                     is_local_client=is_local,
                 )
+                self._configure_new_room_review(status, payload, body)
                 self._send_json(status, payload)
                 return
 
@@ -1176,8 +1230,25 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.FORBIDDEN, {"error": "방장만 대국을 시작하거나 중단할 수 있습니다."})
                 return
 
+            if action == "auto-analysis":
+                if not is_local or room.mode != "human_vs_bot":
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": "이 대국에서는 자동 분석을 설정할 수 없습니다."})
+                    return
+                enabled = body.get("enabled")
+                if type(enabled) is not bool:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "enabled must be a boolean."})
+                    return
+                generation = self.omok_server.configure_live_review(room, enabled)
+                if enabled and generation is not None:
+                    self.omok_server.update_live_review(room, generation, room.snapshot())
+                self._send_json(HTTPStatus.OK, {"enabled": enabled and generation is not None})
+                return
+
             if action == "start":
+                generation = self.omok_server.begin_live_review_change(room, reset=True)
                 status, payload = room.start(body or None)
+                if status == HTTPStatus.OK:
+                    self.omok_server.update_live_review(room, generation, payload)
                 self._send_json(status, payload)
                 return
 
@@ -1187,6 +1258,7 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
                 return
 
             if action == "stop":
+                self.omok_server.begin_live_review_change(room, reset=True)
                 self._send_json(HTTPStatus.OK, room.stop())
                 return
 
@@ -1200,11 +1272,15 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
                 except ValueError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                     return
+                generation = self.omok_server.begin_live_review_change(room)
                 status, payload = room.play_human_move(row, col)
+                if status == HTTPStatus.OK:
+                    self.omok_server.update_live_review(room, generation, payload)
                 self._send_json(status, payload)
                 return
 
             if action == "undo":
+                self.omok_server.begin_live_review_change(room, reset=True)
                 status, payload = room.undo_human_move()
                 self._send_json(status, payload)
                 return
@@ -1226,6 +1302,15 @@ class OmokRequestHandler(BaseHTTPRequestHandler):
 
         self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Not found: {path}"})
 
+    def _configure_new_room_review(self, status: int, payload: dict, body: dict) -> None:
+        if (status != HTTPStatus.CREATED or not self.omok_server.pre_analyze or
+                body.get("auto_analyze") is not True or payload["room"]["mode"] != "human_vs_bot"):
+            return
+        room = self.omok_server.room_manager.get_room(payload["code"])
+        if room is not None:
+            generation = self.omok_server.configure_live_review(room, enabled=True)
+            self.omok_server.update_live_review(room, generation, payload["room"])
+
 
 def create_server(
     host: str = "127.0.0.1",
@@ -1242,6 +1327,7 @@ def create_server(
     rate_limit_capacity: float = DEFAULT_RATE_LIMIT_CAPACITY,
     rate_limit_refill: float = DEFAULT_RATE_LIMIT_REFILL,
     tunnel_manager: Optional[CloudflareTunnelManager] = None,
+    pre_analyze: bool = False,
 ) -> OmokHTTPServer:
     """Create a configured OmokHTTPServer instance."""
     return OmokHTTPServer(
@@ -1258,6 +1344,7 @@ def create_server(
         rate_limit_capacity=rate_limit_capacity,
         rate_limit_refill=rate_limit_refill,
         tunnel_manager=tunnel_manager,
+        pre_analyze=pre_analyze,
     )
 
 
@@ -1304,6 +1391,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         dest="open_browser",
         help="Automatically open the web UI in the default browser once started",
     )
+    parser.add_argument(
+        "--pre-analyze",
+        action="store_true",
+        help="Enable opt-in live review cache warming in local human-vs-bot rooms",
+    )
     return parser
 
 
@@ -1319,6 +1411,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             remote_only=ns.remote_only,
             allowed_executables=ns.allow_exe,
             publish_token=ns.publish_token,
+            pre_analyze=ns.pre_analyze,
         )
     except OSError:
         if not ns.open_browser or ns.port == 0:
@@ -1331,6 +1424,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             remote_only=ns.remote_only,
             allowed_executables=ns.allow_exe,
             publish_token=ns.publish_token,
+            pre_analyze=ns.pre_analyze,
         )
     actual_host, actual_port = server.server_address[:2]
     display_host = "localhost" if actual_host in ("0.0.0.0", "") else actual_host

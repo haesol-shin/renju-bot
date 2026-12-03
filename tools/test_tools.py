@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 import contextlib
@@ -1354,6 +1355,67 @@ class TestReview(unittest.TestCase):
             result = calibrate(path, path/'calibration.json')
             self.assertEqual(result['samples'], 2)
             self.assertGreater(score_to_ep(1000, result['scale']), .5)
+
+    def test_terminal_timeout_marker_is_not_analyzed_as_a_ply(self):
+        from tools.review import validate_moves
+        moves = [[7, 7], [6, 6], [-1, -1]]
+        self.assertEqual(validate_moves(moves), [[7, 7], [6, 6]])
+        self.assertEqual(moves[-1], [-1, -1])  # The caller's game record is unchanged.
+        self.assertEqual(validate_moves([[-1, -1]]), [])
+        for invalid in ([[-1, -1], [7, 7]], [[7, 7], [-1, 0]], [[-1., -1.]]):
+            with self.assertRaises(ValueError):
+                validate_moves(invalid)
+
+    def test_real_review_is_byte_identical_across_workers_and_cache_states(self):
+        from tools.review import ReviewJobs
+
+        root = Path(__file__).resolve().parent.parent
+        candidates = [root / "build" / config / name for config in ("release", "debug")
+                      for name in ("omok_bot.exe", "omok_bot")]
+        engine = next((p for p in candidates if p.is_file()), None)
+        if engine is None:
+            self.skipTest("Build omok_bot first to exercise real review processes")
+
+        class SmallReview(ReviewJobs):
+            ANALYZE_ARGS = ("--analyze", "--nodes", "4000", "--threads", "1", "--multipv", "3")
+
+        def finish(jobs, job):
+            deadline = time.monotonic() + 10
+            while job["status"] == "running" and time.monotonic() < deadline:
+                time.sleep(.01)
+                job = jobs.get(job["id"])
+            self.assertEqual(job["status"], "done", job)
+            return json.dumps([job["moves"], job["summary"]], ensure_ascii=False).encode()
+
+        for record in (
+            [[7, 7], [8, 8], [7, 9], [7, 5], [6, 9], [8, 9], [7, 8]],
+            [[7, 7], [6, 6], [5, 7], [6, 7], [6, 8], [8, 6], [4, 6], [7, 9]],
+            [[7, 7], [9, 7], [6, 8], [8, 7], [5, 9], [7, 8], [4, 10], [8, 5], [3, 11]],
+        ):
+            with self.subTest(record=record):
+                reference = None
+                for workers in (1, 2, 6):
+                    with mock.patch("tools.review.available_cores", return_value=workers + 1):
+                        jobs = SmallReview([str(engine)])
+                    try:
+                        # Prewarm a prefix for one of the parallel versions; others are cold.
+                        if workers == 2:
+                            jobs.preanalyze("game", record[:3])
+                            with jobs.cv:
+                                self.assertTrue(jobs.cv.wait_for(lambda: len(jobs._cache) == 3, timeout=10))
+                        job = jobs.start([*record, [-1, -1]])
+                        self.assertEqual(job["total"], len(record))
+                        if workers == 2:
+                            self.assertEqual(job["completed"], 3)
+                        result = finish(jobs, job)
+                        if reference is None:
+                            reference = result
+                        self.assertEqual(reference, result)
+                        cached = jobs.start(record)
+                        self.assertEqual(cached["status"], "done")
+                        self.assertEqual(reference, finish(jobs, cached))
+                    finally:
+                        jobs.shutdown()
 
 
 class TestLadderCalibration(unittest.TestCase):
