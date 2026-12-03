@@ -38,8 +38,9 @@ bool applyLevelPreset(BotConfig& config, int level) noexcept;
 // --nodes, --strength, --seed, --level, --opening, --no-book, --no-ponder, --debug, --show-board)
 // into `config` in argument order (later options override earlier ones). On failure returns false
 // and sets `errMsg`.
-// Analysis mode: --analyze, --analyze-ms 1..30000, --multipv 1..225, --analyze-from 0..225
-// (first analyzed ply), --analyze-side B|W|both.
+// Analysis mode: --analyze, --analyze-ms 1..30000 (wall clock), --multipv 1..225,
+// --analyze-from 0..225 (first analyzed ply), --analyze-side B|W|both. With --nodes N the analysis
+// is reproducible: one thread, node caps instead of the clock.
 bool parseBotArgs(int argc, const char* const argv[], BotConfig& config, std::string& errMsg);
 
 }  // namespace omok

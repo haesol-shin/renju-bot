@@ -71,8 +71,10 @@ public:
                          const std::vector<Move>& probes = {});
 
 private:
+    // With --nodes N the analysis is reproducible: one thread, node caps, no wall clock.
+    bool deterministic() const noexcept { return config_.maxNodes > 0ULL; }
     SearchResult search(const Board& board, Stone side, int milliseconds,
-                        RootTrace* trace = nullptr);
+                        RootTrace* trace = nullptr, int nodeDivisor = 1);
     VcfResult prove(Board& board, Stone attacker, bool* viaVct = nullptr);
 
     BotConfig config_;

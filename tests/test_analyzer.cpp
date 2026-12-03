@@ -418,6 +418,32 @@ void testNullSinkKeepsSearch() {
     expect(!trace.generated.empty() && !trace.entries.empty() && trace.completedDepth >= 1,
            "trace sink records the root");
 }
+
+void testNodeBudgetIsReproducible() {
+    omok::BotConfig config;
+    config.analyzeMs = 30000;  // A wall-clock deadline would stall here, so it must be ignored.
+    config.maxNodes = 4000;
+    config.threads = 4;  // Forced to one thread by the node-budget mode.
+    config.multiPv = 3;
+    std::ostringstream request;
+    request << "{\"moves\":[";
+    for (std::size_t i = 0; i < 14; ++i) {
+        if (i != 0) request << ',';
+        request << '[' << game1[i].r << ',' << game1[i].c << ']';
+    }
+    request << "]}\n";
+    std::string first;
+    for (int run = 0; run < 2; ++run) {
+        std::istringstream input(request.str());
+        std::ostringstream output, errors;
+        const auto start = omok::Clock::now();
+        expect(omok::runGameAnalysis(input, output, errors, config) == 0, "node-budget analysis runs");
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(omok::Clock::now() - start).count();
+        expect(elapsed < 20000, "node budget bounds the run");
+        if (run == 0) first = output.str();
+        else expect(output.str() == first, "same game gives byte-identical analysis");
+    }
+}
 }  // namespace
 
 int main() {

@@ -218,7 +218,7 @@ GameAnalyzer::GameAnalyzer(const BotConfig& config)
       strategy_(StrategyFactory::create("vcf", EngineDeps{win_, renju_}, config_)) {}
 
 SearchResult GameAnalyzer::search(const Board& board, Stone side, int milliseconds,
-                                  RootTrace* trace) {
+                                  RootTrace* trace, int nodeDivisor) {
     SearchContext context{};
     context.turnStart = Clock::now();
     context.hardTimeMs = milliseconds;
@@ -228,6 +228,12 @@ SearchResult GameAnalyzer::search(const Board& board, Stone side, int millisecon
     context.turnNumber = board.moveCount() + 1;
     context.threads = config_.threads;
     context.maxNodes = config_.maxNodes;
+    if (deterministic()) {
+        // A node budget replaces the wall clock; one thread keeps the tree reproducible.
+        context.useTimeLimit = false;
+        context.threads = 1;
+        context.maxNodes = std::max<std::uint64_t>(1ULL, config_.maxNodes / nodeDivisor);
+    }
     context.enableBook = false;  // Book scores are not evaluations.
     context.enableVcf = true;
     context.rootTrace = trace;
@@ -242,6 +248,16 @@ VcfResult GameAnalyzer::prove(Board& board, Stone attacker, bool* viaVct) {
     limits.maxPlies = VcfSearcher::kMaxVcfPlies;
     limits.maxNodes = 5000000ULL;
     limits.maxVctDepth = VcfSearcher::kMaxVctDepth;
+    if (deterministic()) {
+        // No deadline: the node caps below bound both proofs (VCT gets the larger share).
+        limits.deadline = TimePoint{};
+        limits.maxNodes = std::max<std::uint64_t>(1ULL, config_.maxNodes / 5);
+        auto proof = tactics_.findWinningVcf(board, attacker, limits);
+        if (proof.found) return proof;
+        if (viaVct) *viaVct = true;
+        limits.maxNodes = config_.maxNodes;
+        return tactics_.findWinningVctInPlace(board, attacker, {}, limits);
+    }
     // Leave most of the proof allowance for multi-step threats, not VCF alone.
     limits.deadline = start + std::chrono::milliseconds(std::max(1, config_.analyzeMs / 5));
     auto proof = tactics_.findWinningVcf(board, attacker, limits);
@@ -322,7 +338,7 @@ MoveAnalysis GameAnalyzer::analyze(const Board& position, Stone side, Move playe
         result.scorePlayed = 0;
     } else {
         const Stone opp = opposite(side);
-        const auto after = search(board, opp, std::max(1, config_.analyzeMs / 4));
+        const auto after = search(board, opp, std::max(1, config_.analyzeMs / 4), nullptr, 4);
         result.scorePlayed = -after.stats.score;
         bool replyViaVct = false;
         const auto reply = prove(board, opp, &replyViaVct);
