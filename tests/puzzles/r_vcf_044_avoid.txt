@@ -2,6 +2,5 @@
 # Verified vcf in 9 ply; unrefuted alternative: 10,7.
 name: r_vcf_044_avoid
 type: avoid
-expect: known-fail
 moves: 7,7 6,6 5,9 5,7 9,7 7,9 6,4 7,6 8,7 6,7 6,8 8,6 5,6 7,5 4,8 8,5 4,10 3,11
 bad: 5,8

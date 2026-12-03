@@ -2,6 +2,5 @@
 # Verified vct in 17 ply; unrefuted alternative: 8,7.
 name: r_vct_021_avoid
 type: avoid
-expect: known-fail
 moves: 7,7 6,6 6,9 5,4 6,4 4,8 5,9 5,7 3,9 4,9 8,6 6,8 7,5 9,7 7,8 7,9 4,6 6,10 7,6 7,4 10,6 5,10 9,6 11,6
 bad: 4,10
