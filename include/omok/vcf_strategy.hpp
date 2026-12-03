@@ -58,6 +58,16 @@ public:
     static constexpr std::uint64_t kPostVerifyVctMaxNodes = 35000ULL;
     static constexpr int kPostVerifyVctDepth = 3;
     static constexpr int kHardSafetyGuardMs = 15;
+    // Decision-time defence (EXP-011): the pass probe only flags the turn; the move about to be
+    // played (and its replacements, in rank order) is verified against the opponent's VCF/VCT.
+    static constexpr int kDefenseMinDepth = 4;
+    static constexpr int kDefensePoolShare = 8;  // Pool = 1/8 of the time left when first used.
+    static constexpr int kDefenseCheckShare = 4;  // One check may use at most 1/4 of the pool.
+    static constexpr int kDefensePoolCapMs = 150;
+    static constexpr int kDefenseMaxReplacements = 12;
+    static constexpr std::uint64_t kDefensePoolNodes = 120000ULL;
+    static constexpr std::uint64_t kDefenseVcfMaxNodes = 30000ULL;
+    static constexpr std::uint64_t kDefenseVctMaxNodes = 35000ULL;
     // Leaf VCF (EXP-011): at depth-0 nodes (either side to move) holding an open three or two
     // closed threes and with no four on board, a tiny capped VCF turns a forced win just beyond
     // the horizon into a mate score.
