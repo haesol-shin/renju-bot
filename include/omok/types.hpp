@@ -164,6 +164,49 @@ struct PonderStats {
 using Clock = std::chrono::steady_clock;
 using TimePoint = Clock::time_point;
 
+// Optional observation sink for diagnosis tooling. Search fills it only when attached
+// (null by default) and never reads it back, so play is unaffected.
+struct RootTrace {
+    struct Entry {
+        Move move{};
+        int order = -1;        // Position in the root order when last scored.
+        int depth = 0;         // Deepest iteration that scored the move (bound or exact).
+        int score = 0;         // Score at that depth.
+        bool exact = false;    // True when that score was inside the window.
+        int exactDepth = 0;    // Deepest iteration with an exact score (0 = never).
+        int exactScore = 0;
+        int scoredCount = 0;   // Iterations that scored the move.
+        int reSearches = 0;    // Iterations that needed a PVS re-search.
+    };
+    std::vector<Move> generated;  // Generator output before the kMaxRootMoves cap.
+    std::vector<Move> rootOrder;  // Moves handed to iterative deepening after the cap/filters.
+    std::vector<Entry> entries;
+    int completedDepth = 0;
+    std::string shortcut;  // Non-empty when the turn ended before iterative deepening.
+
+    void note(Move m, int order, int depth, int score, bool exact, bool reSearched) {
+        Entry* e = nullptr;
+        for (Entry& cur : entries) {
+            if (cur.move == m) { e = &cur; break; }
+        }
+        if (e == nullptr) {
+            entries.push_back(Entry{});
+            e = &entries.back();
+            e->move = m;
+        }
+        e->order = order;
+        e->depth = depth;
+        e->score = score;
+        e->exact = exact;
+        ++e->scoredCount;
+        if (reSearched) ++e->reSearches;
+        if (exact) {
+            e->exactDepth = depth;
+            e->exactScore = score;
+        }
+    }
+};
+
 struct SearchContext {
     TimePoint turnStart{};
     TimePoint softDeadline{};
@@ -180,6 +223,7 @@ struct SearchContext {
     double missFourBlockProb = 0.0;
     std::uint64_t seed = 0ULL;
     bool useTimeLimit = true;  // Unset for node-budget regression runs.
+    RootTrace* rootTrace = nullptr;  // Diagnosis sink; null in normal play.
 };
 
 }  // namespace omok

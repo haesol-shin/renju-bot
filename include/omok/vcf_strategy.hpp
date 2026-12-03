@@ -130,6 +130,7 @@ private:
         TimePoint hardDeadline{};
         std::uint64_t maxNodes = 0ULL;
         bool enableVcf = true;
+        RootTrace* rootTrace = nullptr;  // Diagnosis sink (main worker only).
 
         bool timeUp = false;
         std::uint64_t nodes = 0ULL;

@@ -203,6 +203,7 @@ void VcfSearchStrategy::SearchWorker::prepareNewTurn() noexcept {
     bestPv.clear();
     topMoves.clear();
     hasResult = false;
+    rootTrace = nullptr;
 }
 
 void VcfSearchStrategy::SearchWorker::ageHistory() noexcept {
@@ -1436,6 +1437,7 @@ VcfSearchStrategy::RootSearchOutcome VcfSearchStrategy::searchRoot(
 
         ++w.nodes;
         int score = 0;
+        bool reSearched = false;
         bool exact = false;
         // depth 1: every root move gets a full (-beta, -origAlpha) window => exact scores.
         const int searchAlpha = (depth == 1) ? origAlpha : alpha;
@@ -1450,6 +1452,7 @@ VcfSearchStrategy::RootSearchOutcome VcfSearchStrategy::searchRoot(
             score = -negamax(w, opp, depth - 1, -alpha - 1, -alpha, 1, 0);
             if (!w.timeUp && score > alpha && score < beta) {
                 score = -negamax(w, opp, depth - 1, -beta, -alpha, 1, 0);
+                reSearched = true;
                 exact = (score > alpha && score < beta);
             }
         }
@@ -1468,6 +1471,9 @@ VcfSearchStrategy::RootSearchOutcome VcfSearchStrategy::searchRoot(
 
         outcome.scoredMoves.push_back(ScoredMove{m, score});
         outcome.scoredExact.push_back(exact ? 1U : 0U);
+        if (w.rootTrace) {
+            w.rootTrace->note(m, static_cast<int>(i), depth, score, exact, reSearched);
+        }
 
         if (score > outcome.bestScore) {
             outcome.bestScore = score;
@@ -1967,6 +1973,7 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
     mainWorker_.hardDeadline = turnHardDeadline;
     mainWorker_.maxNodes = ctx.maxNodes;
     mainWorker_.enableVcf = ctx.enableVcf;
+    mainWorker_.rootTrace = ctx.rootTrace;
     stopSearch_.store(false, std::memory_order_relaxed);
     sharedNodes_.store(0ULL, std::memory_order_relaxed);
 
@@ -1981,6 +1988,7 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
         result.stats.score = 0;
         result.stats.pv = {openingMove};
         result.stats.topMoves = {ScoredMove{openingMove, 0}};
+        if (ctx.rootTrace) ctx.rootTrace->shortcut = "book";
         result.stats.timeMs = computeElapsedMs(startPoint);
         result.stats.nps = computeSafeNps(result.stats.nodes, result.stats.timeMs);
         return result;
@@ -1989,6 +1997,7 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
     // 1. Candidate Generation & Single-Candidate / Immediate-Win Shortcut.
     const std::vector<Move> candidates = moveGenerator_.generate(board, sideToMove);
     result.stats.candidates = static_cast<int>(candidates.size());
+    if (ctx.rootTrace) ctx.rootTrace->generated = candidates;
 
     if (candidates.empty()) {
         result.move = kInvalidMove;
@@ -2080,6 +2089,7 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
         result.stats.score = score;
         result.stats.pv = {m};
         result.stats.topMoves = {ScoredMove{m, score}};
+        if (ctx.rootTrace) ctx.rootTrace->shortcut = "single_or_immediate_win";
         result.stats.ttHitRate = tt_.hitRate();
         result.stats.timeMs = computeElapsedMs(startPoint);
         result.stats.nps = computeSafeNps(result.stats.nodes, result.stats.timeMs);
@@ -2167,6 +2177,7 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
             result.stats.score = vcfScore;
             result.stats.pv = attackVcf.pv;
             result.stats.topMoves = {ScoredMove{attackVcf.firstMove, vcfScore}};
+            if (ctx.rootTrace) ctx.rootTrace->shortcut = "attack_vcf";
             result.stats.ttHitRate = tt_.hitRate();
             result.stats.timeMs = computeElapsedMs(startPoint);
             result.stats.nps = computeSafeNps(result.stats.nodes, result.stats.timeMs);
@@ -2261,6 +2272,7 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
                 result.stats.score = vctScore;
                 result.stats.pv = attackVct.pv;
                 result.stats.topMoves = {ScoredMove{attackVct.firstMove, vctScore}};
+                if (ctx.rootTrace) ctx.rootTrace->shortcut = "attack_vct";
                 result.stats.ttHitRate = tt_.hitRate();
                 result.stats.timeMs = computeElapsedMs(startPoint);
                 result.stats.nps = computeSafeNps(result.stats.nodes, result.stats.timeMs);
@@ -2515,6 +2527,7 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
     }
 
     // 4. Main Iterative Deepening (Lazy SMP when activeThreads_ > 1; single-threaded otherwise).
+    if (ctx.rootTrace) ctx.rootTrace->rootOrder = rootOrder;
     Move completedMove = rootOrder.front();
     int completedScore = 0;
     int completedDepth = 0;
@@ -3208,6 +3221,7 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
         }
     }
 
+    if (ctx.rootTrace) ctx.rootTrace->completedDepth = completedDepth;
     result.move = completedMove;
     result.stats.depth = std::max(completedDepth, 1);
     result.stats.nodes = std::max<std::uint64_t>(mainWorker_.nodes, 1ULL);
