@@ -146,10 +146,14 @@ def verify_cloudflared(path: Path) -> tuple[bool, str]:
         "if ($sig.Status -ne 'Valid') { exit 1 }; "
         "$sig.SignerCertificate.GetNameInfo('SimpleName', $false)"
     )
+    # A PSModulePath inherited from PowerShell 7 stops Windows PowerShell 5.1 from
+    # loading Microsoft.PowerShell.Security, so let it build its own default.
+    env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
+    env["OMOK_CLOUDFLARED_FILE"] = str(path.resolve())
     try:
         result = subprocess.run(
             [str(powershell), "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
-            env={**os.environ, "OMOK_CLOUDFLARED_FILE": str(path.resolve())},
+            env=env,
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             creationflags=subprocess.CREATE_NO_WINDOW, timeout=15, check=False,
         )

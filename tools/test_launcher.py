@@ -75,6 +75,16 @@ class TunnelTrustTests(unittest.TestCase):
               mock.patch.object(tunnel.subprocess, "run", side_effect=subprocess.TimeoutExpired("PowerShell", 15))):
             self.assertFalse(tunnel.verify_cloudflared(Path("cloudflared.exe"))[0])
 
+    @unittest.skipUnless(os.name == "nt", "Authenticode uses Windows PowerShell")
+    def test_authenticode_check_does_not_inherit_powershell7_module_path(self):
+        run = mock.Mock(return_value=mock.Mock(returncode=0, stdout=b"Cloudflare, Inc.\r\n"))
+        with (mock.patch.dict(os.environ, {"PSModulePath": r"C:\Program Files\PowerShell\7\Modules"}),
+              mock.patch.object(tunnel, "verify_pe_executable", return_value=(True, "")),
+              mock.patch.object(tunnel.subprocess, "run", run)):
+            self.assertTrue(tunnel.verify_cloudflared(Path("cloudflared.exe"))[0])
+        env = run.call_args.kwargs["env"]
+        self.assertFalse(any(k.upper() == "PSMODULEPATH" for k in env))
+
     def test_checks_download_and_cache_before_execution(self):
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / "cloudflared.exe"
