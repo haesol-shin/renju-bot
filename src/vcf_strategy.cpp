@@ -2485,6 +2485,35 @@ SearchResult VcfSearchStrategy::chooseMove(const Board& board, Stone sideToMove,
         }
     }
 
+    // A pass VCF's first move is only a hint: playing there may leave another
+    // forced line. Exclude proven losses, but leave unknowns for alpha-beta.
+    if (opponentHadVcf && !runRootSafety) {
+        const TimePoint defenseStart = Clock::now();
+        // Share one slice of the remaining soft budget; don't reserve time on quiet turns.
+        const TimePoint defenseDeadline = ctx.useTimeLimit
+            ? std::min(vcfDeadline, defenseStart + (softDeadline - defenseStart) / 8)
+            : vcfDeadline;
+        std::uint64_t defenseNodesLeft = capStageNodes(60000ULL);
+        std::size_t losingMoves = 0;
+        for (const Move m : rootOrder) {
+            if (defenseNodesLeft == 0ULL || Clock::now() >= defenseDeadline) {
+                break;
+            }
+            const OpponentProofResult proof = proveOpponentWinAfterMove(
+                work, sideToMove, m, /*checkVcf=*/true, /*checkVct=*/false,
+                kDefenseVcfMaxPlies, defenseNodesLeft, 0, 0, 0ULL, defenseDeadline, {});
+            mainWorker_.nodes += proof.nodes;
+            defenseNodesLeft -= std::min(defenseNodesLeft, proof.nodes);
+            if (proof.provenLoss) {
+                rootProvenLoss[cellIndex(m)] = {true, proof.proofPlies, proof.nodes};
+                ++losingMoves;
+            }
+        }
+        if (losingMoves != 0U && losingMoves < rootOrder.size()) {
+            std::erase_if(rootOrder, [&](Move m) { return rootProvenLoss[cellIndex(m)].proven; });
+        }
+    }
+
     // If Root Safety Filter narrowed the only surviving move to 1 non-counter-four refutation,
     // skip Iterative Deepening (and still allow post-verification if enabled).
     bool skipIterativeDeepening = false;
