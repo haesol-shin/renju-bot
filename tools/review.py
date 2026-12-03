@@ -54,7 +54,16 @@ def review_move(row: dict, scale: float = DEFAULT_SCALE) -> dict:
         loss = 0.0  # a lost position or the engine's own choice cannot lose expected points
         played = before
     kind = classify_loss(loss)
-    explanation = "형세가 {:.1f}%p 나빠졌어요".format(loss * 100)
+    if row["played"] == row["best"]:
+        explanation = "엔진도 같은 자리를 골랐어요"
+    elif loss <= .05:
+        explanation = "최선수와 거의 차이가 없어요"
+    elif loss <= .10:
+        explanation = "조금 손해예요. 더 좋은 자리가 있었어요"
+    elif loss <= .20:
+        explanation = "형세가 눈에 띄게 나빠졌어요"
+    else:
+        explanation = "형세가 많이 나빠졌어요"
     if already_lost:
         explanation = "이미 상대의 강제승이 성립한 국면"
     if is_forbidden:

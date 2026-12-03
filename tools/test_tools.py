@@ -1334,6 +1334,18 @@ class TestReview(unittest.TestCase):
         self.assertEqual(summarize([mistake, uncertain])["B"]["accuracy"],
                          summarize([mistake])["B"]["accuracy"])
 
+    def test_explanations_use_plain_words_not_percent_points(self):
+        from tools.review import review_move
+        row = dict(side="B", played=[7, 7], best=[7, 8], score_before=0, forbidden=False)
+        big = review_move(dict(row, score_played=-6000, forced="none"))
+        small = review_move(dict(row, score_played=-60, forced="none"))
+        same = review_move(dict(row, played=[7, 8], score_played=0, forced="none"))
+        for item in (big, small, same):
+            self.assertNotIn("%p", item["explanation"])
+        self.assertEqual(big["explanation"], "형세가 많이 나빠졌어요")
+        self.assertEqual(small["explanation"], "최선수와 거의 차이가 없어요")
+        self.assertEqual(same["explanation"], "엔진도 같은 자리를 골랐어요")
+
     def test_display_calibration_uses_completed_records(self):
         from tools.review import calibrate, score_to_ep
         with tempfile.TemporaryDirectory() as td:
