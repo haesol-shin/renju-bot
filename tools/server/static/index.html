@@ -2421,7 +2421,13 @@
     return `${Math.round(p * 100)}%`;
   }
   const blackEpAfter = (r) => r.black_ep;
-  const blackEpBefore = (r) => (r.side === 'B' ? r.ep_before : 1 - r.ep_before);
+  // Black's win rate if the engine's best move had been played instead.
+  const blackEpBest = (r) => (r.side === 'B' ? r.ep_before : 1 - r.ep_before);
+  // Black's win rate after the previous move: the "before" point on the graph.
+  const blackEpPrev = (job, ply) => {
+    const prev = ply > 1 && job && job.moves ? job.moves[ply - 2] : null;
+    return prev ? prev.black_ep : 0.5;
+  };
 
   async function startReview(game, force = false) {
     if (!game || !game.moves || !game.moves.length) return;
@@ -3318,7 +3324,7 @@
       const ev = evalAt(game, i + 1);
       if (!ev) continue;
       const row = job && job.moves ? job.moves[i] : null;
-      pts.push({ ply: i + 1, p: ev.p, row, before: row ? blackEpBefore(row) : null });
+      pts.push({ ply: i + 1, p: ev.p, row, before: row ? blackEpPrev(job, i + 1) : null });
     }
     return pts;
   }
@@ -4039,11 +4045,11 @@
     const concl = CONCL[row.classification] || row.explanation;
     const sentence = row.explanation && row.explanation !== concl ? `<p class="sm muted">${escapeHtml(row.explanation)}</p>` : '';
     let html = `<div class="head"><span class="cls" style="color:${col}">${info.sym} ${escapeHtml(name)}</span><span class="muted sm">${ply}수 · ${stoneKo(m.color)} ${coord(m.row, m.col)}</span>`
-      + `<span class="rate">${escapeHtml(rateWord(blackEpBefore(row)))} → ${escapeHtml(rateShort(blackEpAfter(row)))}</span></div>`
+      + `<span class="rate">${escapeHtml(rateWord(blackEpPrev(job, ply)))} → ${escapeHtml(rateShort(blackEpAfter(row)))}</span></div>`
       + `<div class="concl">${escapeHtml(concl)}</div>${sentence}`;
     if (!same && row.forced !== 'no_alternative') {
-      html += `<div class="compare"><div style="border-color:${col}">내가 둔 수<b>${coord(row.played[0], row.played[1])}</b></div>`
-        + `<div style="border-color:var(--cls-best)">추천 수<b>${coord(row.best[0], row.best[1])}</b></div></div>`;
+      html += `<div class="compare"><div style="border-color:${col}">실제로 둔 수<b>${coord(row.played[0], row.played[1])}</b><span class="sm muted">${escapeHtml(rateWord(blackEpAfter(row)))}</span></div>`
+        + `<div style="border-color:var(--cls-best)">추천 수<b>${coord(row.best[0], row.best[1])}</b><span class="sm muted">${escapeHtml(rateWord(blackEpBest(row)))}</span></div></div>`;
       if (row.pv && row.pv.length > 1) {
         html += `<details><summary class="sm muted" style="cursor:pointer;">수순을 글로 보기</summary><div class="sm mono" style="margin-top:4px;">${row.pv.map((p) => coord(p[0], p[1])).join(' → ')}</div></details>`;
       }
@@ -4198,7 +4204,11 @@
     const del = ev.target.closest('[data-rec-del]');
     if (del) {
       const i = records.findIndex((r) => r.id === del.dataset.recDel);
-      if (i >= 0) { records.splice(i, 1); saveRecords(); renderAll(); }
+      if (i < 0) return;
+      confirmDialog({ title: '이 기보를 지울까요?', body: '지운 기보는 되돌릴 수 없어요.', ok: '지우기', danger: true }).then((ok) => {
+        const j = ok ? records.findIndex((r) => r.id === del.dataset.recDel) : -1;
+        if (j >= 0) { records.splice(j, 1); saveRecords(); renderAll(); }
+      });
       return;
     }
     if (ev.target.closest('[data-act="newgame"]')) startGame();
