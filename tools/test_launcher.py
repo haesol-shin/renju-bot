@@ -260,3 +260,22 @@ class TunnelTrustTests(unittest.TestCase):
                 self.assertEqual(manager.status()["error_code"], "verify_failed")
                 self.assertFalse(path.exists())
                 self.assertFalse(pending.exists())
+
+
+class IconTests(unittest.TestCase):
+    def test_ico_carries_every_windows_scaling_size(self):
+        import struct
+
+        data = (Path(__file__).resolve().parent / "launcher" / "omok.ico").read_bytes()
+        count = struct.unpack("<H", data[4:6])[0]
+        sizes = [data[6 + 16 * i] or 256 for i in range(count)]
+        self.assertEqual(sizes, [16, 20, 24, 32, 40, 48, 64, 256])
+
+    def test_small_sizes_use_one_pixel_lines_and_no_rim(self):
+        from tools.launcher import make_icon
+
+        small, large = make_icon.design(16), make_icon.design(256)
+        self.assertEqual(small["rim"], 0.0)
+        self.assertAlmostEqual(small["line"], 64 / 16)
+        self.assertGreater(small["radius"], large["radius"])
+        self.assertLess(large["rim"], 3.0)
