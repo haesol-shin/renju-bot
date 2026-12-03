@@ -19,7 +19,20 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Identify the Windows build image
+        id: image
+        run: '"revision=$env:ImageOS-$env:ImageVersion" >> $env:GITHUB_OUTPUT'
+      # Exact hits only: the generated CTest files contain absolute paths.
+      - uses: actions/cache@v4
+        id: release-cache
+        with:
+          path: build/release
+          key: cmake-release-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.revision }}-${{ github.workspace }}-${{ github.sha }}
       - name: Build and test Release
+        if: steps.release-cache.outputs.cache-hit != 'true'
         run: ./scripts/build.ps1 -Config Release -Test
+      - name: Test cached Release build
+        if: steps.release-cache.outputs.cache-hit == 'true'
+        run: ctest --test-dir build/release --output-on-failure
       - name: Test Python tools
         run: python -m unittest discover -s tools -p "test_*.py"

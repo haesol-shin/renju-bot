@@ -137,12 +137,28 @@ jobs:
           ref: ${{ steps.refs.outputs.test_sha }}
           path: test-src
           persist-credentials: false
-      - name: Build both Release engines
+      - name: Identify the Windows build image
+        id: image
+        run: '"revision=$env:ImageOS-$env:ImageVersion" >> $env:GITHUB_OUTPUT'
+      # Cache each bot by its resolved SHA and checkout path, never by a branch name.
+      - uses: actions/cache@v4
+        id: base-cache
+        with:
+          path: base-src/build/release
+          key: cmake-release-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.revision }}-${{ github.workspace }}-base-src-${{ steps.refs.outputs.base_sha }}
+      - uses: actions/cache@v4
+        id: test-cache
+        with:
+          path: test-src/build/release
+          key: cmake-release-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.revision }}-${{ github.workspace }}-test-src-${{ steps.refs.outputs.test_sha }}
+      - name: Build the base Release engine
+        if: steps.base-cache.outputs.cache-hit != 'true'
+        run: ./base-src/scripts/build.ps1 -Config Release
+      - name: Build the test Release engine
+        if: steps.test-cache.outputs.cache-hit != 'true'
+        run: ./test-src/scripts/build.ps1 -Config Release
+      - name: Stage both Release engines
         run: |
-          & ./base-src/scripts/build.ps1 -Config Release
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & ./test-src/scripts/build.ps1 -Config Release
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Path bots
           Copy-Item base-src/build/release/omok_bot.exe bots/base.exe
           Copy-Item test-src/build/release/omok_bot.exe bots/test.exe

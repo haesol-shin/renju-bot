@@ -135,10 +135,19 @@ jobs:
         with:
           ref: ${{ needs.prepare.outputs.sha }}
           persist-credentials: false
+      - name: Identify the Windows build image
+        id: image
+        run: '"revision=$env:ImageOS-$env:ImageVersion" >> $env:GITHUB_OUTPUT'
+      - uses: actions/cache@v4
+        id: release-cache
+        with:
+          path: build/release
+          key: cmake-release-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.revision }}-${{ github.workspace }}-${{ needs.prepare.outputs.sha }}
       - name: Build the Release engine
+        if: steps.release-cache.outputs.cache-hit != 'true'
+        run: ./scripts/build.ps1 -Config Release
+      - name: Stage the Release engine and puzzle runner
         run: |
-          & ./scripts/build.ps1 -Config Release
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Path bots
           Copy-Item build/release/omok_bot.exe bots/omok_bot.exe
           Copy-Item build/release/test_puzzles.exe bots/test_puzzles.exe
