@@ -17,7 +17,7 @@ DEFAULT_SCALE = 2000.0
 CALIBRATION_PATH = Path(__file__).with_name("review_calibration.json")
 # The desktop launcher has no console; keep the analyzer from opening one.
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-LABELS = {"best": "최선", "excellent": "좋은 수", "good": "좋은 수", "inaccuracy": "아쉬운 수", "mistake": "실수", "blunder": "패착", "forced_blunder": "패착", "miss": "놓친 승리", "great": "묘수", "book": "정석", "unverified": "판단 보류"}
+LABELS = {"best": "최선", "excellent": "좋은 수", "good": "좋은 수", "inaccuracy": "아쉬운 수", "mistake": "실수", "blunder": "큰 실수", "forced_blunder": "큰 실수", "miss": "놓친 승리", "great": "묘수", "book": "정석", "unverified": "판단 보류"}
 
 
 def score_to_ep(score: float, scale: float = DEFAULT_SCALE) -> float:

@@ -2355,8 +2355,8 @@
     best: { sym: '★', name: '최선수', css: '--cls-best', def: '엔진이 고른 바로 그 수예요.' },
     good: { sym: '●', name: '좋은 수', css: '--cls-good', def: '최선수와 거의 차이가 없어요.' },
     inacc: { sym: '▲', name: '아쉬운 수', css: '--cls-inacc', def: '조금 손해예요. 더 좋은 자리가 있었어요.' },
-    mistake: { sym: '◆', name: '실수', css: '--cls-mistake', def: '형세가 눈에 띄게 나빠졌어요.' },
-    blunder: { sym: '✕', name: '패착', css: '--cls-blunder', def: '이 수 때문에 질 수 있는 판이 됐어요.' },
+    mistake: { sym: '◆', name: '실수', css: '--cls-mistake', def: '더 좋은 자리가 분명히 있었어요.' },
+    blunder: { sym: '✕', name: '큰 실수', css: '--cls-blunder', def: '여기서 판의 흐름이 크게 바뀌었어요.' },
     unv: { sym: '–', name: '판단 보류', css: '--text-3', def: '엔진도 확실히 판단하기 어려운 장면이에요.' },
   };
   const BAD_GROUPS = ['inacc', 'mistake', 'blunder'];
@@ -4019,8 +4019,8 @@
   const CONCL = {
     best: '최선수예요!', great: '어려운 수를 찾았어요!', book: '잘 알려진 시작 수예요.',
     excellent: '거의 최선이에요.', good: '거의 최선이에요.',
-    inaccuracy: '조금 더 좋은 자리가 있었어요.', mistake: '형세가 눈에 띄게 나빠졌어요.',
-    blunder: '이 수 때문에 형세가 크게 기울었어요.', forced_blunder: '', miss: '여기서 바로 이길 수 있었어요!',
+    inaccuracy: '조금 더 좋은 자리가 있었어요.', mistake: '더 좋은 자리가 있었어요. 다시 둬 볼까요?',
+    blunder: '여기가 이 판의 갈림길이에요. 다시 둬 볼까요?', forced_blunder: '', miss: '여기서 바로 이길 수 있었어요!',
     unverified: '엔진도 판단하기 어려운 장면이에요.',
   };
   const LABEL_SPECIAL = { great: '묘수', book: '정석', miss: '놓친 승리' };
@@ -4194,7 +4194,7 @@
         : '<div class="empty">아직 저장된 대국이 없어요.<div style="margin-top:12px;"><button type="button" class="btn btn-primary" data-act="newgame">첫 판 두기</button></div></div>';
       return;
     }
-    body.innerHTML = '<table class="rec"><thead><tr><th>날짜</th><th>상대</th><th>내 돌</th><th>결과</th><th class="num">수</th><th class="num">정확도</th><th class="num">패착</th><th></th></tr></thead><tbody>'
+    body.innerHTML = '<table class="rec"><thead><tr><th>날짜</th><th>상대</th><th>내 돌</th><th>결과</th><th class="num">수</th><th class="num">정확도</th><th class="num">큰 실수</th><th></th></tr></thead><tbody>'
       + recordRowsHtml(list, true) + '</tbody></table>';
   }
 
