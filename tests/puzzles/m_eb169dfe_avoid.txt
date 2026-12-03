@@ -1,0 +1,6 @@
+# Rapfi match, game 3, ply 18 at both 300 and 1000 ms.
+name: m_eb169dfe_avoid
+type: avoid
+refute-vcf: true
+moves: 7,7 6,6 5,9 5,7 9,7 7,9 6,4 7,6 8,7 6,7 6,8 8,6 5,6 7,5 4,8 8,5 4,10 3,11
+bad: 5,8

@@ -1,0 +1,6 @@
+# Rapfi 1000 ms match, shard 1, game 8, ply 21.
+name: m_3478f4a2_avoid
+type: avoid
+refute-vcf: true
+moves: 7,7 6,6 5,5 5,9 5,4 5,6 6,5 5,7 4,6 7,5 4,8 7,6 6,4 3,7 4,4 8,4 9,3 5,8 5,10 8,6 9,6
+bad: 7,4
