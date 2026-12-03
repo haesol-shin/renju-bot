@@ -75,7 +75,7 @@ def review_move(row: dict, scale: float = DEFAULT_SCALE) -> dict:
         kind, explanation = "unverified", "확인한 후보에서 상대의 강제승을 피할 수를 찾지 못함"
         loss = None
     elif row.get("played_allows_forced_loss") and not already_lost and row["played"] != row["best"]:
-        kind, explanation = "forced_blunder", "이 수 다음에 상대가 막을 수 없는 공격을 시작할 수 있었어요"
+        kind, explanation = "forced_blunder", "이 수 뒤로 막을 수 없는 공격이 이어질 수 있었어요"
     elif row.get("played_missed_forced_win"):
         kind, explanation = "miss", "여기서 바로 이길 수 있었어요"
     elif row.get("book"):
